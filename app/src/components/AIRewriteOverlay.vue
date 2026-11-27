@@ -384,8 +384,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="open" class="ai-overlay__backdrop" @click.self="onReject">
-    <div class="ai-overlay" role="dialog" aria-modal="true" aria-label="AI rewrite">
+  <Transition name="ai-overlay-pop">
+    <div v-if="open" class="ai-overlay__backdrop" @click.self="onReject">
+      <div class="ai-overlay" role="dialog" aria-modal="true" aria-label="AI rewrite">
       <header class="ai-overlay__head">
         <span class="ai-overlay__title">{{ t('ai.rewrite') }}</span>
         <button class="ai-overlay__close" @click="onReject" aria-label="Close">×</button>
@@ -496,29 +497,33 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      </div>
     </div>
-  </div>
+  </Transition>
 </template>
 
 <style scoped>
 .ai-overlay__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(0, 0, 0, 0.36);
   display: flex;
   justify-content: center;
   align-items: flex-start;
   padding-top: 12vh;
   z-index: 1100;
-  backdrop-filter: blur(3px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 .ai-overlay {
-  background: var(--bg-elev);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
   width: min(720px, 92vw);
   max-height: 76vh;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, var(--border));
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.42), 0 0 0 1px color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -563,21 +568,32 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .ai-overlay__action {
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 16%, var(--border));
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow 0.2s ease;
+  animation: aiOverlayChipIn 0.3s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
+.ai-overlay__action:nth-child(1) { animation-delay: 0.02s; }
+.ai-overlay__action:nth-child(2) { animation-delay: 0.05s; }
+.ai-overlay__action:nth-child(3) { animation-delay: 0.08s; }
+.ai-overlay__action:nth-child(4) { animation-delay: 0.11s; }
+.ai-overlay__action:nth-child(5) { animation-delay: 0.14s; }
+.ai-overlay__action:nth-child(6) { animation-delay: 0.17s; }
 .ai-overlay__action:hover {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 50%, var(--border));
+  background: color-mix(in srgb, var(--accent, #6366f1) 10%, var(--bg));
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #6366f1) 28%, transparent);
 }
 .ai-overlay__action--active {
-  border-color: var(--accent);
-  background: var(--bg-hover);
+  border-color: var(--accent, #6366f1);
+  background: color-mix(in srgb, var(--accent, #6366f1) 14%, var(--bg));
+  color: var(--accent, #6366f1);
 }
 .ai-overlay__custom {
   width: 100%;
@@ -622,10 +638,18 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 .ai-overlay__banner--live {
-  background: rgba(99, 102, 241, 0.08);
-  border-color: rgba(99, 102, 241, 0.4);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #6366f1) 10%, transparent) 0%,
+    color-mix(in srgb, var(--accent, #6366f1) 22%, rgba(124, 58, 237, 0.14)) 50%,
+    color-mix(in srgb, var(--accent, #6366f1) 10%, transparent) 100%
+  );
+  background-size: 200% 100%;
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 42%, var(--border));
   color: var(--accent, #6366f1);
   font-weight: 500;
+  border-radius: 10px;
+  animation: aiOverlayShimmer 2.4s ease-in-out infinite;
 }
 .ai-overlay__banner--done {
   background: rgba(16, 185, 129, 0.08);
@@ -667,8 +691,9 @@ onBeforeUnmount(() => {
 .ai-overlay__col {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 14%, var(--border));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
   overflow: hidden;
   min-width: 0;
 }
@@ -722,13 +747,14 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 .ai-overlay__btn:hover:not(:disabled) {
   border-color: var(--accent);
@@ -739,12 +765,15 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 .ai-overlay__btn--primary {
-  background: var(--accent, #6366f1);
-  border-color: var(--accent, #6366f1);
-  color: #fff;
+  background: linear-gradient(135deg, var(--accent, #6366f1), color-mix(in srgb, var(--accent, #6366f1) 68%, #7c3aed));
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 70%, transparent);
+  color: var(--accent-fg, #ffffff);
+  font-weight: 600;
+  box-shadow: 0 5px 14px -4px color-mix(in srgb, var(--accent, #6366f1) 50%, transparent);
 }
 .ai-overlay__btn--primary:hover:not(:disabled) {
-  filter: brightness(1.05);
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .ai-overlay__kbd {
   font-family: var(--font-mono, monospace);
@@ -763,6 +792,66 @@ onBeforeUnmount(() => {
   }
   .ai-overlay__actions {
     flex-wrap: wrap;
+  }
+}
+
+.ai-overlay-pop-enter-active {
+  transition: opacity 0.22s ease;
+}
+.ai-overlay-pop-leave-active {
+  transition: opacity 0.16s ease;
+}
+.ai-overlay-pop-enter-active .ai-overlay {
+  transition: transform 0.28s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.22s ease;
+}
+.ai-overlay-pop-leave-active .ai-overlay {
+  transition: transform 0.16s ease, opacity 0.16s ease;
+}
+.ai-overlay-pop-enter-from,
+.ai-overlay-pop-leave-to {
+  opacity: 0;
+}
+.ai-overlay-pop-enter-from .ai-overlay {
+  opacity: 0;
+  transform: translateY(10px) scale(0.975);
+}
+.ai-overlay-pop-leave-to .ai-overlay {
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+}
+
+@keyframes aiOverlayChipIn {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes aiOverlayShimmer {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-overlay__action,
+  .ai-overlay__banner--live {
+    animation: none !important;
+  }
+  .ai-overlay-pop-enter-active,
+  .ai-overlay-pop-leave-active,
+  .ai-overlay-pop-enter-active .ai-overlay,
+  .ai-overlay-pop-leave-active .ai-overlay,
+  .ai-overlay__action,
+  .ai-overlay__btn {
+    transition-duration: 0.01ms !important;
   }
 }
 </style>

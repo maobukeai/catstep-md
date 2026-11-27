@@ -413,6 +413,8 @@ const readingBtnRef = ref<HTMLElement | null>(null);
 const sourceBtnRef = ref<HTMLElement | null>(null);
 
 const indicatorReady = ref(false);
+const indicatorStretching = ref(false);
+let indicatorStretchTimer: ReturnType<typeof setTimeout> | null = null;
 const indicatorPos = ref<{ left: number; width: number } | null>(null);
 
 const indicatorStyle = computed(() => {
@@ -439,16 +441,28 @@ function updateIndicator(animate = true) {
     return;
   }
 
+  const prevLeft = indicatorPos.value?.left;
   const left = targetBtn.offsetLeft;
   const width = targetBtn.offsetWidth;
   indicatorPos.value = { left, width };
 
-  if (animate) {
-    if (!indicatorReady.value) {
-      requestAnimationFrame(() => {
-        indicatorReady.value = true;
-      });
-    }
+  if (!indicatorReady.value) {
+    requestAnimationFrame(() => {
+      indicatorReady.value = true;
+    });
+    return;
+  }
+
+  if (animate && prevLeft !== undefined && prevLeft !== left) {
+    indicatorStretching.value = false;
+    if (indicatorStretchTimer) clearTimeout(indicatorStretchTimer);
+    requestAnimationFrame(() => {
+      indicatorStretching.value = true;
+      indicatorStretchTimer = setTimeout(() => {
+        indicatorStretching.value = false;
+        indicatorStretchTimer = null;
+      }, 380);
+    });
   }
 }
 
@@ -523,6 +537,29 @@ function menubarHover(name: MenubarName, e: MouseEvent) {
     positionMenuFromButton(e.currentTarget as HTMLElement);
     menubarOpen.value = name;
   }
+}
+
+const menubarPill = ref({ left: 0, width: 0, visible: false });
+const menubarPillStyle = computed(() => ({
+  width: `${menubarPill.value.width}px`,
+  transform: `translateX(${menubarPill.value.left}px)`,
+  opacity: menubarPill.value.visible ? 1 : 0,
+}));
+
+function onMenubarBtnEnter(name: MenubarName, e: MouseEvent) {
+  const btn = e.currentTarget as HTMLElement | null;
+  if (btn) {
+    menubarPill.value = {
+      left: btn.offsetLeft,
+      width: btn.offsetWidth,
+      visible: true,
+    };
+  }
+  menubarHover(name, e);
+}
+
+function onMenubarLeave() {
+  menubarPill.value = { ...menubarPill.value, visible: false };
 }
 
 const isDirty = computed(() => !!tabs.activeTab && tabs.activeTab.content !== tabs.activeTab.savedContent);
@@ -940,6 +977,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('solomd:toggle-pomodoro', onTogglePomodoroEvent);
   window.removeEventListener('solomd:open-pomodoro', onOpenPomodoroEvent);
   window.removeEventListener('solomd:open-theme-marketplace', openThemeMarketplace);
+  if (indicatorStretchTimer) clearTimeout(indicatorStretchTimer);
   segmentedResizeObserver?.disconnect();
 });
 </script>
@@ -979,56 +1017,61 @@ onBeforeUnmount(() => {
       </button>
 
       <!-- In-app Typora Menubar (Windows/Linux/Dev) -->
-      <nav v-if="showInAppMenubar && !isNarrow" class="menubar" data-no-drag>
+      <nav v-if="showInAppMenubar && !isNarrow" class="menubar" data-no-drag @mouseleave="onMenubarLeave">
+        <div class="menubar__pill" :style="menubarPillStyle" aria-hidden="true" />
         <button
           v-for="name in menubarNames"
           :key="name"
           class="menubar__btn"
           :class="{ active: menubarOpen === name }"
           @click="toggleMenubar(name, $event)"
-          @mouseenter="menubarHover(name, $event)"
+          @mouseenter="onMenubarBtnEnter(name, $event)"
         >{{ menuTitle(name) }}</button>
 
         <Teleport to="body">
-          <div v-if="menubarOpen" class="dropdown__menu" :style="floatStyle">
-            <template v-for="(entry, i) in menubarMenus[menubarOpen]" :key="i">
-              <div v-if="'sep' in entry" class="dropdown__sep"></div>
-              <button
-                v-else
-                class="dropdown__item dropdown__item--single"
-                :class="{
-                  'dropdown__item--has-sub': 'children' in entry && !!entry.children && entry.children.length > 0,
-                  active: activeSubmenu?.id === entry.id,
-                }"
-                @mouseenter="onMenuItemMouseEnter(entry, $event)"
-                @mousedown.prevent="'children' in entry && entry.children ? undefined : menuAction(entry.id)"
-              >
-                <span class="dropdown__name">{{ entry.label }}</span>
-                <span v-if="'shortcut' in entry && entry.shortcut" class="dropdown__shortcut">{{ entry.shortcut }}</span>
-                <span v-if="'children' in entry && entry.children && entry.children.length > 0" class="dropdown__arrow">›</span>
-              </button>
-            </template>
-          </div>
+          <Transition name="menu-pop">
+            <div v-if="menubarOpen" class="dropdown__menu" :style="floatStyle">
+              <template v-for="(entry, i) in menubarMenus[menubarOpen]" :key="i">
+                <div v-if="'sep' in entry" class="dropdown__sep"></div>
+                <button
+                  v-else
+                  class="dropdown__item dropdown__item--single"
+                  :class="{
+                    'dropdown__item--has-sub': 'children' in entry && !!entry.children && entry.children.length > 0,
+                    active: activeSubmenu?.id === entry.id,
+                  }"
+                  @mouseenter="onMenuItemMouseEnter(entry, $event)"
+                  @mousedown.prevent="'children' in entry && entry.children ? undefined : menuAction(entry.id)"
+                >
+                  <span class="dropdown__name">{{ entry.label }}</span>
+                  <span v-if="'shortcut' in entry && entry.shortcut" class="dropdown__shortcut">{{ entry.shortcut }}</span>
+                  <span v-if="'children' in entry && entry.children && entry.children.length > 0" class="dropdown__arrow">›</span>
+                </button>
+              </template>
+            </div>
+          </Transition>
 
-          <div
-            v-if="menubarOpen && activeSubmenu"
-            class="dropdown__menu dropdown__submenu"
-            :style="submenuStyle"
-            @mouseenter="onSubmenuMouseEnter"
-            @mouseleave="onSubmenuMouseLeave"
-          >
-            <template v-for="(subEntry, j) in activeSubmenu.items" :key="j">
-              <div v-if="'sep' in subEntry" class="dropdown__sep"></div>
-              <button
-                v-else
-                class="dropdown__item dropdown__item--single"
-                @mousedown.prevent="menuAction(subEntry.id)"
-              >
-                <span class="dropdown__name">{{ subEntry.label }}</span>
-                <span v-if="'shortcut' in subEntry && subEntry.shortcut" class="dropdown__shortcut">{{ subEntry.shortcut }}</span>
-              </button>
-            </template>
-          </div>
+          <Transition name="menu-pop">
+            <div
+              v-if="menubarOpen && activeSubmenu"
+              class="dropdown__menu dropdown__submenu"
+              :style="submenuStyle"
+              @mouseenter="onSubmenuMouseEnter"
+              @mouseleave="onSubmenuMouseLeave"
+            >
+              <template v-for="(subEntry, j) in activeSubmenu.items" :key="j">
+                <div v-if="'sep' in subEntry" class="dropdown__sep"></div>
+                <button
+                  v-else
+                  class="dropdown__item dropdown__item--single"
+                  @mousedown.prevent="menuAction(subEntry.id)"
+                >
+                  <span class="dropdown__name">{{ subEntry.label }}</span>
+                  <span v-if="'shortcut' in subEntry && subEntry.shortcut" class="dropdown__shortcut">{{ subEntry.shortcut }}</span>
+                </button>
+              </template>
+            </div>
+          </Transition>
         </Teleport>
       </nav>
     </div>
@@ -1045,10 +1088,12 @@ onBeforeUnmount(() => {
       >
         <div
           class="segmented-indicator"
-          :class="{ 'has-transition': indicatorReady }"
+          :class="{ 'has-transition': indicatorReady, 'is-stretching-x': indicatorStretching }"
           :style="indicatorStyle"
           aria-hidden="true"
-        ></div>
+        >
+          <span class="segmented-indicator__inner" />
+        </div>
         <button
           ref="editBtnRef"
           class="segmented-btn"
@@ -1242,11 +1287,16 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   height: var(--titlebar-h);
-  padding: 0 8px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
+  padding: 0 10px;
+  background: var(--glass-chrome, var(--bg-elev));
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid var(--glass-border, var(--border));
+  box-shadow: var(--glass-highlight);
   user-select: none;
   position: relative;
+  z-index: 30;
+  transition: background 0.25s ease, border-color 0.25s ease;
 }
 .toolbar--mac {
   padding-left: 76px;
@@ -1258,7 +1308,7 @@ onBeforeUnmount(() => {
 .toolbar__left {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 .toolbar__sidebar-btn {
@@ -1271,16 +1321,16 @@ onBeforeUnmount(() => {
   padding: 3px;
   margin-right: 2px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.24s var(--ease-spring, ease);
   line-height: 1;
 }
 .toolbar__brand-btn:hover {
   background: var(--bg-hover, rgba(0, 0, 0, 0.05));
-  border-color: var(--border, rgba(0, 0, 0, 0.08));
-  transform: scale(1.08);
+  border-color: var(--glass-border, var(--border));
+  transform: scale(1.07) rotate(-2deg);
 }
 .toolbar__brand-btn:active {
   transform: scale(0.95);
@@ -1293,25 +1343,48 @@ onBeforeUnmount(() => {
 .toolbar__brand {
   width: 19px;
   height: 19px;
-  border-radius: 4px;
+  border-radius: 5px;
   flex: 0 0 19px;
   pointer-events: none;
 }
 
 .menubar {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 0;
+  gap: 1px;
+  padding: 2px 0;
+}
+.menubar__pill {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--bg-hover);
+  border: 1px solid var(--glass-border, var(--border));
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 0.24s var(--ease-liquid, ease),
+    width 0.22s var(--ease-liquid, ease),
+    opacity 0.16s ease;
 }
 .menubar__btn {
+  position: relative;
+  z-index: 1;
   font-size: 12px;
-  padding: 3px 8px;
-  border-radius: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
   color: var(--text-muted);
   white-space: nowrap;
-  transition: background 0.1s, color 0.1s;
+  transition: background 0.14s ease, color 0.14s ease;
 }
-.menubar__btn:hover,
+.menubar__btn:hover {
+  background: transparent;
+  color: var(--text);
+}
 .menubar__btn.active {
   background: var(--bg-active);
   color: var(--text);
@@ -1319,50 +1392,60 @@ onBeforeUnmount(() => {
 
 .toolbar__center {
   flex: 1 1 auto;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: center;
-  gap: 12px;
   min-width: 0;
   padding: 0 12px;
   height: 100%;
   cursor: default;
 }
 .segmented-control {
+  grid-column: 2;
+  justify-self: center;
   position: relative;
   display: inline-flex;
   align-items: center;
-  background: var(--bg-soft, rgba(0, 0, 0, 0.04));
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 9px;
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
-  box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.03);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
   user-select: none;
 }
 .segmented-indicator {
   position: absolute;
   top: 2px;
   left: 0;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--bg-elev, #ffffff);
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.04);
+  height: 23px;
+  background: transparent;
   pointer-events: none;
   z-index: 1;
   opacity: 0;
   will-change: transform, width;
 }
+.segmented-indicator__inner {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 7px;
+  background: var(--bg, #ffffff);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 16%, transparent), 0 0 0 1px color-mix(in srgb, var(--accent) 20%, var(--border));
+  transform-origin: center center;
+}
 .segmented-indicator.has-transition {
-  transition: transform 0.26s cubic-bezier(0.2, 0.85, 0.25, 1),
-              width 0.22s cubic-bezier(0.2, 0.85, 0.25, 1),
+  transition: transform var(--dur-jelly, 340ms) var(--ease-jelly, cubic-bezier(0.34, 1.56, 0.64, 1)),
+              width var(--dur-jelly, 340ms) var(--ease-jelly, cubic-bezier(0.34, 1.56, 0.64, 1)),
               opacity 0.15s ease;
 }
-:root[data-theme="dark"] .segmented-indicator {
-  background: var(--bg-elev, #23221f);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 0.5px 1px rgba(0, 0, 0, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+.segmented-indicator.is-stretching-x .segmented-indicator__inner {
+  animation: catstepJellyX 360ms ease-out;
+}
+:root[data-theme="dark"] .segmented-indicator__inner {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-elev));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--accent) 26%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .segmented-btn {
   position: relative;
@@ -1372,11 +1455,11 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 5px;
   padding: 0 10px;
-  height: 22px;
-  border-radius: 5px;
+  height: 23px;
+  border-radius: 7px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--text-muted, #64748b);
+  color: var(--text-muted);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -1395,19 +1478,20 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px var(--accent-ring);
 }
 .segmented-btn:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 /* Fallback before indicator is initialized */
 .segmented-control:not(.is-initialized) .segmented-btn.is-active {
-  background: var(--bg-elev, #ffffff);
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.04);
+  background: var(--bg, #ffffff);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 :root[data-theme="dark"] .segmented-control:not(.is-initialized) .segmented-btn.is-active {
-  background: var(--bg-elev, #23221f);
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg-elev));
 }
 .segmented-btn.is-active {
-  color: var(--text, #0f172a);
-  font-weight: 600;
+  color: var(--accent);
+  font-weight: 500;
+  text-shadow: 0 0 0.35px currentColor;
   background: transparent;
   box-shadow: none;
 }
@@ -1426,12 +1510,21 @@ onBeforeUnmount(() => {
   letter-spacing: 0.01em;
 }
 .toolbar__doc-info {
+  grid-column: 3;
+  justify-self: start;
+  margin-left: 12px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: 240px;
+  gap: 6px;
+  max-width: min(240px, calc(100% - 12px));
   min-width: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
   overflow: hidden;
+  transition: background-color 0.18s ease;
+}
+.toolbar__doc-info:hover {
+  background: var(--bg-hover);
 }
 .toolbar__doc-name {
   font-size: 12px;
@@ -1443,106 +1536,124 @@ onBeforeUnmount(() => {
 }
 .toolbar__dirty-dot {
   color: var(--accent, #f59e0b);
-  font-size: 9px;
+  font-size: 8px;
   line-height: 1;
   flex-shrink: 0;
+  animation: toolbarDirtyBreath 2.2s ease-in-out infinite;
+}
+@keyframes toolbarDirtyBreath {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.62; transform: scale(0.86); }
 }
 
 .toolbar__right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
 }
 .killer-capsule {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0 9px;
-  height: 25px;
-  border-radius: 7px;
+  padding: 0 10px;
+  height: 26px;
+  border-radius: 999px;
   font-size: 11.5px;
   font-weight: 500;
-  background: var(--bg-hover, rgba(128, 128, 128, 0.08));
+  background: var(--glass-chrome, var(--bg-hover));
   color: var(--text-muted);
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-border, var(--border));
   cursor: pointer;
-  transition: all 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    all 0.2s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1)),
+    transform 0.12s ease;
   user-select: none;
   white-space: nowrap;
 }
 .killer-capsule:hover {
   color: var(--text);
-  background: var(--bg-active, rgba(128, 128, 128, 0.16));
-  border-color: var(--text-faint);
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--text-faint) 60%, var(--border));
   transform: translateY(-0.5px);
 }
 .killer-capsule:active {
-  transform: translateY(0.5px);
+  transform: scale(0.95);
 }
 .killer-capsule.is-active {
-  background: var(--bg-active, rgba(128, 128, 128, 0.16));
-  border-color: var(--border-hover, var(--text-faint));
-  color: var(--text);
-  font-weight: 600;
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent);
+  font-weight: 500;
+  text-shadow: 0 0 0.3px currentColor;
 }
-/* AI capsule: turns elegant blue when clicked / active */
+/* AI capsule: theme-adaptive aurora gradient when active */
 .killer-capsule--ai.is-active {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(59, 130, 246, 0.55);
-  color: #2563eb;
-  font-weight: 600;
+  background: linear-gradient(125deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #7c3aed), var(--accent));
+  background-size: 220% 220%;
+  animation: auroraFlow 3.4s ease infinite;
+  border-color: transparent;
+  color: var(--accent-fg, #ffffff);
+  font-weight: 500;
+  text-shadow: 0 0 0.3px currentColor;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 36%, transparent);
 }
 .killer-capsule--ai.is-active:hover {
-  background: rgba(59, 130, 246, 0.18);
-  border-color: #3b82f6;
-  color: #2563eb;
+  filter: brightness(1.06);
+  color: var(--accent-fg, #ffffff);
+  border-color: transparent;
 }
 .killer-capsule--ai.is-active.is-dark {
-  background: rgba(59, 130, 246, 0.22);
-  border-color: rgba(96, 165, 250, 0.6);
-  color: #60a5fa;
+  background: linear-gradient(125deg, var(--accent), color-mix(in srgb, var(--accent) 52%, #7c3aed), var(--accent));
+  background-size: 220% 220%;
+  color: var(--accent-fg, #1a1a1a);
+  border-color: transparent;
 }
 .killer-capsule--ai.is-active.is-dark:hover {
-  background: rgba(59, 130, 246, 0.3);
-  border-color: #60a5fa;
-  color: #60a5fa;
+  filter: brightness(1.08);
+  color: var(--accent-fg, #1a1a1a);
+}
+@keyframes auroraFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
 }
 .killer-capsule--ai.is-active .killer-capsule__svg {
   color: currentColor;
+  transform: rotate(90deg) scale(1.12);
 }
-/* Pomodoro capsule: matches project theme blue when active */
+/* Pomodoro capsule: matches project accent when active */
 .killer-capsule--pomo.is-active {
-  background: rgba(59, 130, 246, 0.12);
-  border-color: rgba(59, 130, 246, 0.55);
-  color: #2563eb;
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  color: var(--accent);
   font-weight: 600;
 }
 .killer-capsule--pomo.is-active:hover {
-  background: rgba(59, 130, 246, 0.18);
-  border-color: #3b82f6;
-  color: #2563eb;
-}
-.killer-capsule--pomo.is-active.is-dark {
-  background: rgba(59, 130, 246, 0.22);
-  border-color: rgba(96, 165, 250, 0.6);
-  color: #60a5fa;
-}
-.killer-capsule--pomo.is-active.is-dark:hover {
-  background: rgba(59, 130, 246, 0.3);
-  border-color: #60a5fa;
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .killer-capsule__svg {
   display: block;
   flex-shrink: 0;
-  transition: transform 0.14s ease, color 0.14s ease;
+  transition: transform 0.34s var(--ease-spring, ease), color 0.16s ease;
 }
 .killer-capsule:hover .killer-capsule__svg {
   color: var(--text);
 }
+.killer-capsule--ai.is-active:hover .killer-capsule__svg {
+  color: currentColor;
+}
+.killer-capsule--theme .killer-capsule__svg {
+  transition: transform 0.42s var(--ease-spring, ease), color 0.16s ease;
+}
 .killer-capsule--theme:hover .killer-capsule__svg {
-  color: #f59e0b;
+  color: var(--accent);
+  transform: rotate(24deg);
+}
+.killer-capsule--settings:hover .killer-capsule__svg {
+  transform: rotate(45deg);
 }
 .killer-capsule__label {
   letter-spacing: 0.02em;
@@ -1553,41 +1664,50 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 5px;
+  border-radius: 7px;
+  border: 1px solid transparent;
   color: var(--text-muted);
   background: transparent;
   cursor: pointer;
-  transition: background 0.1s, color 0.1s;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease;
 }
 .icon-btn:hover {
-  background: var(--bg-active);
+  background: var(--bg-hover);
   color: var(--text);
+  border-color: var(--glass-border, var(--border));
+}
+.icon-btn:active {
+  transform: scale(0.93);
 }
 .icon-btn.active {
-  background: var(--bg-active);
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
   color: var(--accent);
+  box-shadow: 0 0 12px var(--accent-soft);
 }
 
 .win-controls {
   display: flex;
   align-self: stretch;
   align-items: stretch;
-  margin-left: 6px;
+  margin-left: 4px;
+  border-left: 1px solid var(--glass-border, var(--border));
   position: sticky;
   right: 0;
-  background: var(--bg-elev);
+  background: transparent;
 }
 .win-controls__btn {
-  width: 44px;
+  width: 42px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
   border-radius: 0;
+  transition: background 0.14s ease, color 0.14s ease;
 }
 .win-controls__btn:hover,
 .win-controls__btn.is-hover {
-  background: var(--bg-active);
+  background: var(--bg-hover);
   color: var(--text);
 }
 .win-controls__btn--close:hover {
@@ -1600,38 +1720,47 @@ onBeforeUnmount(() => {
   top: calc(100% + 4px);
   left: 0;
   width: max-content;
-  min-width: 150px;
+  min-width: 164px;
   max-width: min(360px, calc(100vw - 16px));
   box-sizing: border-box;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md, 6px);
-  box-shadow: var(--sh-pop, 0 8px 24px rgba(0,0,0,0.15));
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 10px;
+  box-shadow: var(--glass-shadow-pop, 0 8px 24px rgba(0,0,0,0.15)), var(--glass-highlight);
   z-index: var(--z-pop, 1000);
-  padding: 4px;
+  padding: 5px;
   max-height: 420px;
   overflow-y: auto;
+  transform-origin: top left;
 }
 .dropdown__item {
   display: flex;
   align-items: center;
   width: 100%;
   box-sizing: border-box;
-  padding: 5px 10px;
+  padding: 6px 10px;
   font-size: 12px;
   text-align: left;
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 .dropdown__item:hover {
-  background: var(--bg-active);
+  background: var(--accent-soft, var(--bg-active));
+  color: var(--accent);
+}
+.dropdown__item:hover .dropdown__name {
+  color: var(--accent);
 }
 .dropdown__name {
   color: var(--text);
   font-weight: 500;
   white-space: nowrap;
+  transition: color 0.12s ease;
 }
 .dropdown__shortcut {
   margin-left: auto;
@@ -1643,14 +1772,14 @@ onBeforeUnmount(() => {
 }
 .dropdown__sep {
   height: 1px;
-  background: var(--border);
+  background: var(--glass-border, var(--border));
   margin: 4px 6px;
 }
 .dropdown__item--has-sub {
   position: relative;
 }
 .dropdown__item.active {
-  background: var(--bg-active);
+  background: var(--accent-soft, var(--bg-active));
 }
 .dropdown__arrow {
   margin-left: auto;
@@ -1661,6 +1790,16 @@ onBeforeUnmount(() => {
 }
 .dropdown__submenu {
   min-width: 180px;
+}
+
+.menu-pop-enter-active,
+.menu-pop-leave-active {
+  transition: opacity 0.16s ease, transform 0.18s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1));
+}
+.menu-pop-enter-from,
+.menu-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-5px) scale(0.96);
 }
 
 @media (max-width: 1100px) {
@@ -1697,6 +1836,7 @@ onBeforeUnmount(() => {
   }
   .toolbar__center {
     flex: 1;
+    display: flex;
     justify-content: center;
   }
   .toolbar__right {

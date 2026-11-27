@@ -67,18 +67,18 @@ const emit = defineEmits<{
   width: calc(100% - 40px);
   max-width: 320px;
   height: 54px;
-  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
-  border: 1px solid var(--border);
-  border-radius: 22px;
-  box-shadow: 0 8px 24px -3px rgba(0, 0, 0, 0.16), 0 3px 8px rgba(0, 0, 0, 0.06);
+  background: color-mix(in srgb, var(--bg-elev) 84%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 26px;
+  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.2), 0 3px 10px rgba(0, 0, 0, 0.06), inset 0 1px 0 color-mix(in srgb, #ffffff 16%, transparent);
   display: flex;
   align-items: center;
   justify-content: space-around;
   padding: 0 10px;
   z-index: 45;
   user-select: none;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
   transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 
@@ -89,8 +89,8 @@ const emit = defineEmits<{
 :root[data-theme="forest"] .mobile-bottom-dock,
 :root[data-theme="frost-blue"] .mobile-bottom-dock,
 :root[data-theme="pure-black-oled"] .mobile-bottom-dock {
-  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
-  box-shadow: 0 8px 24px -2px rgba(0, 0, 0, 0.65), 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+  box-shadow: 0 14px 36px -4px rgba(0, 0, 0, 0.65), 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .mobile-bottom-dock__btn {
@@ -131,24 +131,28 @@ const emit = defineEmits<{
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #ffa54d 0%, #ff8800 100%);
-  color: #ffffff;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 82%, #ffffff) 0%, var(--accent) 100%);
+  color: var(--accent-fg, #ffffff);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 14px rgba(255, 136, 0, 0.42);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 44%, transparent);
   border: 2.5px solid var(--bg-elev);
   transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.18s ease;
 }
 
+.mobile-bottom-dock__ai-circle.is-active {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 26%, transparent), 0 6px 20px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
 .mobile-bottom-dock__btn--ai:active .mobile-bottom-dock__ai-circle {
   transform: scale(0.92);
-  box-shadow: 0 2px 6px rgba(255, 136, 0, 0.25);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .mobile-bottom-dock__label--ai {
-  color: var(--brand-accent, #ff9f40);
-  font-weight: 600;
+  color: var(--accent);
+  font-weight: 700;
   margin-top: 2px;
 }
 </style>

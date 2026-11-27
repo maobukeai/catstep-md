@@ -429,7 +429,7 @@ async function installCookbookEntry(entry: CookbookEntry) {
 
       <!-- Segmented Navigation Tabs -->
       <div class="recipes__tabs-bar">
-        <div class="recipes__tabs">
+        <div v-jelly-glider="'pill'" class="recipes__tabs">
           <button
             type="button"
             class="recipes__tab"
@@ -856,6 +856,8 @@ async function installCookbookEntry(entry: CookbookEntry) {
   padding: 2px;
   border-radius: 6px;
   gap: 2px;
+  --jelly-bg: var(--bg);
+  --jelly-radius: 4px;
 }
 .recipes__tab {
   display: inline-flex;
@@ -879,6 +881,10 @@ async function installCookbookEntry(entry: CookbookEntry) {
   background: var(--bg);
   color: var(--text);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.recipes__tabs[data-jelly-ready="true"] .recipes__tab--active {
+  background: transparent;
+  box-shadow: none;
 }
 .recipes__tab--has-alert {
   color: #d97700;
@@ -1218,7 +1224,6 @@ async function installCookbookEntry(entry: CookbookEntry) {
   border-color: var(--accent);
 }
 .recipes__input,
-.recipes__select,
 .recipes__textarea {
   width: 100%;
   box-sizing: border-box;
@@ -1231,11 +1236,27 @@ async function installCookbookEntry(entry: CookbookEntry) {
   outline: none;
   transition: border-color 0.15s, background 0.15s;
 }
+.recipes__select {
+  width: 100%;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 2px 28px 2px 10px;
+  font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  background-color: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
+  color: var(--text);
+  border-radius: 8px;
+  outline: none;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
 .recipes__input:focus,
-.recipes__select:focus,
 .recipes__textarea:focus {
   border-color: var(--accent);
   background: var(--bg);
+}
+.recipes__select:focus {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 4%, var(--bg-elev));
 }
 .recipes__input--mono {
   font-family: var(--font-mono, monospace);

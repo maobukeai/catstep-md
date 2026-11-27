@@ -2582,6 +2582,37 @@ onMounted(() => {
 });
 
 watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void settings.activeProfileId; refreshAiHasKey(); });
+
+const leftSidebarSlideName = ref<'sidebar-tab-left' | 'sidebar-tab-right'>('sidebar-tab-left');
+const sidebarGliderStretching = ref(false);
+let sidebarGliderTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  () => settings.leftSidebarTab,
+  (next, prev) => {
+    if (next === 'outline' && prev !== 'outline') {
+      leftSidebarSlideName.value = 'sidebar-tab-left';
+    } else if (next !== 'outline' && prev === 'outline') {
+      leftSidebarSlideName.value = 'sidebar-tab-right';
+    }
+    if ((next === 'outline') !== (prev === 'outline')) {
+      sidebarGliderStretching.value = false;
+      if (sidebarGliderTimer) clearTimeout(sidebarGliderTimer);
+      requestAnimationFrame(() => {
+        sidebarGliderStretching.value = true;
+        sidebarGliderTimer = setTimeout(() => {
+          sidebarGliderStretching.value = false;
+          sidebarGliderTimer = null;
+        }, 380);
+      });
+    }
+  },
+);
+onBeforeUnmount(() => {
+  if (sidebarGliderTimer) {
+    clearTimeout(sidebarGliderTimer);
+    sidebarGliderTimer = null;
+  }
+});
 </script>
 
 <template>
@@ -2677,9 +2708,14 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
               <div class="typora-sidebar__tabs info-panel-tab-wrapper sidebar-tabs">
                 <div
                   class="typora-sidebar__tab-glider"
-                  :class="{ 'is-outline': settings.leftSidebarTab === 'outline' }"
+                  :class="{
+                    'is-outline': settings.leftSidebarTab === 'outline',
+                    'is-stretching-x': sidebarGliderStretching,
+                  }"
                   aria-hidden="true"
-                />
+                >
+                  <span class="typora-sidebar__tab-glider-inner" />
+                </div>
                 <button
                   id="info-panel-tab-file"
                   class="typora-sidebar__tab typora-sidebar__tab--files info-panel-tab"
@@ -2706,13 +2742,23 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
             </div>
 
             <div class="typora-sidebar__body">
-              <template v-if="settings.leftSidebarTab === 'files' || settings.leftSidebarTab === 'search'">
-                <FileTree v-if="!settings.showViewsPanel" />
-                <ViewsPanel v-if="settings.showViewsPanel" />
-              </template>
-              <template v-else-if="settings.leftSidebarTab === 'outline'">
-                <Outline :cursor-line="cursorLine" @goto="onOutlineGoto" />
-              </template>
+              <Transition :name="leftSidebarSlideName">
+                <div
+                  v-if="settings.leftSidebarTab === 'files' || settings.leftSidebarTab === 'search'"
+                  key="files"
+                  class="typora-sidebar__pane"
+                >
+                  <FileTree v-if="!settings.showViewsPanel" />
+                  <ViewsPanel v-if="settings.showViewsPanel" />
+                </div>
+                <div
+                  v-else-if="settings.leftSidebarTab === 'outline'"
+                  key="outline"
+                  class="typora-sidebar__pane"
+                >
+                  <Outline :cursor-line="cursorLine" @goto="onOutlineGoto" />
+                </div>
+              </Transition>
             </div>
           </div>
         </Transition>
@@ -2838,6 +2884,7 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
             <ViewNoteList v-else-if="viewPaneVisible" />
             <TileRoot v-else :node="tiles.root" @cursor="onCursor" @selection="onSelection" />
           </div>
+          <StatusBar v-if="!isNarrow" :line="cursorLine" :col="cursorCol" :selection-text="selectionText" />
         </div>
         <Transition
           name="sidebar-right"
@@ -2972,7 +3019,6 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
         @open-settings="(sec?: string) => openSettingsAt(sec)"
       />
 
-      <StatusBar v-if="!isNarrow" :line="cursorLine" :col="cursorCol" :selection-text="selectionText" />
       <!-- Grid editor for the table under the caret. The pane that found the
            table supplies the write-back closure, so this stays pane-agnostic. -->
       <TableEditor
@@ -3214,11 +3260,24 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   padding-right: env(safe-area-inset-right, 0);
   box-sizing: border-box;
 }
+.app:not(.has-app-custom-bg)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(640px circle at 14% -4%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 46%),
+    radial-gradient(560px circle at 88% -2%, color-mix(in srgb, var(--accent) 4%, #8b5cf6) 0%, transparent 44%);
+  opacity: 0.7;
+}
 .workspace {
   flex: 1;
   display: flex;
   min-height: 0;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
 }
 /* ============================================================
  * #168 — phone shell.
@@ -3357,7 +3416,8 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   min-width: 0;
   padding-bottom: 60px;
 }
-.app--narrow .statusbar {
+.app--narrow .statusbar,
+.app--narrow .statusbar-dock-host {
   display: none;
 }
 
@@ -3393,13 +3453,15 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   width: 260px;
   flex: 0 0 260px;
   min-width: 200px;
-  background: var(--bg-elev);
+  background: var(--glass-chrome, var(--bg-elev));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 .side-sidebar--left {
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--glass-border, var(--border));
 }
 .side-sidebar--right {
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--glass-border, var(--border));
 }
 /* Drag handle for live-resize. Sits on the inner edge of the sidebar
    (right edge of left sidebar, left edge of right sidebar) as a 5px
@@ -3432,12 +3494,12 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   transition: background-color 0.15s ease;
 }
 .side-sidebar__resize:hover::after {
-  background: rgba(99, 102, 241, 0.35);
-  background: color-mix(in srgb, var(--accent, #6366f1) 35%, transparent);
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #8b5cf6));
+  box-shadow: 0 0 8px var(--accent-ring);
 }
 .side-sidebar__resize.is-resizing::after {
-  background: rgba(99, 102, 241, 0.55);
-  background: color-mix(in srgb, var(--accent, #6366f1) 55%, transparent);
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #8b5cf6));
+  box-shadow: 0 0 10px var(--accent-ring);
 }
 /* v4.3.0 PR #75 — right-click context menu floats over the workspace via
    <Teleport to="body">. Toolbar's master-toggle is the canonical hide
@@ -3446,12 +3508,14 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
 .sidebar-ctx {
   position: fixed;
   z-index: 9999;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 4px 0;
-  min-width: 160px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 10px;
+  padding: 5px;
+  min-width: 164px;
+  box-shadow: var(--glass-shadow-pop, 0 6px 20px rgba(0, 0, 0, 0.25)), var(--glass-highlight);
   font-size: 13px;
   user-select: none;
 }
@@ -3550,6 +3614,7 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
 .content {
   flex: 1;
   display: flex;
+  flex-direction: column;
   min-width: 0;
   overflow: hidden;
   position: relative;
@@ -3560,7 +3625,7 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
  * ============================================================ */
 .sidebar-left-enter-active,
 .sidebar-left-leave-active {
-  transition: margin-left 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: margin-left 0.28s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.22s ease !important;
   overflow: hidden !important;
   pointer-events: none !important;
 }
@@ -3568,21 +3633,24 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
 .sidebar-left-enter-from,
 .sidebar-left-leave-to {
   margin-left: calc(-1 * var(--typora-sidebar-w, 240px)) !important;
+  opacity: 0;
 }
 
 .side-sidebar--left.sidebar-left-enter-from,
 .side-sidebar--left.sidebar-left-leave-to {
   margin-left: calc(-1 * var(--side-sidebar-w, 260px)) !important;
+  opacity: 0;
 }
 
 .sidebar-left-enter-to,
 .sidebar-left-leave-from {
   margin-left: 0 !important;
+  opacity: 1;
 }
 
 .sidebar-right-enter-active,
 .sidebar-right-leave-active {
-  transition: margin-right 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition: margin-right 0.28s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.22s ease !important;
   overflow: hidden !important;
   pointer-events: none !important;
 }
@@ -3590,11 +3658,13 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
 .sidebar-right-enter-from,
 .sidebar-right-leave-to {
   margin-right: calc(-1 * var(--side-sidebar-w, 260px)) !important;
+  opacity: 0;
 }
 
 .sidebar-right-enter-to,
 .sidebar-right-leave-from {
   margin-right: 0 !important;
+  opacity: 1;
 }
 
 /* Mobile overlay drawer slide overrides */
@@ -3649,8 +3719,10 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   position: relative;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border);
-  background: var(--bg-elev);
+  border-right: 1px solid var(--glass-border, var(--border));
+  background: var(--glass-chrome, var(--bg-elev));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   min-width: 220px;
   max-width: 600px;
   flex-shrink: 0;
@@ -3677,23 +3749,23 @@ watchEffect(() => { void settings.aiEnabled; void settings.aiProvider; void sett
   transition: background-color 0.15s ease;
 }
 .typora-sidebar__resize:hover::after {
-  background: rgba(99, 102, 241, 0.35);
-  background: color-mix(in srgb, var(--accent, #6366f1) 35%, transparent);
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #8b5cf6));
+  box-shadow: 0 0 8px var(--accent-ring);
 }
 .typora-sidebar__resize.is-resizing::after {
-  background: rgba(99, 102, 241, 0.55);
-  background: color-mix(in srgb, var(--accent, #6366f1) 55%, transparent);
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #8b5cf6));
+  box-shadow: 0 0 10px var(--accent-ring);
 }
 .typora-sidebar__header {
-  height: var(--tabbar-h, 38px);
-  min-height: var(--tabbar-h, 38px);
+  height: var(--tabbar-h, 36px);
+  min-height: var(--tabbar-h, 36px);
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  border-bottom: 1px solid transparent;
+  background: transparent;
   white-space: nowrap;
   position: relative;
 }
@@ -3722,20 +3794,44 @@ body.dark .typora-sidebar__tabs {
   bottom: 2px;
   left: 2px;
   width: calc(50% - 2px);
-  background: var(--bg);
-  border-radius: 5px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 0.5px 1px rgba(0, 0, 0, 0.06);
-  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.25, 1);
+  background: transparent;
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
   pointer-events: none;
   z-index: 1;
 }
-:root[data-theme="dark"] .typora-sidebar__tab-glider,
-body.dark .typora-sidebar__tab-glider {
+.typora-sidebar__tab-glider-inner {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--bg);
+  border-radius: 5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+  transform-origin: center center;
+}
+:root[data-theme="dark"] .typora-sidebar__tab-glider-inner,
+body.dark .typora-sidebar__tab-glider-inner {
   background: var(--bg-elev, #2b303c);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 .typora-sidebar__tab-glider.is-outline {
   transform: translateX(100%);
+}
+@keyframes sidebarJellyX {
+  0% { transform: scaleX(1) scaleY(1); }
+  38% { transform: scaleX(1.14) scaleY(0.86); }
+  72% { transform: scaleX(0.95) scaleY(1.04); }
+  100% { transform: scaleX(1) scaleY(1); }
+}
+.typora-sidebar__tab-glider.is-stretching-x .typora-sidebar__tab-glider-inner {
+  animation: sidebarJellyX 0.36s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .typora-sidebar__tab-glider {
+    transition: none;
+  }
+  .typora-sidebar__tab-glider.is-stretching-x .typora-sidebar__tab-glider-inner {
+    animation: none;
+  }
 }
 .typora-sidebar__tab {
   position: relative;
@@ -3780,10 +3876,51 @@ body.dark .typora-sidebar__tab-glider {
   box-shadow: none;
 }
 .typora-sidebar__body {
+  position: relative;
   flex: 1;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
+  min-height: 0;
+}
+.typora-sidebar__pane {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.sidebar-tab-left-enter-active,
+.sidebar-tab-left-leave-active,
+.sidebar-tab-right-enter-active,
+.sidebar-tab-right-leave-active {
+  transition:
+    transform 0.26s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 0.2s ease;
+}
+.sidebar-tab-left-leave-active,
+.sidebar-tab-right-leave-active {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sidebar-tab-left-enter-from {
+  transform: translateX(18%);
+  opacity: 0;
+}
+.sidebar-tab-left-leave-to {
+  transform: translateX(-18%);
+  opacity: 0;
+}
+.sidebar-tab-right-enter-from {
+  transform: translateX(-18%);
+  opacity: 0;
+}
+.sidebar-tab-right-leave-to {
+  transform: translateX(18%);
+  opacity: 0;
 }
 
 /* Mobile Floating Find Bar Slide Transition */

@@ -79,7 +79,7 @@ function close() {
       </button>
 
       <!-- Segmented Tab Header -->
-      <div class="sponsor-modal__tabs">
+      <div v-jelly-glider="'pill'" class="sponsor-modal__tabs">
         <button
           type="button"
           class="sponsor-modal__tab"
@@ -213,9 +213,13 @@ function close() {
   display: inline-flex;
   padding: 3px;
   background: var(--bg-subtle, rgba(125, 125, 125, 0.08));
-  border-radius: 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   gap: 4px;
   margin-bottom: 16px;
+  --jelly-bg: var(--bg-elev, var(--bg));
+  --jelly-radius: 7px;
+  --jelly-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
 }
 
 .sponsor-modal__tab {
@@ -241,6 +245,10 @@ function close() {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   font-weight: 600;
 }
+.sponsor-modal__tabs[data-jelly-ready="true"] .sponsor-modal__tab--active {
+  background: transparent;
+  box-shadow: none;
+}
 .sponsor-modal__tab--active:first-child svg {
   color: #e11d48;
 }
@@ -258,7 +266,7 @@ function close() {
 .sponsor-modal__qr-wrap {
   background: #ffffff;
   padding: 10px;
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1px solid var(--border);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
   display: flex;
@@ -315,7 +323,7 @@ function close() {
   padding: 7px 16px;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--control, var(--bg-hover));
   color: var(--text);

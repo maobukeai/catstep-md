@@ -494,8 +494,9 @@ function clearQuery() {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="palette__backdrop" @click.self="emit('close')">
-      <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <Transition name="palette-pop">
+      <div v-if="open" class="palette__backdrop" @click.self="emit('close')">
+        <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
         <!-- Search Input Bar -->
         <div class="palette__search-bar">
           <div class="palette__search-leading">
@@ -544,6 +545,7 @@ function clearQuery() {
         <!-- Modern Segmented Category Tabs Bar -->
         <div
           ref="tabsBarRef"
+          v-jelly-glider="'accent-pill'"
           class="palette__tabs-bar"
           @wheel.prevent="onTabWheel"
           role="tablist"
@@ -578,7 +580,12 @@ function clearQuery() {
         </div>
 
         <!-- Command List -->
-        <ul class="palette__list" ref="listRef" v-if="filtered.length">
+        <ul
+          v-if="filtered.length"
+          ref="listRef"
+          v-jelly-glider="{ variant: 'row', activeSelector: '.palette__item--active', dot: false }"
+          class="palette__list"
+        >
           <li
             v-for="(item, i) in filtered"
             :key="item.cmd.id"
@@ -705,7 +712,8 @@ function clearQuery() {
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -713,49 +721,30 @@ function clearQuery() {
 .palette__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
   padding-top: 10vh;
   z-index: var(--z-modal);
-  animation: palette-fade 0.12s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes palette-fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 
 .palette {
   width: min(640px, 94vw);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, var(--border));
+  border-radius: 17px;
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08),
-    0 24px 64px -12px rgba(0, 0, 0, 0.45),
-    0 8px 24px -4px rgba(0, 0, 0, 0.18);
+    0 26px 70px -16px rgba(0, 0, 0, 0.36),
+    0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   overflow: hidden;
   display: flex;
   flex-direction: column;
   max-height: 68vh;
-  animation: palette-zoom 0.16s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes palette-zoom {
-  from {
-    opacity: 0;
-    transform: scale(0.96) translateY(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateY(0);
-  }
 }
 
 /* Search Bar Area */
@@ -765,8 +754,25 @@ function clearQuery() {
   gap: 12px;
   padding: 13px 18px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: transparent;
   position: relative;
+}
+.palette__search-bar::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -1px;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed),
+    transparent
+  );
+  opacity: 0.48;
+  pointer-events: none;
 }
 
 .palette__search-leading {
@@ -818,14 +824,14 @@ function clearQuery() {
   align-items: center;
   justify-content: center;
   height: 20px;
-  padding: 0 6px;
+  padding: 0 8px;
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text-faint);
   background: var(--bg-hover);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 999px;
   letter-spacing: 0.03em;
   user-select: none;
 }
@@ -861,12 +867,19 @@ function clearQuery() {
   min-height: 40px;
   box-sizing: border-box;
   flex-shrink: 0;
-  background: color-mix(in srgb, var(--bg-elev) 88%, var(--border));
+  background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+  --jelly-bg: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  --jelly-radius: 9999px;
+  --jelly-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 52%, transparent);
 }
 
 .palette__tabs-bar::-webkit-scrollbar {
@@ -900,23 +913,32 @@ function clearQuery() {
   background: rgba(255, 255, 255, 0.06);
 }
 
-.palette__tab-btn:hover {
+.palette__tab-btn:hover:not(.palette__tab-btn--active) {
   background: rgba(0, 0, 0, 0.08);
   color: var(--text);
   transform: translateY(-0.5px);
 }
 
-:root.dark .palette__tab-btn:hover,
-[data-theme='dark'] .palette__tab-btn:hover {
+:root.dark .palette__tab-btn:hover:not(.palette__tab-btn--active),
+[data-theme='dark'] .palette__tab-btn:hover:not(.palette__tab-btn--active) {
   background: rgba(255, 255, 255, 0.12);
 }
 
 .palette__tab-btn--active {
-  background: var(--accent) !important;
-  color: #ffffff !important;
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  ) !important;
+  color: var(--accent-fg, #ffffff) !important;
   font-weight: 600;
   border-color: transparent !important;
-  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 52%, transparent);
+}
+
+.palette__tabs-bar[data-jelly-ready="true"] .palette__tab-btn--active {
+  background: transparent !important;
+  box-shadow: none !important;
 }
 
 .palette__tab-dot {
@@ -928,7 +950,7 @@ function clearQuery() {
 }
 
 .palette__tab-btn--active .palette__tab-dot {
-  background-color: #ffffff !important;
+  background-color: var(--accent-fg, #ffffff) !important;
 }
 
 .palette__tab-count {
@@ -965,11 +987,20 @@ function clearQuery() {
 .palette__list {
   list-style: none;
   margin: 0;
-  padding: 6px 0;
+  padding: 7px 6px;
+  overflow-x: hidden;
   overflow-y: auto;
   flex: 1;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
+  --jelly-bg: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent),
+    color-mix(in srgb, var(--accent, #ff9f40) 7%, rgba(124, 58, 237, 0.1))
+  );
+  --jelly-radius: 12px;
+  --jelly-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 30%, transparent),
+    0 4px 14px -8px color-mix(in srgb, var(--accent, #ff9f40) 45%, transparent);
 }
 
 .palette__list::-webkit-scrollbar {
@@ -986,31 +1017,40 @@ function clearQuery() {
   justify-content: space-between;
   gap: 12px;
   padding: 8px 14px;
-  margin: 2px 6px;
-  border-radius: 8px;
+  margin: 2px 2px;
+  border-radius: 12px;
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.1s ease, box-shadow 0.1s ease, transform 0.08s ease;
+  transition: background 0.12s ease, border-color 0.12s ease;
   user-select: none;
   position: relative;
+  z-index: 1;
   border: 1px solid transparent;
 }
 
 .palette__item--active {
-  background: var(--accent-soft);
-  border-color: rgba(255, 159, 64, 0.28);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
+}
+.palette__list[data-jelly-ready="true"] .palette__item--active {
+  background: transparent;
+  border-color: transparent;
 }
 
 .palette__item--active::before {
   content: '';
   position: absolute;
-  left: 3px;
-  top: 7px;
-  bottom: 7px;
-  width: 3.5px;
-  border-radius: 3px;
-  background: var(--accent);
-  box-shadow: 0 0 6px rgba(255, 159, 64, 0.45);
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 99px;
+  background: linear-gradient(
+    180deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent, #ff9f40) 55%, transparent);
 }
 
 .palette__item-main {
@@ -1027,11 +1067,11 @@ function clearQuery() {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   line-height: 1.3;
-  padding: 2px 7.5px;
-  border-radius: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: var(--bg-hover);
   color: var(--text-muted);
   border: 1px solid var(--border);
@@ -1136,11 +1176,11 @@ function clearQuery() {
 }
 
 .palette__highlight {
-  background: rgba(255, 159, 64, 0.24);
-  color: var(--text);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 20%, transparent);
+  color: var(--accent, #ff9f40);
   font-weight: 700;
-  border-radius: 2px;
-  padding: 0 1px;
+  border-radius: 4px;
+  padding: 0 2px;
 }
 
 .palette__hint {
@@ -1164,14 +1204,14 @@ function clearQuery() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--accent);
   font-weight: 600;
-  background: rgba(255, 159, 64, 0.12);
-  border: 1px solid rgba(255, 159, 64, 0.24);
-  padding: 2px 7px;
-  border-radius: 6px;
-  animation: enter-slide 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, transparent);
+  padding: 2px 8px;
+  border-radius: 999px;
+  animation: enter-slide 0.14s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 @keyframes enter-slide {
@@ -1215,7 +1255,7 @@ function clearQuery() {
 }
 
 .palette__item--active .palette__kbd {
-  border-color: rgba(255, 159, 64, 0.38);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, var(--border));
   color: var(--text);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
@@ -1262,17 +1302,21 @@ function clearQuery() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
-  border-radius: 8px;
+  padding: 6px 15px;
+  border-radius: 999px;
   font-size: 12.5px;
-  font-weight: 500;
-  background: var(--accent);
-  color: #ffffff;
+  font-weight: 600;
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  color: var(--accent-fg, #ffffff);
   border: none;
   cursor: pointer;
   margin-bottom: 16px;
-  transition: all 0.15s ease;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  transition: all 0.16s ease;
+  box-shadow: 0 5px 14px -4px color-mix(in srgb, var(--accent, #ff9f40) 48%, transparent);
 }
 
 .palette__switch-all-btn:hover {
@@ -1325,7 +1369,7 @@ function clearQuery() {
   align-items: center;
   justify-content: space-between;
   padding: 8px 16px;
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 68%, transparent);
   border-top: 1px solid var(--border);
   font-size: 11.5px;
   color: var(--text-faint);
@@ -1390,6 +1434,46 @@ function clearQuery() {
   50% {
     transform: scale(1.3);
     opacity: 1;
+  }
+}
+
+.palette-pop-enter-active {
+  transition: opacity 0.2s ease;
+}
+.palette-pop-leave-active {
+  transition: opacity 0.15s ease;
+}
+.palette-pop-enter-active .palette {
+  transition: transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.2s ease;
+}
+.palette-pop-leave-active .palette {
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.palette-pop-enter-from,
+.palette-pop-leave-to {
+  opacity: 0;
+}
+.palette-pop-enter-from .palette {
+  opacity: 0;
+  transform: scale(0.97) translateY(-8px);
+}
+.palette-pop-leave-to .palette {
+  opacity: 0;
+  transform: scale(0.985) translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette__count-dot,
+  .palette__enter-pill {
+    animation: none !important;
+  }
+  .palette-pop-enter-active,
+  .palette-pop-leave-active,
+  .palette-pop-enter-active .palette,
+  .palette-pop-leave-active .palette,
+  .palette__tab-btn,
+  .palette__item {
+    transition-duration: 0.01ms !important;
   }
 }
 </style>

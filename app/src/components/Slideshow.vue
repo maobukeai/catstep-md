@@ -399,7 +399,8 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Localized Shortcuts Help Modal -->
-    <div v-if="showHelp" class="slide__help" @click.self="showHelp = false">
+    <Transition name="slide-help-pop">
+      <div v-if="showHelp" class="slide__help" @click.self="showHelp = false">
       <div class="slide__help-card">
         <div class="slide__help-head">
           <h2>{{ isZh ? '幻灯片放映快捷键指南' : 'Slideshow Shortcuts' }}</h2>
@@ -443,7 +444,8 @@ onBeforeUnmount(() => {
             : '💡 Tip: Split slides with a line containing ---, ***, ___, or <hr>. Add <!-- bg: ./image.jpg --> at the top of a slide to customize its background.' }}
         </p>
       </div>
-    </div>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -693,14 +695,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   background: rgba(22, 25, 32, 0.82);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, rgba(255, 255, 255, 0.14));
   border-radius: 9999px;
   padding: 5px 14px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
   user-select: none;
-  transition: opacity 0.2s ease, transform 0.2s ease;
+  transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
 }
 .slide__hud-capsule:hover {
   background: rgba(26, 30, 40, 0.92);
@@ -739,8 +741,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.7);
   transition: all 0.15s ease;
@@ -773,27 +775,24 @@ onBeforeUnmount(() => {
 .slide__help {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.75);
+  background: rgba(0, 0, 0, 0.72);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 200;
-  animation: fadeIn 0.15s ease-out;
-}
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 .slide__help-card {
-  background: #1e222b;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(24, 28, 38, 0.88);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 28%, rgba(255, 255, 255, 0.16));
   padding: 28px 36px;
-  border-radius: 16px;
+  border-radius: 17px;
   max-width: 600px;
   width: 90%;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62);
   color: #f1f5f9;
 }
 .slide__help-head {
@@ -815,7 +814,7 @@ onBeforeUnmount(() => {
   font-size: 14px;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: 999px;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -863,5 +862,42 @@ onBeforeUnmount(() => {
   padding: 10px 14px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.slide-help-pop-enter-active {
+  transition: opacity 0.2s ease;
+}
+.slide-help-pop-leave-active {
+  transition: opacity 0.15s ease;
+}
+.slide-help-pop-enter-active .slide__help-card {
+  transition: transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.2s ease;
+}
+.slide-help-pop-leave-active .slide__help-card {
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.slide-help-pop-enter-from,
+.slide-help-pop-leave-to {
+  opacity: 0;
+}
+.slide-help-pop-enter-from .slide__help-card {
+  opacity: 0;
+  transform: scale(0.96) translateY(8px);
+}
+.slide-help-pop-leave-to .slide__help-card {
+  opacity: 0;
+  transform: scale(0.98) translateY(4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-help-pop-enter-active,
+  .slide-help-pop-leave-active,
+  .slide-help-pop-enter-active .slide__help-card,
+  .slide-help-pop-leave-active .slide__help-card,
+  .slide__hud-capsule,
+  .slide__hud-btn,
+  .slide__help-close {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

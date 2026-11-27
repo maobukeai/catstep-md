@@ -36,9 +36,14 @@ async function position() {
   const r = el.getBoundingClientRect();
   await nextTick();
   const menuW = menuRef.value?.offsetWidth ?? r.width;
+  const menuH = menuRef.value?.offsetHeight ?? 200;
   let left = props.align === 'end' ? r.right - menuW : r.left;
   left = Math.max(8, Math.min(left, window.innerWidth - menuW - 8));
-  pos.value = { top: r.bottom + 4, left, minWidth: r.width };
+  const spaceBelow = window.innerHeight - r.bottom - 8;
+  const top = spaceBelow >= menuH + 6 || spaceBelow >= r.top - 8
+    ? r.bottom + 6
+    : Math.max(8, r.top - 6 - menuH);
+  pos.value = { top, left, minWidth: Math.max(r.width, 148) };
 }
 
 async function toggle() {
@@ -189,33 +194,47 @@ onBeforeUnmount(() => {
 </style>
 
 <style>
-/* Teleported to body, so menu styles are global but namespaced. */
+/* Teleported to body, so menu styles are global and inherit Aurora glass tokens. */
 .ds-dropdown__menu {
   position: fixed;
-  z-index: var(--z-pop);
+  z-index: calc(var(--z-toast, 15000) + 200);
   margin: 0;
-  padding: var(--sp-1);
+  padding: 5px;
   list-style: none;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  box-shadow: var(--sh-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 12px;
+  box-shadow:
+    var(--glass-shadow-pop, 0 14px 36px -6px rgba(15, 23, 42, 0.18), 0 4px 12px rgba(15, 23, 42, 0.08)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
   max-height: 60vh;
+  overflow-x: hidden;
   overflow-y: auto;
+  animation: catstepSelectPopDown 180ms var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1)) both;
 }
 .ds-dropdown__item {
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-sm);
-  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .ds-dropdown__item--active {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  color: var(--accent);
 }
 .ds-dropdown__item--disabled {
   color: var(--text-faint);
-  cursor: default;
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 </style>

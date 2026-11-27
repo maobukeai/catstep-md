@@ -447,7 +447,7 @@ onMounted(async () => {
     appVersion.value = await getVersion();
   } catch {
     // non-Tauri (web preview) — keep the same fallback as AboutSettings
-    appVersion.value = '1.0.14';
+    appVersion.value = '1.0.15';
   }
 });
 
@@ -876,7 +876,7 @@ onBeforeUnmount(() => {
 
     <div v-else class="settings__layout">
       <!-- Left-side category navigation -->
-      <nav class="settings__nav">
+      <nav v-jelly-glider="'row'" class="settings__nav">
         <button
           v-for="c in categories"
           :key="c.id"
@@ -884,6 +884,9 @@ onBeforeUnmount(() => {
           :class="{ 'settings__nav-item--active': activeCategory === c.id }"
           @click="activeCategory = c.id"
         >
+          <span class="settings__nav-icon" aria-hidden="true">
+            <SettingCategoryIcon :name="c.id" :size="14" />
+          </span>
           <span class="settings__nav-label">{{ t(c.labelKey) }}</span>
         </button>
       </nav>
@@ -913,6 +916,13 @@ onBeforeUnmount(() => {
 /* ==========================================================================
    Desktop Modal Styles (桌面端 820px 双栏弹窗)
    ========================================================================== */
+.settings-modal :deep(.ds-modal__panel),
+.settings-modal.ds-modal__panel {
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  box-shadow: 0 28px 72px -14px rgba(15, 23, 42, 0.34), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  overflow: hidden;
+}
 .settings-modal :deep(.ds-modal__body),
 .settings-modal.ds-modal__panel .ds-modal__body {
   padding: 0;
@@ -921,9 +931,9 @@ onBeforeUnmount(() => {
 }
 .settings-modal :deep(.ds-modal__head),
 .settings-modal.ds-modal__panel .ds-modal__head {
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  padding: 12px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 8%, var(--bg-elev)) 0%, var(--bg-elev) 100%);
 }
 .settings-modal__title-wrap {
   display: inline-flex;
@@ -959,23 +969,24 @@ onBeforeUnmount(() => {
    ========================================================================== */
 .settings-desktop-search {
   flex-shrink: 0;
-  padding: 10px 14px;
+  padding: 10px 16px;
   background: var(--bg-elev);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .settings-desktop-search__inner {
   display: flex;
   align-items: center;
-  height: 34px;
-  padding: 0 10px;
-  background: color-mix(in srgb, var(--text) 5%, var(--bg));
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  height: 36px;
+  padding: 0 12px;
+  background: color-mix(in srgb, var(--text) 4.5%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 10px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 .settings-desktop-search__inner:focus-within {
+  background: var(--bg-elev);
   border-color: var(--accent, #ea580c);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ea580c) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ea580c) 16%, transparent);
 }
 .settings-desktop-search__icon {
   color: var(--text-muted);
@@ -1041,16 +1052,18 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .settings-desktop-search-item {
-  padding: 10px 12px;
+  padding: 11px 14px;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
+  border-radius: 12px;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 .settings-desktop-search-item:hover {
   border-color: color-mix(in srgb, var(--accent, #ea580c) 45%, var(--border));
   background: color-mix(in srgb, var(--accent, #ea580c) 4%, var(--bg-elev));
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent, #ea580c) 10%, transparent);
 }
 .settings-desktop-search-item__header {
   display: flex;
@@ -1091,35 +1104,60 @@ onBeforeUnmount(() => {
   border-radius: 8px;
 }
 .settings__nav {
-  width: 128px;
+  width: 152px;
   flex-shrink: 0;
-  border-right: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-elev) 80%, var(--bg));
+  border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 76%, var(--bg));
   display: flex;
   flex-direction: column;
-  padding: 10px 8px;
+  padding: 10px 9px;
   gap: 3px;
+  overflow-x: hidden;
   overflow-y: auto;
+  --jelly-bg: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 14%, var(--bg-elev)),
+    color-mix(in srgb, var(--accent) 7%, var(--bg-elev))
+  );
+  --jelly-radius: 10px;
+  --jelly-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 12%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .settings__nav-item {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  padding: 7px 12px;
-  font-size: 13px;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-muted);
   background: transparent;
   border: none;
-  border-radius: 6px;
+  border-radius: 10px;
   cursor: pointer;
   text-align: left;
   font: inherit;
-  transition: all 0.15s ease;
+  transition: color 0.16s ease, background-color 0.16s ease;
   white-space: nowrap;
 }
-.settings__nav-item:hover {
-  background: var(--bg-hover);
+.settings__nav-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-muted);
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+.settings__nav-item:hover:not(.settings__nav-item--active) {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-hover));
+  color: var(--text);
+}
+.settings__nav-item:hover:not(.settings__nav-item--active) .settings__nav-icon {
   color: var(--text);
 }
 .settings__nav-item:focus,
@@ -1131,10 +1169,17 @@ onBeforeUnmount(() => {
   color: var(--accent);
   font-weight: 600;
 }
+.settings__nav-item--active .settings__nav-icon {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}
+.settings__nav[data-jelly-ready="true"] .settings__nav-item--active {
+  background: transparent;
+}
 
 .settings__body {
   flex: 1;
-  padding: 14px 20px 32px 20px;
+  padding: 16px 22px 32px 22px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1142,22 +1187,22 @@ onBeforeUnmount(() => {
 }
 
 .settings__category-header {
-  margin-bottom: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .settings__category-header h2 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 700;
   color: var(--text);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 .settings__category-desc {
-  margin: 2px 0 0 0;
-  font-size: 11px;
+  margin: 3px 0 0 0;
+  font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .settings__body::-webkit-scrollbar,
@@ -1767,10 +1812,15 @@ onBeforeUnmount(() => {
   left: 2px !important;
   width: 21px !important;
   height: 21px !important;
-  border-radius: 50% !important;
+  border-radius: 999px !important;
   background: #ffffff !important;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25), 0 0 1px rgba(0, 0, 0, 0.15) !important;
-  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition:
+    transform var(--dur-jelly, 340ms) var(--ease-jelly, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    width 160ms ease !important;
+}
+.settings-mobile-page input[type='checkbox']:active::after {
+  width: 25px !important;
 }
 .settings-mobile-page input[type='checkbox']:checked {
   background: var(--accent, #ea580c) !important;
@@ -1778,6 +1828,9 @@ onBeforeUnmount(() => {
 }
 .settings-mobile-page input[type='checkbox']:checked::after {
   transform: translateX(19px) !important;
+}
+.settings-mobile-page input[type='checkbox']:checked:active::after {
+  transform: translateX(15px) !important;
 }
 
 /* Footer App Info */

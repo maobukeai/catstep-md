@@ -253,9 +253,9 @@ function close() {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
+  padding: 9px 14px;
   border-bottom: var(--bd);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 64%, var(--bg-elev));
   flex-wrap: wrap;
 }
 .type-lens__head-left {
@@ -265,8 +265,13 @@ function close() {
   min-width: 0;
 }
 .type-lens__icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--type-accent, var(--accent)) 14%, transparent);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   color: var(--type-accent, var(--accent));
   flex-shrink: 0;
 }
@@ -302,7 +307,7 @@ function close() {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 72%, var(--bg-elev));
   padding: var(--sp-2) var(--sp-3);
   border-bottom: var(--bd);
   white-space: nowrap;
@@ -311,11 +316,11 @@ function close() {
   width: 168px;
 }
 .type-lens__row {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   transition: background var(--dur-fast) var(--ease);
 }
 .type-lens__row:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 6%, transparent);
 }
 .type-lens__td {
   padding: var(--sp-1) var(--sp-3);

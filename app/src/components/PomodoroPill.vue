@@ -206,21 +206,21 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
   line-height: 1;
 }
 
-/* 1. Active Focus (Signature Blue Pill Capsule) */
+/* 1. Active Focus (Accent Pill Capsule) */
 .pomo-pill--active {
-  background: #2563eb;
-  color: #ffffff;
-  border-color: #1d4ed8;
-  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.25);
+  background: var(--accent);
+  color: var(--accent-fg, #ffffff);
+  border-color: color-mix(in srgb, var(--accent) 85%, #000000);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .pomo-pill--active:hover {
-  background: #1d4ed8;
-  filter: brightness(1.05);
+  background: var(--accent);
+  filter: brightness(1.06);
 }
 .pomo-pill--active.is-dark {
-  background: #2563eb;
-  color: #ffffff;
-  border-color: #3b82f6;
+  background: var(--accent);
+  color: var(--accent-fg, #ffffff);
+  border-color: color-mix(in srgb, var(--accent) 85%, #ffffff);
 }
 
 /* 2. Break Phase */
@@ -249,28 +249,28 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
   to   { box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.45); }
 }
 
-/* 5. Idle / Closed / Resident Button (常驻按钮) */
+/* 5. Idle / Closed / Resident Button */
 .pomo-pill--idle {
-  background: rgba(37, 99, 235, 0.08);
-  border: 1px solid rgba(37, 99, 235, 0.22);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--accent);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   font-weight: 500;
 }
 .pomo-pill--idle:hover {
-  background: rgba(37, 99, 235, 0.16);
-  border-color: #2563eb;
-  color: #1d4ed8;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .pomo-pill--idle.is-dark {
-  background: rgba(59, 130, 246, 0.14);
-  border-color: rgba(96, 165, 250, 0.32);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent);
 }
 .pomo-pill--idle.is-dark:hover {
-  background: rgba(59, 130, 246, 0.24);
-  border-color: #60a5fa;
-  color: #bfdbfe;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .pomo-pill__time {
@@ -281,24 +281,26 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
   font-size: 10.5px;
 }
 
-/* Context Menu */
+/* Context Menu — Aurora Frosted Popover */
 .pomo-pill__menu {
   position: fixed;
-  z-index: var(--z-popover);
-  min-width: 160px;
-  background: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 8px;
-  box-shadow: 0 10px 25px -4px rgba(0, 0, 0, 0.2), 0 4px 10px -2px rgba(0, 0, 0, 0.1);
-  padding: 4px;
+  z-index: calc(var(--z-toast, 15000) + 100);
+  min-width: 166px;
+  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 12px;
+  box-shadow: var(--glass-shadow-pop, 0 12px 28px -4px rgba(0, 0, 0, 0.2));
+  padding: 5px;
   user-select: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
 }
 .pomo-pill__menu.is-dark {
-  background: #1e293b;
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f1f5f9;
-  box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.5), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+  background: color-mix(in srgb, var(--bg-elev) 92%, #000000);
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+  color: var(--text);
+  box-shadow: var(--glass-shadow-pop, 0 16px 36px -4px rgba(0, 0, 0, 0.5));
 }
 .pomo-pill__menu-item {
   display: flex;
@@ -307,24 +309,24 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
   width: 100%;
   text-align: left;
   padding: 6px 10px;
-  font-size: 11.5px;
-  color: #334155;
+  font-size: 12px;
+  color: var(--text);
   background: transparent;
   border: none;
-  border-radius: 5px;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.12s ease;
 }
 .pomo-pill__menu.is-dark .pomo-pill__menu-item {
-  color: #e2e8f0;
+  color: var(--text);
 }
 .pomo-pill__menu-item:hover {
-  background: rgba(37, 99, 235, 0.1);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  color: var(--accent);
 }
 .pomo-pill__menu.is-dark .pomo-pill__menu-item:hover {
-  background: rgba(96, 165, 250, 0.16);
-  color: #93c5fd;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-hover));
+  color: var(--accent);
 }
 .pomo-pill__menu-item--danger:hover {
   background: rgba(239, 68, 68, 0.1) !important;

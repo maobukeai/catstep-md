@@ -558,7 +558,7 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
 
           <!-- 3-Tier Segmented Source Switcher -->
-          <div class="tm__mode-switcher">
+          <div v-jelly-glider="'pill'" class="tm__mode-switcher">
             <button
               class="tm__mode-btn"
               :class="{ 'is-active': marketMode === 'builtin' }"
@@ -641,7 +641,7 @@ function getDisplayTags(tags?: string[]): string[] {
         <!-- 2. Controls Bar: Sub-filters + Search + Quick GitHub Import Action -->
         <div class="tm__controls">
           <!-- Builtin Sub-Filters -->
-          <div v-if="marketMode === 'builtin'" class="tm__tabs">
+          <div v-if="marketMode === 'builtin'" key="tm-builtin" v-jelly-glider="'pill'" class="tm__tabs">
             <button class="tm__tab" :class="{ 'is-active': builtinCategory === 'all' }" @click="builtinCategory = 'all'">
               {{ isZh ? '全部风格' : 'All' }}
             </button>
@@ -654,7 +654,7 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
 
           <!-- Typora Online Sub-Filters -->
-          <div v-else-if="marketMode === 'typora'" class="tm__tabs">
+          <div v-else-if="marketMode === 'typora'" key="tm-typora" v-jelly-glider="'pill'" class="tm__tabs">
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'all' }" @click="typoraCategory = 'all'">
               {{ isZh ? '全部 (36)' : 'All (36)' }}
             </button>
@@ -680,7 +680,7 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
 
           <!-- GitHub Live Sub-Filters -->
-          <div v-else-if="marketMode === 'github'" class="tm__tabs tm__tabs--gh">
+          <div v-else-if="marketMode === 'github'" key="tm-github" v-jelly-glider="'pill'" class="tm__tabs tm__tabs--gh">
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === '' }" @click="onSelectGitHubTopic('')">
               {{ isZh ? '🔥 热门全部' : 'Top All' }}
             </button>
@@ -709,7 +709,7 @@ function getDisplayTags(tags?: string[]): string[] {
           <!-- Search & External Action Buttons -->
           <div class="tm__controls-right">
             <!-- GitHub Mode Sort Options -->
-            <div v-if="marketMode === 'github'" class="tm__gh-sort-pills">
+            <div v-if="marketMode === 'github'" v-jelly-glider="'pill'" class="tm__gh-sort-pills">
               <button
                 class="tm__sort-pill"
                 :class="{ 'is-active': githubSortMode === 'stars' }"
@@ -1340,9 +1340,9 @@ function getDisplayTags(tags?: string[]): string[] {
 .tm__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(8, 12, 22, 0.54);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -1351,16 +1351,28 @@ function getDisplayTags(tags?: string[]): string[] {
 }
 
 .tm {
+  position: relative;
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 18px;
   width: min(1080px, 95vw);
   height: min(850px, 92vh);
   display: flex;
   flex-direction: column;
-  box-shadow: 0 28px 80px -10px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  box-shadow: 0 28px 80px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
   overflow: hidden;
   animation: tm-fade-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.tm::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 120px;
+  background:
+    radial-gradient(520px 120px at 18% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%),
+    radial-gradient(460px 110px at 84% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%);
+  pointer-events: none;
+  z-index: 0;
 }
 
 @keyframes tm-fade-in {
@@ -1376,12 +1388,14 @@ function getDisplayTags(tags?: string[]): string[] {
 
 /* Header */
 .tm__header {
+  position: relative;
+  z-index: 1;
   display: flex;
   justify-content: space-between;
   align-items: center;
   padding: 14px 22px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: transparent;
   flex-shrink: 0;
   gap: 16px;
 }
@@ -1420,11 +1434,14 @@ function getDisplayTags(tags?: string[]): string[] {
 /* 3-Tier Segmented Switcher */
 .tm__mode-switcher {
   display: inline-flex;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--text) 4.5%, var(--bg));
   padding: 3px;
-  border-radius: 8px;
+  border-radius: 10px;
   gap: 3px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  --jelly-bg: var(--bg-elev);
+  --jelly-radius: 7px;
+  --jelly-shadow: 0 2px 8px rgba(15, 23, 42, 0.1), inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, var(--border));
 }
 
 .tm__mode-btn {
@@ -1454,6 +1471,10 @@ function getDisplayTags(tags?: string[]): string[] {
   font-weight: 600;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
+.tm__mode-switcher[data-jelly-ready="true"] .tm__mode-btn.is-active {
+  background: transparent;
+  box-shadow: none;
+}
 
 .tm__mode-badge {
   font-size: 10px;
@@ -1476,7 +1497,7 @@ function getDisplayTags(tags?: string[]): string[] {
 
 .tm__mode-badge--accent {
   background: var(--accent) !important;
-  color: #ffffff !important;
+  color: var(--accent-fg, #ffffff) !important;
 }
 
 .tm__header-actions {
@@ -1495,7 +1516,7 @@ function getDisplayTags(tags?: string[]): string[] {
   color: var(--text-muted);
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 5px 10px;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -1535,13 +1556,15 @@ function getDisplayTags(tags?: string[]): string[] {
 
 /* Controls Bar */
 .tm__controls {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 10px 22px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-hover) 35%, var(--bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: color-mix(in srgb, var(--bg-hover) 32%, var(--bg));
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -1550,9 +1573,12 @@ function getDisplayTags(tags?: string[]): string[] {
   display: inline-flex;
   background: var(--bg-hover);
   padding: 3px;
-  border-radius: 8px;
+  border-radius: 9px;
   gap: 2px;
-  border: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  --jelly-bg: var(--bg-elev);
+  --jelly-radius: 6px;
+  --jelly-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
 }
 
 .tm__tab {
@@ -1582,6 +1608,10 @@ function getDisplayTags(tags?: string[]): string[] {
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
+.tm__tabs[data-jelly-ready="true"] .tm__tab.is-active {
+  background: transparent;
+  box-shadow: none;
+}
 
 .tm__star-icon {
   font-size: 11px;
@@ -1608,7 +1638,7 @@ function getDisplayTags(tags?: string[]): string[] {
   background: color-mix(in srgb, #10b981 12%, var(--bg));
   color: #10b981;
   border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
-  border-radius: 6px;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
@@ -1630,7 +1660,7 @@ function getDisplayTags(tags?: string[]): string[] {
   background: var(--bg-elev);
   color: var(--text-muted);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
@@ -1661,7 +1691,7 @@ function getDisplayTags(tags?: string[]): string[] {
   width: 100%;
   height: 30px;
   padding: 0 26px 0 30px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-elev);
   color: var(--text);
@@ -1672,7 +1702,7 @@ function getDisplayTags(tags?: string[]): string[] {
 
 .tm__search-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .tm__search-clear {
@@ -1687,6 +1717,8 @@ function getDisplayTags(tags?: string[]): string[] {
 
 /* Body & Grid */
 .tm__body {
+  position: relative;
+  z-index: 1;
   flex: 1;
   overflow-y: auto;
   padding: 20px 22px;
@@ -1700,25 +1732,26 @@ function getDisplayTags(tags?: string[]): string[] {
 
 /* Cards */
 .tm__card {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.22s ease;
   position: relative;
+  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.04);
 }
 
 .tm__card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.18);
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
+  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.18);
 }
 
 .tm__card.is-active {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1.5px var(--accent), 0 10px 26px -6px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 /* Preview Image Area */
@@ -1853,7 +1886,7 @@ function getDisplayTags(tags?: string[]): string[] {
   font-size: 10px;
   font-weight: 700;
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: 6px;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   line-height: 1.3;
@@ -1883,6 +1916,7 @@ function getDisplayTags(tags?: string[]): string[] {
 .tm__badge--active {
   background: #10b981;
   color: #ffffff;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1986,7 +2020,7 @@ function getDisplayTags(tags?: string[]): string[] {
   border: 1px solid var(--border);
   background: var(--bg-hover);
   color: var(--text);
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -2005,6 +2039,7 @@ function getDisplayTags(tags?: string[]): string[] {
 
 .tm__action-btn--primary:hover:not(:disabled) {
   filter: brightness(1.08);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent, #0366d6) 28%, transparent);
 }
 
 .tm__action-btn--github {
@@ -2099,8 +2134,10 @@ function getDisplayTags(tags?: string[]): string[] {
 
 /* Footer */
 .tm__footer {
+  position: relative;
+  z-index: 1;
   padding: 10px 22px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
   background: var(--bg);
   display: flex;
   align-items: center;
@@ -2137,8 +2174,8 @@ function getDisplayTags(tags?: string[]): string[] {
 
 .tm__url-modal {
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 16px;
   width: min(520px, 92vw);
   box-shadow: 0 20px 60px -10px rgba(0, 0, 0, 0.5);
   overflow: hidden;
@@ -2281,9 +2318,11 @@ function getDisplayTags(tags?: string[]): string[] {
   display: inline-flex;
   background: var(--bg);
   padding: 2px;
-  border-radius: 6px;
+  border-radius: 8px;
   gap: 2px;
   border: 1px solid var(--border);
+  --jelly-bg: var(--bg-elev);
+  --jelly-radius: 5px;
 }
 
 .tm__sort-pill {
@@ -2292,7 +2331,7 @@ function getDisplayTags(tags?: string[]): string[] {
   color: var(--text-muted);
   font-size: 11px;
   padding: 3px 8px;
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
   transition: all 0.14s ease;
   white-space: nowrap;
@@ -2303,6 +2342,10 @@ function getDisplayTags(tags?: string[]): string[] {
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.tm__gh-sort-pills[data-jelly-ready="true"] .tm__sort-pill.is-active {
+  background: transparent;
+  box-shadow: none;
 }
 
 .tm__tag--github {

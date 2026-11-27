@@ -243,8 +243,9 @@ const scoreColor = (score: number) => {
 
 <template>
   <Teleport to="body">
-  <div v-if="open" class="rag__backdrop" @click.self="emit('close')">
-    <div class="rag" role="dialog" aria-modal="true" aria-label="Semantic search">
+    <Transition name="rag-pop">
+      <div v-if="open" class="rag__backdrop" @click.self="emit('close')">
+        <div class="rag" role="dialog" aria-modal="true" aria-label="Semantic search">
       <div class="rag__header">
         <span class="rag__icon" aria-hidden="true">⌕</span>
         <input
@@ -256,7 +257,12 @@ const scoreColor = (score: number) => {
           spellcheck="false"
         />
         <span v-if="rag.searching" class="rag__loading">…</span>
-        <div class="search-mode-segmented" role="tablist" aria-label="Search mode">
+        <div
+          v-jelly-glider="'pill'"
+          class="search-mode-segmented"
+          role="tablist"
+          aria-label="Search mode"
+        >
           <button
             type="button"
             role="tab"
@@ -310,7 +316,11 @@ const scoreColor = (score: number) => {
       <div v-else-if="!hits.length && !rag.searching" class="rag__empty">
         {{ t('rag.noResults') }}
       </div>
-      <div v-else class="rag__results">
+      <div
+        v-else
+        v-jelly-glider="{ variant: 'row', activeSelector: '.rag__hit--active', dot: false }"
+        class="rag__results"
+      >
         <div
           v-for="(hit, i) in hits"
           :key="hit.path + ':' + hit.chunk_idx"
@@ -326,6 +336,12 @@ const scoreColor = (score: number) => {
               :title="`cosine ${hit.score.toFixed(3)}`"
             >
               {{ hit.score.toFixed(2) }}
+            </span>
+            <span class="rag__score-bar" aria-hidden="true">
+              <span
+                class="rag__score-fill"
+                :style="{ width: `${Math.round(Math.max(0, Math.min(1, hit.score)) * 100)}%` }"
+              ></span>
             </span>
             <span class="rag__hit-name">{{ hit.name }}</span>
             <span class="rag__hit-path">{{ shortPath(hit.path) }}</span>
@@ -376,7 +392,8 @@ const scoreColor = (score: number) => {
         </span>
       </div>
     </div>
-  </div>
+    </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -384,7 +401,9 @@ const scoreColor = (score: number) => {
 .rag__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -394,20 +413,42 @@ const scoreColor = (score: number) => {
 .rag {
   width: min(760px, 94vw);
   max-height: 76vh;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.4);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, var(--border));
+  border-radius: 17px;
+  box-shadow:
+    0 26px 70px -16px rgba(0, 0, 0, 0.36),
+    0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .rag__header {
+  position: relative;
   display: flex;
   align-items: center;
   border-bottom: 1px solid var(--border);
   padding: 0 14px;
   gap: 10px;
+}
+.rag__header::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -1px;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed),
+    transparent
+  );
+  opacity: 0.48;
+  pointer-events: none;
 }
 .rag__icon {
   font-size: 16px;
@@ -446,37 +487,69 @@ const scoreColor = (score: number) => {
 }
 .rag__results {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 6px 0;
+  padding: 7px 8px;
+  --jelly-bg: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent),
+    color-mix(in srgb, var(--accent, #ff9f40) 7%, rgba(124, 58, 237, 0.1))
+  );
+  --jelly-radius: 12px;
+  --jelly-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 30%, transparent),
+    0 4px 14px -8px color-mix(in srgb, var(--accent, #ff9f40) 45%, transparent);
 }
 .rag__hit {
-  padding: 10px 16px;
+  position: relative;
+  z-index: 1;
+  padding: 10px 12px;
+  margin: 2px 0;
+  border-radius: 12px;
   cursor: pointer;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-.rag__hit:last-child {
-  border-bottom: none;
+  transition: background 0.12s ease;
 }
 .rag__hit:hover,
 .rag__hit--active {
-  background: var(--bg-active);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
+}
+.rag__results[data-jelly-ready="true"] .rag__hit--active {
+  background: transparent;
 }
 .rag__hit-row1 {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 4px;
 }
 .rag__score {
-  font-size: 10px;
+  font-size: 10.5px;
+  font-weight: 700;
   font-family: var(--font-mono);
   color: var(--accent-fg, white);
   background: var(--accent);
-  padding: 2px 6px;
-  border-radius: 3px;
-  min-width: 36px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  min-width: 38px;
   text-align: center;
   flex-shrink: 0;
+}
+.rag__score-bar {
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 80%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.rag__score-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
 }
 .rag__hit-name {
   font-size: 13px;
@@ -515,9 +588,9 @@ const scoreColor = (score: number) => {
 .rag__embedder-select,
 .rag__embedder-model {
   font-size: 11px;
-  padding: 3px 6px;
+  padding: 3px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 999px;
   background: var(--bg-elev, var(--bg));
   color: var(--text);
   min-width: 0;
@@ -552,17 +625,32 @@ const scoreColor = (score: number) => {
   color: var(--text);
   padding: 6px 14px;
   font-size: 12px;
-  border-radius: 4px;
+  border-radius: 999px;
   cursor: pointer;
+  transition: all 0.14s ease;
+}
+.rag__btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .rag__btn:disabled {
   opacity: 0.6;
   cursor: progress;
 }
 .rag__btn--primary {
-  background: var(--accent);
-  color: var(--accent-fg, white);
-  border-color: var(--accent);
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  color: var(--accent-fg, #ffffff);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 70%, transparent);
+  font-weight: 600;
+  box-shadow: 0 5px 14px -4px color-mix(in srgb, var(--accent, #ff9f40) 48%, transparent);
+}
+.rag__btn--primary:hover:not(:disabled) {
+  color: var(--accent-fg, #ffffff);
+  filter: brightness(1.06);
 }
 .rag__btn--small {
   padding: 4px 10px;
@@ -572,12 +660,15 @@ const scoreColor = (score: number) => {
   display: inline-flex;
   align-items: center;
   background: var(--bg-soft, rgba(0, 0, 0, 0.04));
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
+  border-radius: 9px;
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
   box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.03);
+  --jelly-bg: var(--bg-elev, #ffffff);
+  --jelly-radius: 7px;
+  --jelly-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
 }
 .search-mode-btn {
   display: inline-flex;
@@ -608,6 +699,10 @@ const scoreColor = (score: number) => {
   box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.04);
   font-weight: 600;
 }
+.search-mode-segmented[data-jelly-ready="true"] .search-mode-btn.is-active {
+  background: transparent;
+  box-shadow: none;
+}
 .search-mode-btn__icon {
   font-size: 11px;
   line-height: 1;
@@ -627,5 +722,42 @@ const scoreColor = (score: number) => {
   color: var(--text-faint);
   font-family: var(--font-mono, monospace);
   margin-left: 2px;
+}
+
+.rag-pop-enter-active {
+  transition: opacity 0.2s ease;
+}
+.rag-pop-leave-active {
+  transition: opacity 0.15s ease;
+}
+.rag-pop-enter-active .rag {
+  transition: transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.2s ease;
+}
+.rag-pop-leave-active .rag {
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.rag-pop-enter-from,
+.rag-pop-leave-to {
+  opacity: 0;
+}
+.rag-pop-enter-from .rag {
+  opacity: 0;
+  transform: scale(0.97) translateY(-8px);
+}
+.rag-pop-leave-to .rag {
+  opacity: 0;
+  transform: scale(0.985) translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rag-pop-enter-active,
+  .rag-pop-leave-active,
+  .rag-pop-enter-active .rag,
+  .rag-pop-leave-active .rag,
+  .rag__hit,
+  .rag__btn,
+  .search-mode-btn {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

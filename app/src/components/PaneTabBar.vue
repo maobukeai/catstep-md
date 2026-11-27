@@ -38,6 +38,71 @@ function updateScrollIndicators() {
   canScrollRight.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
 }
 
+// ---- Proposal 3: Spring Jelly Pill + Click Ripple ----
+const pillReady = ref(false);
+const pillPos = ref<{ left: number; width: number } | null>(null);
+const pillStretching = ref(false);
+let stretchTimer: ReturnType<typeof setTimeout> | null = null;
+
+const pillStyle = computed(() => {
+  if (!pillPos.value) return { opacity: 0 };
+  const x = `translateX(${pillPos.value.left}px)`;
+  return {
+    '--pill-x': x,
+    transform: x,
+    width: `${pillPos.value.width}px`,
+    opacity: 1,
+  } as Record<string, string | number>;
+});
+
+function updateJellyPill(animate = true) {
+  const container = tabsEl.value;
+  if (!container || !props.activeTabId) {
+    pillPos.value = null;
+    return;
+  }
+  const target = container.querySelector<HTMLElement>(`[data-tab-id="${props.activeTabId}"]`);
+  if (!target) {
+    pillPos.value = null;
+    return;
+  }
+  const nextLeft = target.offsetLeft;
+  const nextWidth = target.offsetWidth;
+  const moved = pillPos.value && (pillPos.value.left !== nextLeft || pillPos.value.width !== nextWidth);
+  pillPos.value = { left: nextLeft, width: nextWidth };
+
+  if (animate && pillReady.value && moved) {
+    if (stretchTimer) clearTimeout(stretchTimer);
+    pillStretching.value = true;
+    stretchTimer = setTimeout(() => {
+      pillStretching.value = false;
+      stretchTimer = null;
+    }, 95);
+  } else if (!pillReady.value) {
+    requestAnimationFrame(() => {
+      pillReady.value = true;
+    });
+  }
+}
+
+function spawnTabRipple(e: MouseEvent) {
+  const host = e.currentTarget as HTMLElement | null;
+  const layer = host?.querySelector<HTMLElement>('.tab__ripple-layer');
+  if (!host || !layer) return;
+  const rect = host.getBoundingClientRect();
+  const size = Math.max(rect.width, rect.height);
+  const x = (e.clientX ? e.clientX - rect.left : rect.width / 2) - size / 2;
+  const y = (e.clientY ? e.clientY - rect.top : rect.height / 2) - size / 2;
+  const ripple = document.createElement('span');
+  ripple.className = 'tab__ripple';
+  ripple.style.width = `${size}px`;
+  ripple.style.height = `${size}px`;
+  ripple.style.left = `${x}px`;
+  ripple.style.top = `${y}px`;
+  layer.appendChild(ripple);
+  setTimeout(() => ripple.remove(), 460);
+}
+
 // When the active tab changes (e.g., opening a new file that creates a tab
 // off-screen in a crowded tabbar), scroll it into view so the user sees
 // the switch.
@@ -49,14 +114,16 @@ watch(
     const el = tabsEl.value?.querySelector<HTMLElement>(`[data-tab-id="${id}"]`);
     el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     updateScrollIndicators();
+    updateJellyPill(true);
   },
 );
 
 watch(
-  () => tabs.tabs.length,
+  () => tabs.tabs.map((t) => `${t.id}:${t.fileName}`).join('|'),
   async () => {
     await nextTick();
     updateScrollIndicators();
+    updateJellyPill(false);
   },
 );
 
@@ -300,12 +367,13 @@ function onPointerUp(e: PointerEvent) {
   tiles.endTabDrag();
 }
 
-function onTabClick(tabId: string) {
+function onTabClick(tabId: string, e: MouseEvent) {
   // Swallow the click that immediately follows a drag-drop.
   if (suppressClick) {
     suppressClick = false;
     return;
   }
+  spawnTabRipple(e);
   tiles.setActiveTab(props.paneId, tabId);
 }
 
@@ -369,8 +437,12 @@ let resizeObserver: ResizeObserver | null = null;
 onMounted(() => {
   document.addEventListener('click', onDocClick);
   updateScrollIndicators();
+  void nextTick(() => updateJellyPill(false));
   if (tabsEl.value && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(() => updateScrollIndicators());
+    resizeObserver = new ResizeObserver(() => {
+      updateScrollIndicators();
+      updateJellyPill(false);
+    });
     resizeObserver.observe(tabsEl.value);
   }
 });
@@ -378,6 +450,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick);
   resizeObserver?.disconnect();
+  if (stretchTimer) clearTimeout(stretchTimer);
   // Drop any drag listeners still attached if the bar unmounts mid-drag.
   teardownPointer();
   window.removeEventListener('mousemove', onMiddleMove);
@@ -396,11 +469,18 @@ onBeforeUnmount(() => {
   >
     <div
       class="tabs"
+      :class="{ 'is-pill-ready': pillReady }"
       ref="tabsEl"
       @scroll="updateScrollIndicators"
       @wheel.prevent="onTabsWheel"
       @dblclick.self="files.newFile"
     >
+      <div
+        class="tab-jelly-pill"
+        :class="{ 'has-transition': pillReady, 'is-stretching': pillStretching }"
+        :style="pillStyle"
+        aria-hidden="true"
+      />
       <div
         v-for="t in tabs.tabs"
         :key="t.id"
@@ -413,12 +493,13 @@ onBeforeUnmount(() => {
           'tab--drop-before': dragDropOverId === t.id && !dragDropAfter,
           'tab--drop-after': dragDropOverId === t.id && dragDropAfter,
         }"
-        @click="onTabClick(t.id)"
+        @click="onTabClick(t.id, $event)"
         @pointerdown="onTabPointerDown($event, t.id)"
         @mousedown.middle="onMiddlePointerDown($event, t.id)"
         @contextmenu="onContextMenu($event, t.id)"
         :title="(t.filePath || t.fileName) + (tabs.isDirty(t.id) ? ` (${tr('tabMenu.unsaved')})` : '')"
       >
+        <span class="tab__ripple-layer" aria-hidden="true" />
         <span class="tab__name">{{ formatTabName(t.fileName) }}</span>
         
         <div class="tab__action">
@@ -435,19 +516,19 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-
-      <!-- New Tab button directly next to tabs -->
-      <button
-        class="tabbar__new"
-        @click="files.newFile"
-        :title="tr('tabMenu.newTab') + ' (Ctrl+N)'"
-        aria-label="New tab"
-      >
-        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-          <path d="M8 3.5v9M3.5 8h9" />
-        </svg>
-      </button>
     </div>
+
+    <!-- New Tab button pinned right next to scrollable tabs -->
+    <button
+      class="tabbar__new"
+      @click="files.newFile"
+      :title="tr('tabMenu.newTab') + ' (Ctrl+N)'"
+      aria-label="New tab"
+    >
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M8 3.5v9M3.5 8h9" />
+      </svg>
+    </button>
 
     <!-- Trailing pane actions -->
     <div v-if="tiles.allLeaves.length > 1" class="tabbar__trailing">
@@ -524,13 +605,14 @@ onBeforeUnmount(() => {
 .pane-tabbar {
   display: flex;
   align-items: center;
-  height: var(--tabbar-h, 34px);
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
+  height: var(--tabbar-h, 36px);
+  background: var(--glass-chrome, var(--bg-elev));
+  border-bottom: 1px solid var(--glass-border, var(--border));
   user-select: none;
   overflow: hidden;
   flex-shrink: 0;
-  padding: 0 4px;
+  padding: 0 8px;
+  gap: 6px;
   position: relative;
 }
 
@@ -559,18 +641,52 @@ onBeforeUnmount(() => {
 }
 
 .tabs {
+  position: relative;
   display: flex;
   align-items: center;
-  flex: 1;
-  height: 100%;
-  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 28px;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-hover) 65%, transparent);
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
-  padding: 0 2px;
 }
 .tabs::-webkit-scrollbar { display: none; }
+
+.tab-jelly-pill {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--glass-border, var(--border));
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  will-change: transform, width;
+}
+:root[data-theme='dark'] .tab-jelly-pill,
+:root[data-theme='night'] .tab-jelly-pill,
+:root[data-theme='catppuccin-mocha'] .tab-jelly-pill,
+:root[data-theme='forest'] .tab-jelly-pill,
+:root[data-theme='dracula'] .tab-jelly-pill {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.tab-jelly-pill.has-transition {
+  transition:
+    transform 0.36s cubic-bezier(0.28, 1.48, 0.56, 1),
+    width 0.3s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1)),
+    opacity 0.14s ease;
+}
+.tab-jelly-pill.is-stretching {
+  transform: var(--pill-x) scaleX(1.07) scaleY(0.91) !important;
+}
 
 .tab {
   display: flex;
@@ -578,36 +694,37 @@ onBeforeUnmount(() => {
   gap: 6px;
   max-width: 190px;
   min-width: 74px;
-  height: 27px;
-  padding: 0 6px 0 11px;
-  border-radius: 6px;
-  border: 1px solid transparent;
+  height: 24px;
+  padding: 0 7px 0 11px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
   cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
   position: relative;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  z-index: 2;
+  transition: color 0.18s ease, transform 0.12s ease;
   touch-action: pan-x;
+  animation: tabSlideUp 0.22s var(--ease-spring, ease) both;
 }
-
-/* Subtle separator between inactive non-hovered tabs */
-.tab:not(.tab--active):not(:hover) + .tab:not(.tab--active):not(:hover)::before {
-  content: '';
-  position: absolute;
-  left: -2px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 1px;
-  height: 10px;
-  background: var(--border);
-  opacity: 0.45;
-  border-radius: 1px;
-  transition: opacity 0.15s ease;
+.tab:active {
+  transform: scale(0.96);
+}
+@keyframes tabSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .tab:hover:not(.tab--active) {
-  background: var(--bg-hover);
   color: var(--text);
 }
 
@@ -620,9 +737,9 @@ onBeforeUnmount(() => {
 .tab--drop-before::before {
   content: '';
   position: absolute;
-  left: -2px;
-  top: 3px;
-  bottom: 3px;
+  left: -3px;
+  top: 4px;
+  bottom: 4px;
   width: 2px;
   background: var(--accent);
   border-radius: 1px;
@@ -633,9 +750,9 @@ onBeforeUnmount(() => {
 .tab--drop-after::after {
   content: '';
   position: absolute;
-  right: -2px;
-  top: 3px;
-  bottom: 3px;
+  right: -3px;
+  top: 4px;
+  bottom: 4px;
   width: 2px;
   background: var(--accent);
   border-radius: 1px;
@@ -644,18 +761,39 @@ onBeforeUnmount(() => {
   pointer-events: none;
 }
 
-.tab--active {
+.tabs:not(.is-pill-ready) .tab--active {
   background: var(--bg);
-  color: var(--text);
-  font-weight: 500;
-  border-color: rgba(0, 0, 0, 0.07);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 1px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 
-:root[data-theme='dark'] .tab--active {
-  background: var(--bg);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.05);
+.tab--active {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.tab__ripple-layer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+:deep(.tab__ripple) {
+  position: absolute;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  transform: scale(0);
+  pointer-events: none;
+  animation: tabRippleOut 0.42s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1)) forwards;
+}
+@keyframes tabRippleOut {
+  to {
+    transform: scale(2.8);
+    opacity: 0;
+  }
 }
 
 .tab__name {
@@ -663,6 +801,8 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   flex: 1;
   letter-spacing: 0.01em;
+  position: relative;
+  z-index: 1;
 }
 
 /* Action area: dirty dot & close button with smooth hover morphing */
@@ -684,6 +824,11 @@ onBeforeUnmount(() => {
   background: var(--accent);
   transition: opacity 0.15s ease, transform 0.15s ease;
   pointer-events: none;
+  animation: tabDirtyPulse 2.2s ease-in-out infinite;
+}
+@keyframes tabDirtyPulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { box-shadow: 0 0 0 3px transparent; }
 }
 
 .tab__close-btn {
@@ -738,20 +883,27 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  margin-left: 2px;
+  margin-left: 0;
   flex-shrink: 0;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.tabbar__new svg,
+.tabbar__close-pane svg {
+  flex-shrink: 0;
 }
 
 .tabbar__new:hover {
   background: var(--bg-hover);
+  border-color: var(--glass-border, var(--border));
   color: var(--text);
 }
 
@@ -763,16 +915,17 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  margin-left: 4px;
+  margin-left: 2px;
 }
 
 .tabbar__close-pane {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -791,13 +944,14 @@ onBeforeUnmount(() => {
 .ctx-menu {
   position: fixed;
   z-index: var(--z-pop);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 4px;
+  background: var(--glass-popover, var(--bg-elev));
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 10px;
+  padding: 5px;
   min-width: 175px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.08);
-  backdrop-filter: blur(12px);
+  box-shadow: var(--glass-shadow-pop, 0 4px 20px rgba(0, 0, 0, 0.14)), var(--glass-highlight);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
 }
 .ctx-item {
   display: flex;
@@ -810,12 +964,13 @@ onBeforeUnmount(() => {
   color: var(--text);
   background: none;
   border: none;
-  border-radius: 5px;
+  border-radius: 6px;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
 .ctx-item:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--accent-soft, var(--bg-hover));
+  color: var(--accent);
 }
 .ctx-item:disabled {
   color: var(--text-faint);
@@ -833,19 +988,19 @@ onBeforeUnmount(() => {
 .ctx-sep {
   height: 1px;
   margin: 4px 6px;
-  background: var(--border);
-  opacity: 0.6;
+  background: var(--glass-border, var(--border));
+  opacity: 0.7;
 }
 
 /* Context menu animation */
 .ctx-fade-enter-active,
 .ctx-fade-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.16s ease, transform 0.18s var(--ease-spring, cubic-bezier(0.16, 1, 0.3, 1));
 }
 .ctx-fade-enter-from,
 .ctx-fade-leave-to {
   opacity: 0;
-  transform: scale(0.96) translateY(-2px);
+  transform: scale(0.95) translateY(-4px);
 }
 
 /* Mobile touch ergonomics (<640px) */

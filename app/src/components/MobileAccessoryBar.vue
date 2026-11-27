@@ -593,9 +593,11 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   height: 48px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
+  background: color-mix(in srgb, var(--bg-elev) 84%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+  box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.08);
   user-select: none;
   z-index: 45;
   flex-shrink: 0;
@@ -634,9 +636,9 @@ onBeforeUnmount(() => {
   height: 40px;
   min-width: 40px;
   padding: 0 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 10px;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
@@ -657,7 +659,7 @@ onBeforeUnmount(() => {
 .accessory-btn--h {
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif);
   font-weight: 800;
-  color: #ea580c;
+  color: var(--accent);
   display: inline-flex;
   align-items: baseline;
   gap: 1px;
@@ -696,7 +698,7 @@ onBeforeUnmount(() => {
 }
 
 .accessory-btn--code {
-  color: #ea580c;
+  color: var(--accent);
 }
 
 .accessory-btn--table {
@@ -723,9 +725,9 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   height: 40px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 10px;
   padding: 0 2px;
   flex-shrink: 0;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -767,7 +769,7 @@ onBeforeUnmount(() => {
   background: var(--bg-hover);
   border-color: transparent;
   color: var(--text-muted);
-  border-radius: 9px;
+  border-radius: 10px;
   padding: 0;
 }
 
@@ -788,17 +790,17 @@ onBeforeUnmount(() => {
 .accessory-btn--ai {
   padding: 0 8px;
   gap: 4px;
-  background: color-mix(in srgb, var(--accent, #6366f1) 10%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 32%, transparent);
-  color: var(--accent, #6366f1);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 15%, var(--bg)), color-mix(in srgb, var(--accent) 7%, var(--bg)));
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
   font-weight: 600;
   font-size: 12px;
 }
 
 .accessory-btn--ai:hover,
 .accessory-btn--ai.is-active {
-  background: color-mix(in srgb, var(--accent, #6366f1) 18%, var(--bg));
-  border-color: var(--accent, #6366f1);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  border-color: var(--accent);
 }
 
 .ai-sparkle-icon {
@@ -834,16 +836,17 @@ onBeforeUnmount(() => {
   position: fixed;
   width: 242px;
   max-width: min(242px, 88vw);
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
-  box-shadow: 0 12px 36px -4px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
-  padding: 5px;
+  background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  box-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.28), 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 0 color-mix(in srgb, #ffffff 14%, transparent);
+  border-radius: 14px;
+  padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   z-index: 9999;
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
   user-select: none;
 }
 
@@ -852,7 +855,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 9px;
   padding: 7px 9px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: none;
   background: transparent;
   color: var(--text, #222);
@@ -862,13 +865,14 @@ onBeforeUnmount(() => {
   width: 100%;
 }
 
+.mobile-ai-item:hover,
 .mobile-ai-item:active {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.12));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .mobile-ai-item--custom {
   border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 9px 9px;
   margin-top: 2px;
   padding-top: 8px;
 }
@@ -876,9 +880,9 @@ onBeforeUnmount(() => {
 .ai-item-icon-wrap {
   width: 28px;
   height: 28px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--text-faint, #888) 12%, transparent);
-  color: var(--text);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -887,8 +891,8 @@ onBeforeUnmount(() => {
 }
 
 .mobile-ai-item:active .ai-item-icon-wrap {
-  background: color-mix(in srgb, var(--accent, #6366f1) 18%, transparent);
-  color: var(--accent, #6366f1);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
 }
 
 .ai-item-text {

@@ -162,7 +162,8 @@ onBeforeUnmount(() => {
           </button>
 
           <!-- AI Action Popover -->
-          <div v-if="aiMenuOpen" class="bubble-ai-menu" @click.stop>
+          <Transition name="bubble-ai-pop">
+            <div v-if="aiMenuOpen" class="bubble-ai-menu" @click.stop>
             <!-- 1. 猫步润色 -->
             <button
               class="bubble-ai-item"
@@ -253,7 +254,8 @@ onBeforeUnmount(() => {
                 <span class="ai-item-desc">直接呼出改写浮窗 ({{ isMac ? '⌘J' : 'Ctrl+J' }})</span>
               </div>
             </button>
-          </div>
+            </div>
+          </Transition>
         </div>
       </div>
     </div>
@@ -266,13 +268,14 @@ onBeforeUnmount(() => {
   z-index: 1200;
   display: flex;
   align-items: center;
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
-  box-shadow: 0 8px 26px -4px rgba(0, 0, 0, 0.18), 0 2px 8px rgba(0, 0, 0, 0.08);
+  background: var(--glass-popover, var(--bg-elev, #ffffff));
+  border: 1px solid var(--glass-border, var(--border, rgba(0, 0, 0, 0.12)));
+  box-shadow: var(--glass-shadow-pop, 0 8px 26px -4px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
   border-radius: 9999px;
   padding: 3px 5px;
   user-select: none;
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
   pointer-events: auto;
 }
 
@@ -297,12 +300,16 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: all 0.16s var(--ease-spring, ease);
 }
 
 .bubble-btn:hover {
   background: var(--bg-hover, rgba(128, 128, 128, 0.12));
   color: var(--accent, #ff9f40);
+  transform: translateY(-1px) scale(1.05);
+}
+.bubble-btn:active {
+  transform: scale(0.92);
 }
 
 .bubble-btn--bold {
@@ -370,16 +377,18 @@ onBeforeUnmount(() => {
   right: 0;
   width: 242px;
   max-width: min(242px, 88vw);
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
-  box-shadow: 0 10px 30px -4px rgba(0, 0, 0, 0.18), 0 4px 10px rgba(0, 0, 0, 0.06);
-  border-radius: 10px;
-  padding: 4px;
+  background: var(--glass-popover, var(--bg-elev, #ffffff));
+  border: 1px solid var(--glass-border, var(--border, rgba(0, 0, 0, 0.12)));
+  box-shadow: var(--glass-shadow-pop, 0 10px 30px -4px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
+  border-radius: 12px;
+  padding: 5px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   z-index: 1300;
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  transform-origin: top right;
 }
 
 .bubble-ai-item {
@@ -451,18 +460,39 @@ onBeforeUnmount(() => {
 }
 
 /* Animations */
-.bubble-fade-enter-active,
+.bubble-fade-enter-active {
+  transition:
+    opacity 0.2s ease,
+    transform 0.24s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
+}
 .bubble-fade-leave-active {
-  transition: opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.14s ease, transform 0.14s ease;
 }
 
 .bubble-fade-enter-from {
   opacity: 0;
-  transform: translateY(4px) scale(0.96);
+  transform: translateY(6px) scale(0.94);
 }
 
 .bubble-fade-leave-to {
   opacity: 0;
-  transform: translateY(2px) scale(0.98);
+  transform: translateY(3px) scale(0.97);
+}
+
+.bubble-ai-pop-enter-active {
+  transition:
+    opacity 0.18s ease,
+    transform 0.24s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
+}
+.bubble-ai-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.bubble-ai-pop-enter-from {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.94);
+}
+.bubble-ai-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-2px) scale(0.97);
 }
 </style>

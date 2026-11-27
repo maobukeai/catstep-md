@@ -225,13 +225,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 4px 8px;
   margin-bottom: 7px;
+  padding: 5px 9px;
+  border-radius: 8px;
   background: var(--bg-hover);
   border: 1px solid var(--border);
-  border-radius: var(--r-sm);
+  width: 100%;
+  box-sizing: border-box;
   user-select: none;
 }
 

@@ -22,7 +22,7 @@ const { t } = useI18n();
 const settings = useSettingsStore();
 const toasts = useToastsStore();
 
-const VERSION = ref('1.0.14');
+const VERSION = ref('1.0.15');
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -51,7 +51,7 @@ onMounted(async () => {
   try {
     VERSION.value = await getVersion();
   } catch {
-    VERSION.value = '1.0.14';
+    VERSION.value = '1.0.15';
   }
 });
 
@@ -526,7 +526,7 @@ async function manualCheckUpdate() {
   align-items: center;
   gap: 5px;
   margin: 6px 0 10px;
-  padding: 2px 10px;
+  padding: 3px 11px;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--r-full);
@@ -608,10 +608,10 @@ async function manualCheckUpdate() {
   margin-bottom: 12px;
   padding: 10px 14px;
   background: color-mix(in srgb, var(--bg-elev) 80%, var(--bg));
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
+  border-radius: 12px;
   text-align: left;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
   transition: border-color var(--dur) var(--ease);
 }
 .about__update-card:hover {

@@ -79,10 +79,15 @@ const isPlaceholder = computed(() => props.value == null || props.value === '');
   grid-template-columns: minmax(96px, 38%) 1fr;
   column-gap: var(--sp-3);
   align-items: start;
-  border-radius: var(--r-sm);
+  padding: 3px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-soft) 64%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 .prop-row:hover {
-  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 32%, var(--border));
+  background: color-mix(in srgb, var(--bg-soft) 84%, var(--bg-elev));
 }
 .prop-row__label {
   display: flex;

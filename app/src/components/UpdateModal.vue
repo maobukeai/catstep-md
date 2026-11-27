@@ -556,7 +556,7 @@ function handleNotesClick(e: MouseEvent) {
   right: 14px;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted, #94a3b8);
@@ -604,7 +604,7 @@ function handleNotesClick(e: MouseEvent) {
   height: 16px;
   border-radius: 50%;
   background: var(--accent, #0ea5e9);
-  color: #ffffff;
+  color: var(--accent-fg, #ffffff);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -658,8 +658,8 @@ function handleNotesClick(e: MouseEvent) {
 .update-modal__pill {
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 7px;
-  border-radius: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -695,11 +695,11 @@ function handleNotesClick(e: MouseEvent) {
 
 /* Release Notes Card */
 .update-modal__notes-card {
-  border: 1px solid var(--border, rgba(140, 140, 140, 0.15));
+  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
   background: var(--bg-elev, rgba(125, 125, 125, 0.02));
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03);
 }
 
 .update-modal__notes-header {

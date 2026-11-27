@@ -116,9 +116,13 @@ function toggleMode() {
 
 /* 顶栏 */
 .mobile-agent-view__header {
-  height: 44px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
+  height: 46px;
+  background:
+    radial-gradient(ellipse 70% 100% at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 75%),
+    color-mix(in srgb, var(--bg-elev) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -158,7 +162,7 @@ function toggleMode() {
   gap: 5px;
   font-size: 14px;
   font-weight: 700;
-  color: #ea580c;
+  color: var(--accent);
 }
 
 .mobile-agent-view__brand-paw {
@@ -176,7 +180,7 @@ function toggleMode() {
 }
 
 .mobile-agent-view__status-dot.is-streaming {
-  background: #3b82f6;
+  background: var(--accent);
   animation: mobile-pulse 1.2s infinite ease-in-out;
 }
 
@@ -201,8 +205,8 @@ function toggleMode() {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 3px 8px;
-  border-radius: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
   background: var(--bg);
@@ -213,9 +217,9 @@ function toggleMode() {
 }
 
 .mobile-agent-view__mode-capsule.is-write {
-  background: rgba(249, 115, 22, 0.12);
-  border-color: rgba(249, 115, 22, 0.35);
-  color: #ea580c;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  color: var(--accent);
 }
 
 .mobile-agent-view__mode-capsule:active {
@@ -224,8 +228,8 @@ function toggleMode() {
 
 /* 上下文提示条 */
 .mobile-agent-view__context-bar {
-  height: 28px;
-  background: var(--bg-hover);
+  height: 30px;
+  background: color-mix(in srgb, var(--bg-elev) 75%, var(--bg));
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -260,11 +264,11 @@ function toggleMode() {
 .mobile-agent-view__selection-badge {
   font-family: var(--font-mono, monospace);
   font-size: 10.5px;
-  color: #ea580c;
-  background: rgba(249, 115, 22, 0.1);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
   padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid rgba(249, 115, 22, 0.25);
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   white-space: nowrap;
 }
 

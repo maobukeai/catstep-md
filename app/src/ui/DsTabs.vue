@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
+import { vJellyGlider } from '../directives/vJellyGlider';
 
 export interface DsTab {
   value: string;
@@ -45,7 +46,13 @@ function onKeydown(e: KeyboardEvent) {
 
 <template>
   <div class="ds-tabs">
-    <div ref="tablistRef" class="ds-tabs__list" role="tablist" @keydown="onKeydown">
+    <div
+      ref="tablistRef"
+      v-jelly-glider="{ variant: 'bar', insetX: 8, barHeight: 2 }"
+      class="ds-tabs__list"
+      role="tablist"
+      @keydown="onKeydown"
+    >
       <button
         v-for="tab in tabs"
         :key="tab.value"
@@ -109,6 +116,9 @@ function onKeydown(e: KeyboardEvent) {
   height: 2px;
   background: var(--accent);
   border-radius: var(--r-full);
+}
+.ds-tabs__list[data-jelly-ready="true"] .ds-tabs__tab--active::after {
+  opacity: 0;
 }
 .ds-tabs__tab:disabled {
   opacity: 0.5;

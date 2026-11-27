@@ -111,13 +111,15 @@ async function openTask(task: WorkspaceTask) {
 
     <div v-show="!collapsed" class="tasks-panel__body">
       <div class="tasks-panel__filters">
-        <button
-          v-for="f in (['open', 'today', 'all'] as Filter[])"
-          :key="f"
-          class="tasks-panel__chip"
-          :class="{ 'tasks-panel__chip--on': filter === f }"
-          @click="filter = f"
-        >{{ t(`tasks.filter.${f}`) }}</button>
+        <div v-jelly-glider="'pill'" class="tasks-panel__seg">
+          <button
+            v-for="f in (['open', 'today', 'all'] as Filter[])"
+            :key="f"
+            class="tasks-panel__chip"
+            :class="{ 'tasks-panel__chip--on': filter === f }"
+            @click="filter = f"
+          >{{ t(`tasks.filter.${f}`) }}</button>
+        </div>
         <button
           class="tasks-panel__chip tasks-panel__chip--flag"
           :class="{ 'tasks-panel__chip--on': priorityOnly }"
@@ -177,11 +179,11 @@ async function openTask(task: WorkspaceTask) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 34px;
+  height: 36px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 56%, var(--bg-elev));
 }
 .tasks-panel__title-group {
   display: flex;
@@ -196,20 +198,34 @@ async function openTask(task: WorkspaceTask) {
   letter-spacing: 0.05em;
 }
 .tasks-panel__badge {
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
   border-radius: 999px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 10px;
+  font-weight: 600;
   line-height: 16px;
-  color: var(--text-faint);
+  color: var(--accent, #ff9f40);
   font-variant-numeric: tabular-nums;
 }
 .tasks-panel__filters {
   display: flex;
-  gap: 4px;
-  padding: 6px 10px;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--border);
+}
+.tasks-panel__seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
+  --jelly-bg: var(--bg-elev);
+  --jelly-radius: 999px;
+  --jelly-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 .tasks-panel__chip {
   background: transparent;
@@ -219,15 +235,34 @@ async function openTask(task: WorkspaceTask) {
   padding: 2px 10px;
   font-size: 11px;
   cursor: pointer;
+  transition: color 0.16s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.tasks-panel__seg .tasks-panel__chip {
+  border: none;
+  background: transparent;
+  padding: 3px 10px;
+  font-weight: 500;
 }
 .tasks-panel__chip--flag {
-  padding: 2px 8px;
+  height: 24px;
+  padding: 0 9px;
   margin-left: auto;
+  background: var(--bg);
 }
 .tasks-panel__chip--on {
   background: var(--accent-soft, rgba(255, 159, 64, 0.12));
   border-color: var(--accent, #ff9f40);
   color: var(--accent, #ff9f40);
+}
+.tasks-panel__seg .tasks-panel__chip--on {
+  background: var(--bg-elev);
+  color: var(--accent, #ff9f40);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.tasks-panel__seg[data-jelly-ready="true"] .tasks-panel__chip--on {
+  background: transparent;
+  box-shadow: none;
 }
 .tasks-panel__body {
   flex: 1;
@@ -245,8 +280,9 @@ async function openTask(task: WorkspaceTask) {
 }
 .tasks-panel__list {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 6px;
+  padding: 8px;
 }
 .tasks-panel__group + .tasks-panel__group {
   margin-top: 10px;
@@ -270,8 +306,9 @@ async function openTask(task: WorkspaceTask) {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  padding: 2px 4px;
-  border-radius: 6px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  transition: background 0.14s ease;
 }
 .tasks-panel__item:hover {
   background: var(--bg-hover);
@@ -280,6 +317,7 @@ async function openTask(task: WorkspaceTask) {
   margin: 5px 0 0;
   flex-shrink: 0;
   cursor: pointer;
+  accent-color: var(--accent, #ff9f40);
 }
 .tasks-panel__row {
   display: flex;
@@ -312,12 +350,22 @@ async function openTask(task: WorkspaceTask) {
 }
 .tasks-panel__due {
   flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-soft);
   font-size: 10px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
 .tasks-panel__due--overdue {
+  background: color-mix(in srgb, var(--danger, #d64545) 12%, transparent);
   color: var(--danger, #d64545);
-  font-weight: 600;
+  font-weight: 700;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tasks-panel__chip,
+  .tasks-panel__item {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

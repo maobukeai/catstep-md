@@ -67,7 +67,7 @@ watch(selectedIdx, async () => {
   await nextTick();
   const list = listRef.value;
   if (!list) return;
-  const item = list.children[selectedIdx.value] as HTMLElement | undefined;
+  const item = list.querySelectorAll<HTMLElement>('.quick-switcher__item')[selectedIdx.value];
   if (item && item.scrollIntoView) {
     item.scrollIntoView({ block: 'nearest' });
   }
@@ -131,35 +131,57 @@ async function openIdx(i: number) {
 
 <template>
   <Teleport to="body">
-  <div v-if="open" class="quick-switcher__backdrop" @click.self="emit('close')">
-    <div class="quick-switcher" role="dialog" aria-modal="true" aria-label="Quick file switcher">
-      <input
-        ref="inputRef"
-        v-model="query"
-        @keydown="onKey"
-        class="quick-switcher__input"
-        :placeholder="t('quickSwitcher.placeholder')"
-        spellcheck="false"
-        autocomplete="off"
-      />
-      <ul ref="listRef" class="quick-switcher__list" v-if="results.length">
-        <li
-          v-for="(path, i) in results"
-          :key="path"
-          class="quick-switcher__item"
-          :class="{ 'quick-switcher__item--active': i === selectedIdx }"
-          @click="openIdx(i)"
-          @mouseenter="selectedIdx = i"
-        >
-          <span class="quick-switcher__name">{{ basename(path) }}</span>
-          <span v-if="dirname(path)" class="quick-switcher__path">{{ dirname(path) }}</span>
-        </li>
-      </ul>
-      <div class="quick-switcher__empty" v-else>
-        {{ query ? t('quickSwitcher.noMatch') : t('quickSwitcher.empty') }}
+    <Transition name="qs-pop">
+      <div v-if="open" class="quick-switcher__backdrop" @click.self="emit('close')">
+        <div class="quick-switcher" role="dialog" aria-modal="true" aria-label="Quick file switcher">
+          <div class="quick-switcher__head">
+            <span class="quick-switcher__head-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+                <polyline points="13 2 13 9 20 9" />
+              </svg>
+            </span>
+            <input
+              ref="inputRef"
+              v-model="query"
+              @keydown="onKey"
+              class="quick-switcher__input"
+              :placeholder="t('quickSwitcher.placeholder')"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <kbd class="quick-switcher__esc">Esc</kbd>
+          </div>
+          <ul
+            v-if="results.length"
+            ref="listRef"
+            v-jelly-glider="{ variant: 'row', activeSelector: '.quick-switcher__item--active', dot: false }"
+            class="quick-switcher__list"
+          >
+            <li
+              v-for="(path, i) in results"
+              :key="path"
+              class="quick-switcher__item"
+              :class="{ 'quick-switcher__item--active': i === selectedIdx }"
+              @click="openIdx(i)"
+              @mouseenter="selectedIdx = i"
+            >
+              <span class="quick-switcher__file-icon" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6l-4-4z" />
+                  <polyline points="9 2 9 6 13 6" />
+                </svg>
+              </span>
+              <span class="quick-switcher__name">{{ basename(path) }}</span>
+              <span v-if="dirname(path)" class="quick-switcher__path">{{ dirname(path) }}</span>
+            </li>
+          </ul>
+          <div class="quick-switcher__empty" v-else>
+            {{ query ? t('quickSwitcher.noMatch') : t('quickSwitcher.empty') }}
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -167,7 +189,9 @@ async function openIdx(i: number) {
 .quick-switcher__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -176,49 +200,164 @@ async function openIdx(i: number) {
 }
 .quick-switcher {
   width: min(620px, 92vw);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--sh-pop);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, var(--border));
+  border-radius: 17px;
+  box-shadow:
+    0 26px 70px -16px rgba(0, 0, 0, 0.36),
+    0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: 60vh;
+  max-height: 62vh;
+}
+.quick-switcher__head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.quick-switcher__head::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: -1px;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed),
+    transparent
+  );
+  opacity: 0.48;
+  pointer-events: none;
+}
+.quick-switcher__head-icon {
+  display: inline-flex;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 0.18s ease, transform 0.2s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.quick-switcher:focus-within .quick-switcher__head-icon {
+  color: var(--accent, #ff9f40);
+  transform: scale(1.06);
 }
 .quick-switcher__input {
+  flex: 1;
+  min-width: 0;
   background: transparent;
   border: none;
   outline: none;
-  padding: 14px 16px;
-  font: 14px var(--font-ui);
+  padding: 0;
+  font: 500 14.5px/1.4 var(--font-ui);
   color: var(--text);
-  border-bottom: 1px solid var(--border);
+  caret-color: var(--accent, #ff9f40);
+}
+.quick-switcher__input::placeholder {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+.quick-switcher__esc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  user-select: none;
 }
 .quick-switcher__list {
   list-style: none;
   margin: 0;
-  padding: 6px 0;
+  padding: 7px 6px;
+  overflow-x: hidden;
   overflow-y: auto;
+  --jelly-bg: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent),
+    color-mix(in srgb, var(--accent, #ff9f40) 7%, rgba(124, 58, 237, 0.1))
+  );
+  --jelly-radius: 12px;
+  --jelly-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 30%, transparent),
+    0 4px 14px -8px color-mix(in srgb, var(--accent, #ff9f40) 45%, transparent);
 }
 .quick-switcher__item {
+  position: relative;
+  z-index: 1;
   display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 6px 16px;
+  align-items: center;
+  gap: 9px;
+  margin: 2px 2px;
+  padding: 8px 14px;
+  border-radius: 12px;
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
+  transition: background 0.12s ease;
 }
 .quick-switcher__item--active {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
+}
+.quick-switcher__list[data-jelly-ready="true"] .quick-switcher__item--active {
+  background: transparent;
+}
+.quick-switcher__item--active::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 99px;
+  background: linear-gradient(
+    180deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent, #ff9f40) 55%, transparent);
+}
+.quick-switcher__file-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: all 0.16s ease;
+}
+.quick-switcher__item--active .quick-switcher__file-icon {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 34%, transparent);
+  color: var(--accent, #ff9f40);
 }
 .quick-switcher__name {
   color: var(--text);
+  font-weight: 500;
   flex: 0 0 auto;
   max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.quick-switcher__item--active .quick-switcher__name {
+  font-weight: 600;
 }
 .quick-switcher__path {
   color: var(--text-faint);
@@ -232,9 +371,45 @@ async function openIdx(i: number) {
   text-align: left;
 }
 .quick-switcher__empty {
-  padding: 18px;
+  padding: 24px 18px;
   color: var(--text-muted);
   text-align: center;
   font-size: 13px;
+}
+
+.qs-pop-enter-active {
+  transition: opacity 0.2s ease;
+}
+.qs-pop-leave-active {
+  transition: opacity 0.15s ease;
+}
+.qs-pop-enter-active .quick-switcher {
+  transition: transform 0.24s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity 0.2s ease;
+}
+.qs-pop-leave-active .quick-switcher {
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.qs-pop-enter-from,
+.qs-pop-leave-to {
+  opacity: 0;
+}
+.qs-pop-enter-from .quick-switcher {
+  opacity: 0;
+  transform: scale(0.97) translateY(-8px);
+}
+.qs-pop-leave-to .quick-switcher {
+  opacity: 0;
+  transform: scale(0.985) translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qs-pop-enter-active,
+  .qs-pop-leave-active,
+  .qs-pop-enter-active .quick-switcher,
+  .qs-pop-leave-active .quick-switcher,
+  .quick-switcher__item,
+  .quick-switcher__file-icon {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

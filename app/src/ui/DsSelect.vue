@@ -39,7 +39,20 @@ function onChange(e: Event) {
         {{ opt.label }}
       </option>
     </select>
-    <span class="ds-select__chevron" aria-hidden="true">▾</span>
+    <svg
+      class="ds-select__chevron"
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.3"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
   </div>
 </template>
 
@@ -55,21 +68,24 @@ function onChange(e: Event) {
   width: 100%;
   font-family: inherit;
   color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  border-radius: 8px;
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
+    box-shadow var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
 }
 .ds-select__native:hover:not(:disabled) {
-  border-color: var(--text-faint);
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-elev));
 }
 .ds-select__native:focus-visible,
-.ds-select__native:focus {
+.ds-select__native:focus,
+.ds-select__native[data-catstep-select-open="true"] {
   outline: none;
   border-color: var(--accent);
-  box-shadow: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .ds-select__native:disabled {
   opacity: 0.5;
@@ -77,12 +93,16 @@ function onChange(e: Event) {
 }
 .ds-select__chevron {
   position: absolute;
-  right: var(--sp-3);
+  right: 9px;
   top: 50%;
   transform: translateY(-50%);
   pointer-events: none;
   color: var(--text-muted);
-  font-size: 10px;
+  transition: transform 180ms var(--ease-spring, ease), color 150ms ease;
+}
+.ds-select__native[data-catstep-select-open="true"] + .ds-select__chevron {
+  transform: translateY(-50%) rotate(180deg);
+  color: var(--accent);
 }
 .ds-select--sm .ds-select__native {
   height: 32px;

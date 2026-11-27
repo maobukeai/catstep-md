@@ -47,7 +47,7 @@ const searchQuery = ref('');
             </div>
           </div>
 
-          <div class="platform-switcher" title="切换快捷键显示风格 (Windows / macOS)">
+          <div v-jelly-glider="'pill'" class="platform-switcher" title="切换快捷键显示风格 (Windows / macOS)">
             <button
               class="platform-btn"
               :class="{ 'is-active': targetPlatform === 'win' }"
@@ -73,7 +73,7 @@ const searchQuery = ref('');
 
         <!-- Row 2: Navigation tabs & Search bar -->
         <div class="help-header__controls">
-          <div class="help-tabs">
+          <div v-jelly-glider="'pill'" class="help-tabs">
             <button
               class="help-tab"
               :class="{ 'is-active': activeTab === 'shortcuts' }"
@@ -237,7 +237,7 @@ const searchQuery = ref('');
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
   color: var(--accent, #ff9f40);
   border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 25%, transparent);
@@ -260,9 +260,9 @@ const searchQuery = ref('');
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 9999px;
-  background: color-mix(in srgb, #007aff 12%, transparent);
-  color: #007aff;
-  border: 1px solid color-mix(in srgb, #007aff 25%, transparent);
+  background: color-mix(in srgb, var(--accent, #007aff) 12%, transparent);
+  color: var(--accent, #007aff);
+  border: 1px solid color-mix(in srgb, var(--accent, #007aff) 25%, transparent);
   white-space: nowrap;
 }
 .help-header__sub {
@@ -278,10 +278,13 @@ const searchQuery = ref('');
   align-items: center;
   background: var(--bg-hover, rgba(128, 128, 128, 0.08));
   border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 2px;
+  border-radius: 9px;
+  padding: 3px;
   gap: 2px;
   flex-shrink: 0;
+  --jelly-bg: var(--bg-elev, #ffffff);
+  --jelly-radius: 6px;
+  --jelly-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
 }
 .platform-btn {
   display: inline-flex;
@@ -296,11 +299,11 @@ const searchQuery = ref('');
   border: none;
   border-radius: 5px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: color 0.12s ease, background-color 0.12s ease;
   user-select: none;
   white-space: nowrap;
 }
-.platform-btn:hover {
+.platform-btn:hover:not(.is-active) {
   color: var(--text);
   background: var(--bg-active, rgba(128, 128, 128, 0.1));
 }
@@ -309,6 +312,10 @@ const searchQuery = ref('');
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.platform-switcher[data-jelly-ready="true"] .platform-btn.is-active {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* ── Row 2: Controls (Tabs + Search) ──────────────────────────────────────── */
@@ -324,10 +331,13 @@ const searchQuery = ref('');
   align-items: center;
   gap: 4px;
   background: var(--bg-hover, rgba(128, 128, 128, 0.06));
-  border-radius: 7px;
-  padding: 2px;
+  border-radius: 9px;
+  padding: 3px;
   border: 1px solid var(--border);
   flex-shrink: 0;
+  --jelly-bg: var(--bg-elev, #ffffff);
+  --jelly-radius: 6px;
+  --jelly-shadow: 0 2px 6px rgba(15, 23, 42, 0.1);
 }
 .help-tab {
   display: inline-flex;
@@ -342,10 +352,10 @@ const searchQuery = ref('');
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: color 0.12s ease, background-color 0.12s ease;
   white-space: nowrap;
 }
-.help-tab:hover {
+.help-tab:hover:not(.is-active) {
   color: var(--text);
   background: var(--bg-active, rgba(128, 128, 128, 0.08));
 }
@@ -354,6 +364,10 @@ const searchQuery = ref('');
   color: var(--text);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+.help-tabs[data-jelly-ready="true"] .help-tab.is-active {
+  background: transparent;
+  box-shadow: none;
 }
 .help-tab__count {
   font-size: 9.5px;
@@ -379,9 +393,9 @@ const searchQuery = ref('');
 }
 .help-search__input {
   width: 100%;
-  height: 28px;
+  height: 30px;
   padding: 0 26px 0 28px;
-  border-radius: 6px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-hover, rgba(128, 128, 128, 0.06));
   color: var(--text);
@@ -392,7 +406,7 @@ const searchQuery = ref('');
 .help-search__input:focus {
   border-color: var(--accent, #ff9f40);
   background: var(--bg-elev, #ffffff);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #ff9f40) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ff9f40) 16%, transparent);
 }
 .help-search__clear {
   position: absolute;
@@ -423,7 +437,7 @@ const searchQuery = ref('');
   background: var(--bg-elev, #ffffff);
   border: 1px solid var(--border);
   border-bottom-width: 2px;
-  border-radius: 4px;
+  border-radius: 5px;
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.06);
   user-select: none;
 }

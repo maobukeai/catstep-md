@@ -152,8 +152,8 @@ const style = computed(() => {
 
     <div class="toolbar-sep" aria-hidden="true"></div>
 
-    <!-- Alignment Group -->
-    <div class="btn-group">
+    <!-- Alignment Group (inherits Scheme 1 jelly gliding) -->
+    <div v-jelly-glider="'pill'" class="btn-group btn-group--align">
       <button
         type="button"
         class="tbl-tool-btn"
@@ -258,18 +258,18 @@ const style = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 3px 5px;
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, #dedad0);
-  border-radius: 8px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.12), 0 1px 4px rgba(0, 0, 0, 0.06);
+  padding: 4px 6px;
+  background: var(--glass-popover, var(--bg-elev, #ffffff));
+  border: 1px solid var(--glass-border, var(--border, #dedad0));
+  border-radius: 11px;
+  box-shadow: var(--glass-shadow-pop, 0 4px 18px rgba(0, 0, 0, 0.12)), var(--glass-highlight);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: 12px;
   color: var(--text, #333);
   user-select: none;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  animation: fadeIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  animation: fadeIn 0.22s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
 }
 
 @media (max-width: 640px) {
@@ -287,7 +287,7 @@ const style = computed(() => {
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(3px) scale(0.98);
+    transform: translateY(6px) scale(0.94);
   }
   to {
     opacity: 1;
@@ -299,6 +299,17 @@ const style = computed(() => {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+.btn-group--align {
+  padding: 1px;
+  border-radius: 7px;
+  --jelly-bg: var(--accent-soft, color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent));
+  --jelly-radius: 6px;
+  --jelly-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
+}
+.btn-group--align[data-jelly-ready="true"] .tbl-tool-btn.active {
+  background: transparent;
+  border-color: transparent;
 }
 
 .group-label {
@@ -332,7 +343,7 @@ const style = computed(() => {
   color: var(--text, #333);
   cursor: pointer;
   outline: none;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.08s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.14s var(--ease-spring, ease);
 }
 
 .tbl-tool-btn:hover:not(:disabled) {
@@ -342,7 +353,7 @@ const style = computed(() => {
 }
 
 .tbl-tool-btn:active:not(:disabled) {
-  transform: translateY(0.5px);
+  transform: scale(0.92);
   background: var(--bg-active, rgba(0, 0, 0, 0.1));
 }
 

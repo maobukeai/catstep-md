@@ -2,6 +2,8 @@ import { createApp, watch, type Component } from 'vue';
 import { createPinia } from 'pinia';
 import { useSettingsStore } from './stores/settings';
 import { loadLanguage, type Lang } from './i18n';
+import { vJellyGlider } from './directives/vJellyGlider';
+import { installGlobalSelectEnhancer } from './lib/globalSelectEnhancer';
 import './styles/tokens.css';
 import './styles/cjk-font.css';
 import './styles/main.css';
@@ -74,6 +76,8 @@ async function bootstrap() {
 
   const app = createApp(rootComponent);
   app.use(pinia);
+  app.directive('jelly-glider', vJellyGlider);
+  installGlobalSelectEnhancer();
 
   watch(
     () => settings.language,

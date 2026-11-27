@@ -103,13 +103,18 @@ const COMMON_SYMBOLS: PaletteItem[] = [
       </div>
 
       <div class="formula-head-actions">
-        <button
-          class="formula-btn formula-btn--mode"
-          :title="display ? '切换为行内公式 ($)' : '切换为独立公式块 ($$)'"
-          @click="emit('toggle-display')"
-        >
-          {{ display ? '块级公式 $$' : '行内公式 $' }}
-        </button>
+        <div v-jelly-glider="'pill'" class="formula-mode-seg">
+          <button
+            type="button"
+            class="formula-mode-btn"
+            :class="{ 'is-active': !display }"
+            :title="'切换为行内公式 ($)'" @click="display && emit('toggle-display')">{{ '行内 $' }}</button>
+          <button
+            type="button"
+            class="formula-mode-btn"
+            :class="{ 'is-active': display }"
+            :title="'切换为独立公式块 ($$)'" @click="!display && emit('toggle-display')">{{ '块级 $$' }}</button>
+        </div>
         <button
           class="formula-btn"
           :title="t('formulaEditor.heading') || '打开完整公式编辑器'"
@@ -149,27 +154,28 @@ const COMMON_SYMBOLS: PaletteItem[] = [
   display: flex;
   flex-direction: column;
   width: min(460px, 92vw);
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, #dedad0);
-  border-radius: 8px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18);
+  background: var(--glass-popover, var(--bg-elev, #ffffff));
+  border: 1px solid var(--glass-border, var(--border, #dedad0));
+  border-radius: 12px;
+  box-shadow: var(--glass-shadow-pop, 0 4px 18px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
   font-family: var(--font-ui, sans-serif);
   font-size: 12px;
   color: var(--text, #333);
   user-select: none;
-  backdrop-filter: blur(8px);
-  animation: fadeIn 0.14s ease-out;
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  animation: fadeIn 0.22s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
   overflow: hidden;
 }
 
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px) scale(0.95);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -251,9 +257,40 @@ const COMMON_SYMBOLS: PaletteItem[] = [
   border-color: var(--accent);
 }
 
-.formula-btn--mode {
-  font-size: 10px;
+.formula-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 1px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
+  border: 1px solid var(--glass-border, var(--border));
+  --jelly-bg: var(--bg);
+  --jelly-radius: 5px;
+}
+
+.formula-mode-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
   font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.formula-mode-btn.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.formula-mode-seg:not([data-jelly-ready="true"]) .formula-mode-btn.is-active {
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .formula-btn--close {
@@ -281,18 +318,22 @@ const COMMON_SYMBOLS: PaletteItem[] = [
   height: 24px;
   padding: 0 5px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: var(--text);
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.1s, border-color 0.1s;
+  transition: all 0.14s var(--ease-spring, ease);
 }
 
 .palette-btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
   color: var(--accent);
+  transform: translateY(-1px);
+}
+.palette-btn:active {
+  transform: scale(0.92);
 }
 </style>

@@ -130,7 +130,9 @@ onBeforeUnmount(() => {
   border-bottom: var(--bd);
   position: sticky;
   top: 0;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg-soft) 74%, var(--bg-elev));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   z-index: var(--z-sticky);
 }
 .vnl__icon { font-size: 15px; }
@@ -151,10 +153,21 @@ onBeforeUnmount(() => {
 .vnl__list {
   list-style: none;
   margin: 0;
-  padding: var(--sp-1) var(--sp-2);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .vnl__li {
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-soft) 50%, var(--bg-elev));
+  overflow: hidden;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.vnl__li:hover {
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, var(--border));
+  transform: translateY(-1px);
 }
 .vnl__row-body {
   display: flex;
@@ -185,5 +198,10 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vnl__li {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

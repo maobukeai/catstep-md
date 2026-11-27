@@ -369,13 +369,13 @@ const defaultBtnText = computed(() => {
 
 .setting-compact-select {
   width: 140px;
-  height: 27px;
-  padding: 2px 6px;
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  border-radius: 4px;
-  background: var(--bg);
+  height: 30px;
+  padding: 2px 28px 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  border-radius: 8px;
+  background-color: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: inherit;
   box-sizing: border-box;
   cursor: pointer;

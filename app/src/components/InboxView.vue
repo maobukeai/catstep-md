@@ -232,6 +232,7 @@ onBeforeUnmount(() => {
         </button>
 
         <div
+          v-jelly-glider="'accent-pill'"
           class="inbox-view__pills"
           role="tablist"
           :aria-label="t('inbox.viewHeading')"
@@ -372,9 +373,9 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
+  padding: 9px 14px;
   border-bottom: var(--bd);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 64%, var(--bg-elev));
   flex-wrap: wrap;
 }
 .inbox-view__head-left {
@@ -392,21 +393,26 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   height: 27px;
-  padding: 0 11px;
+  padding: 0 12px;
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: 600;
   border-radius: var(--r-full);
-  background: var(--accent);
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
   color: var(--accent-fg, #ffffff);
-  border: 1px solid var(--accent);
+  border: 1px solid transparent;
   cursor: pointer;
   transition: all var(--dur-fast) var(--ease);
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 46%, transparent);
   white-space: nowrap;
 }
 .inbox-view__create-btn:hover {
-  filter: brightness(1.08);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .inbox-view__create-btn--lg {
   height: 32px;
@@ -429,14 +435,14 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   height: 24px;
-  padding: 0 8px;
+  padding: 0 10px;
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
-  background: var(--bg-hover);
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: var(--r-sm, 4px);
+  border-radius: var(--r-full);
   cursor: pointer;
   transition: all var(--dur-fast) var(--ease);
   white-space: nowrap;
@@ -456,10 +462,17 @@ onBeforeUnmount(() => {
 .inbox-view__pills {
   display: inline-flex;
   gap: var(--sp-1);
-  padding: var(--sp-1);
+  padding: 2px;
   background: var(--bg);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
   border-radius: var(--r-full);
+  --jelly-bg: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  --jelly-radius: 999px;
+  --jelly-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 50%, transparent);
 }
 .inbox-view__pill {
   display: inline-flex;
@@ -474,15 +487,19 @@ onBeforeUnmount(() => {
   padding: var(--sp-1) var(--sp-3);
   border-radius: var(--r-full);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+  transition: color var(--dur-fast) var(--ease);
 }
-.inbox-view__pill:hover {
-  background: var(--bg-hover);
+.inbox-view__pill:hover:not(.inbox-view__pill--active) {
+  color: var(--text);
 }
 .inbox-view__pill--active {
   background: var(--accent);
-  color: var(--accent-fg);
+  color: var(--accent-fg, #ffffff);
+  font-weight: 600;
+}
+.inbox-view__pills[data-jelly-ready="true"] .inbox-view__pill--active {
+  background: transparent;
+  box-shadow: none;
 }
 .inbox-view__pill:focus-visible {
   outline: none;
@@ -576,12 +593,19 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-3);
+  padding: 9px 14px;
   border-top: var(--bd);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 64%, var(--bg-elev));
 }
 .inbox-view__hint {
   color: var(--text-faint);
   font-size: 11px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .inbox-view__create-btn,
+  .inbox-view__row-done-btn,
+  .inbox-view__pill {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

@@ -227,24 +227,26 @@ function timeAgo(unix: number): string {
             <span class="history__msg-line">{{ c.message }}</span>
           </button>
 
-          <div v-if="expandedSha === c.sha" class="history__diff-wrap">
-            <div class="history__diff-toolbar">
-              <button class="history__restore" @click="onRestore(c.sha, c.short_sha)">
-                {{ t('history.restore') }}
-              </button>
-              <span class="history__author">{{ c.author }}</span>
-            </div>
-            <div v-if="diffCache[c.sha] === undefined" class="history__diff-loading">
-              {{ t('history.loading') }}
-            </div>
-            <div v-else-if="!diffCache[c.sha]" class="history__diff-empty">
-              {{ t('history.diffUnavailable') }}
-            </div>
-            <pre v-else class="history__diff">
+          <Transition name="hist-diff">
+            <div v-if="expandedSha === c.sha" class="history__diff-wrap">
+              <div class="history__diff-toolbar">
+                <button class="history__restore" @click="onRestore(c.sha, c.short_sha)">
+                  {{ t('history.restore') }}
+                </button>
+                <span class="history__author">{{ c.author }}</span>
+              </div>
+              <div v-if="diffCache[c.sha] === undefined" class="history__diff-loading">
+                {{ t('history.loading') }}
+              </div>
+              <div v-else-if="!diffCache[c.sha]" class="history__diff-empty">
+                {{ t('history.diffUnavailable') }}
+              </div>
+              <pre v-else class="history__diff">
 <template v-for="(hunk, hi) in diffCache[c.sha]!.hunks" :key="hi"><span class="history__hunk-hdr">@@ -{{ hunk.old_start }},{{ hunk.old_lines }} +{{ hunk.new_start }},{{ hunk.new_lines }} @@</span>
 <template v-for="(line, li) in hunk.lines" :key="`${hi}-${li}`"><span :class="['history__line', `history__line--${line.kind}`]">{{ line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' ' }}{{ line.text }}</span>
 </template></template></pre>
-          </div>
+            </div>
+          </Transition>
         </li>
       </ul>
     </div>
@@ -264,11 +266,11 @@ function timeAgo(unix: number): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 34px;
+  height: 36px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 56%, var(--bg-elev));
 }
 .history__title-group {
   display: flex;
@@ -283,13 +285,14 @@ function timeAgo(unix: number): string {
   letter-spacing: 0.05em;
 }
 .history__count {
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
   border-radius: 999px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 10px;
+  font-weight: 600;
   line-height: 16px;
-  color: var(--text-faint);
+  color: var(--accent, #ff9f40);
   font-variant-numeric: tabular-nums;
 }
 .history__body {
@@ -310,18 +313,24 @@ function timeAgo(unix: number): string {
   margin: 0 0 12px;
 }
 .history__init-btn {
-  background: var(--accent, #ff9f40);
-  color: white;
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  color: var(--accent-fg, #ffffff);
   border: none;
-  border-radius: 6px;
-  padding: 6px 14px;
+  border-radius: 999px;
+  padding: 6px 16px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.12s;
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 45%, transparent);
+  transition: filter 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
 }
-.history__init-btn:hover {
-  opacity: 0.9;
+.history__init-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .history__init-btn:disabled {
   opacity: 0.6;
@@ -330,40 +339,44 @@ function timeAgo(unix: number): string {
 .history__list {
   list-style: none;
   margin: 0;
-  padding: 6px;
+  padding: 8px;
+  overflow-x: hidden;
   overflow-y: auto;
   flex: 1;
 }
 .history__item + .history__item {
-  margin-top: 2px;
+  margin-top: 3px;
 }
 .history__row {
   display: grid;
   grid-template-columns: auto auto 1fr;
   gap: 8px;
-  align-items: baseline;
+  align-items: center;
   width: 100%;
   background: transparent;
   border: 1px solid transparent;
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
   cursor: pointer;
   text-align: left;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 .history__row:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
 }
 .history__row--open {
-  background: var(--bg-hover);
-  border-color: var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
 }
 .history__sha {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   color: var(--accent, #ff9f40);
-  font-weight: 500;
 }
 .history__time {
   font-size: 11px;
@@ -378,9 +391,9 @@ function timeAgo(unix: number): string {
   white-space: nowrap;
 }
 .history__diff-wrap {
-  margin: 4px 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  margin: 4px 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 12px;
   background: var(--bg-soft);
   overflow: hidden;
 }
@@ -393,20 +406,24 @@ function timeAgo(unix: number): string {
   background: var(--bg-elev);
 }
 .history__restore {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 4px;
-  padding: 3px 10px;
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 34%, var(--border));
+  color: var(--accent, #ff9f40);
+  border-radius: 999px;
+  padding: 3px 11px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .history__restore:hover {
-  background: var(--bg-hover);
-  border-color: var(--accent, #ff9f40);
-  color: var(--accent, #ff9f40);
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  border-color: transparent;
+  color: var(--accent-fg, #ffffff);
 }
 .history__author {
   font-size: 10px;
@@ -452,5 +469,27 @@ function timeAgo(unix: number): string {
 }
 .history__line--context {
   color: var(--text-muted);
+}
+
+.hist-diff-enter-active {
+  transition: opacity 0.2s ease, transform 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.hist-diff-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.hist-diff-enter-from,
+.hist-diff-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hist-diff-enter-active,
+  .hist-diff-leave-active,
+  .history__init-btn,
+  .history__row,
+  .history__restore {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

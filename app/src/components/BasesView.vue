@@ -387,21 +387,23 @@ function toggleTagFilter(columnId: string, tag: string) {
           <button class="bases__btn" @click="columnPickerOpen = !columnPickerOpen">
             {{ t('bases.columns') }}
           </button>
-          <div v-if="columnPickerOpen" class="bases__col-menu" @click.stop>
-            <label
-              v-for="c in allColumns"
-              :key="c.id"
-              class="bases__col-menu-item"
-            >
-              <input
-                type="checkbox"
-                :checked="isColumnVisible(c.id)"
-                @change="toggleColumn(c.id)"
-              />
-              <span>{{ c.label }}</span>
-              <span class="bases__kind">{{ c.kind }}</span>
-            </label>
-          </div>
+          <Transition name="bases-pop">
+            <div v-if="columnPickerOpen" class="bases__col-menu" @click.stop>
+              <label
+                v-for="c in allColumns"
+                :key="c.id"
+                class="bases__col-menu-item"
+              >
+                <input
+                  type="checkbox"
+                  :checked="isColumnVisible(c.id)"
+                  @change="toggleColumn(c.id)"
+                />
+                <span>{{ c.label }}</span>
+                <span class="bases__kind">{{ c.kind }}</span>
+              </label>
+            </div>
+          </Transition>
         </div>
         <button
           v-if="filters.length > 0"
@@ -587,9 +589,9 @@ function toggleTagFilter(columnId: string, tag: string) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-soft);
+  background: color-mix(in srgb, var(--bg-soft) 64%, var(--bg-elev));
   flex-wrap: wrap;
 }
 .bases__head-left,
@@ -602,13 +604,16 @@ function toggleTagFilter(columnId: string, tag: string) {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   color: var(--text);
-  padding: 4px 10px;
+  padding: 4px 11px;
   font-size: 12px;
-  border-radius: 4px;
+  border-radius: 999px;
   cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
 .bases__back:hover {
   background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .bases__title {
   font-size: 13px;
@@ -621,13 +626,16 @@ function toggleTagFilter(columnId: string, tag: string) {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   color: var(--text);
-  padding: 4px 8px;
+  padding: 4px 11px;
   font-size: 12px;
-  border-radius: 4px;
+  border-radius: 999px;
   cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
 .bases__btn:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .bases__btn:disabled {
   opacity: 0.5;
@@ -640,16 +648,19 @@ function toggleTagFilter(columnId: string, tag: string) {
   position: absolute;
   top: 100%;
   right: 0;
-  margin-top: 4px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 4px;
-  min-width: 200px;
+  margin-top: 6px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 22%, var(--border));
+  border-radius: 13px;
+  padding: 6px;
+  min-width: 204px;
   max-height: 320px;
   overflow-y: auto;
   z-index: 20;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.24);
+  transform-origin: top right;
 }
 .bases__col-menu-item {
   display: flex;
@@ -670,8 +681,12 @@ function toggleTagFilter(columnId: string, tag: string) {
   text-transform: uppercase;
 }
 .bases__count {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   font-size: 11px;
-  color: var(--text-faint);
+  font-weight: 600;
+  color: var(--accent, #ff9f40);
   font-variant-numeric: tabular-nums;
 }
 .bases__empty {
@@ -696,9 +711,9 @@ function toggleTagFilter(columnId: string, tag: string) {
   position: sticky;
   top: 0;
   z-index: 2;
-  background: var(--bg-soft);
+  background: color-mix(in srgb, var(--bg-soft) 72%, var(--bg-elev));
   text-align: left;
-  padding: 6px 10px;
+  padding: 7px 12px;
   font-weight: 600;
   color: var(--text-muted);
   border-bottom: 1px solid var(--border);
@@ -731,12 +746,17 @@ function toggleTagFilter(columnId: string, tag: string) {
 .bases__filter-input {
   width: 100%;
   font-size: 11px;
-  padding: 3px 6px;
+  padding: 3px 9px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 999px;
   color: var(--text);
   box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+.bases__filter-input:focus {
+  border-color: var(--accent);
 }
 .bases__range {
   display: flex;
@@ -746,26 +766,32 @@ function toggleTagFilter(columnId: string, tag: string) {
   flex: 1;
   min-width: 0;
   font-size: 11px;
-  padding: 3px 4px;
+  padding: 3px 8px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 999px;
   color: var(--text);
   box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+.bases__range input:focus {
+  border-color: var(--accent);
 }
 .bases__multi {
   font-size: 11px;
 }
 .bases__multi summary {
   cursor: pointer;
-  padding: 3px 6px;
+  padding: 3px 9px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 999px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   list-style: none;
+  transition: border-color 0.14s ease;
 }
 .bases__multi summary::-webkit-details-marker {
   display: none;
@@ -796,7 +822,7 @@ function toggleTagFilter(columnId: string, tag: string) {
   color: var(--text-faint);
 }
 .bases__row:hover .bases__td {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 6%, transparent);
 }
 .bases__td {
   padding: 6px 10px;
@@ -835,5 +861,30 @@ function toggleTagFilter(columnId: string, tag: string) {
   padding: 32px 16px;
   text-align: center;
   color: var(--text-faint);
+}
+
+.bases-pop-enter-active {
+  transition: opacity 0.16s ease, transform 0.2s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.bases-pop-leave-active {
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.bases-pop-enter-from,
+.bases-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bases-pop-enter-active,
+  .bases-pop-leave-active,
+  .bases__back,
+  .bases__view-select,
+  .bases__btn,
+  .bases__filter-input,
+  .bases__range input,
+  .bases__multi summary {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

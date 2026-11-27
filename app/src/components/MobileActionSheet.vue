@@ -401,8 +401,8 @@ function handleAction(callback: () => void) {
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   z-index: 9998;
 }
 
@@ -414,13 +414,15 @@ function handleAction(callback: () => void) {
   max-height: 85vh;
   display: flex;
   flex-direction: column;
-  background: color-mix(in srgb, var(--bg-elev) 92%, var(--bg));
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-top-left-radius: 20px;
-  border-top-right-radius: 20px;
-  border-top: 1px solid var(--border);
-  box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.22);
+  background:
+    radial-gradient(ellipse 80% 34% at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%),
+    color-mix(in srgb, var(--bg-elev) 88%, var(--bg));
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+  border-top: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.24);
   z-index: 9999;
   user-select: none;
   box-sizing: border-box;
@@ -439,8 +441,8 @@ function handleAction(callback: () => void) {
 .mobile-sheet__handle {
   width: 38px;
   height: 4.5px;
-  border-radius: 3px;
-  background: var(--border, rgba(125, 125, 125, 0.35));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-muted) 42%, transparent);
 }
 
 .mobile-sheet__scrollable {
@@ -453,8 +455,8 @@ function handleAction(callback: () => void) {
 
 /* 1. Document Info Card */
 .mobile-sheet__card--docinfo {
-  background: color-mix(in srgb, var(--accent, #ea580c) 8%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--accent, #ea580c) 25%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
   border-radius: 16px;
   padding: 12px 14px;
   margin-bottom: 14px;
@@ -490,18 +492,18 @@ function handleAction(callback: () => void) {
 }
 
 .docinfo-dirty-badge {
-  color: var(--accent, #ea580c);
+  color: var(--accent);
   font-size: 9px;
   flex-shrink: 0;
 }
 
 .docinfo-close-btn {
-  background: transparent;
+  background: var(--bg-hover);
   border: none;
   color: var(--text-muted);
   width: 26px;
   height: 26px;
-  border-radius: 13px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -511,7 +513,7 @@ function handleAction(callback: () => void) {
 }
 
 .docinfo-close-btn:active {
-  background: var(--bg-hover);
+  background: var(--border);
 }
 
 .docinfo-save-btn {
@@ -522,12 +524,19 @@ function handleAction(callback: () => void) {
   width: 100%;
   min-height: 44px;
   margin: 12px 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  color: var(--fg);
-  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  border-radius: 11px;
+  color: var(--accent-fg, #ffffff);
+  background: var(--accent);
   font: inherit;
+  font-weight: 600;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+  transition: transform 0.12s ease, opacity 0.15s ease;
   cursor: pointer;
+}
+.docinfo-save-btn:active:not(:disabled) {
+  transform: scale(0.98);
+  opacity: 0.92;
 }
 .docinfo-save-btn:disabled {
   opacity: 0.5;
@@ -538,7 +547,7 @@ function handleAction(callback: () => void) {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 6px;
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
   border-radius: 12px;
   padding: 10px 4px;
   border: 1px solid var(--border);
@@ -594,7 +603,7 @@ function handleAction(callback: () => void) {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 12px 4px;
@@ -646,7 +655,7 @@ function handleAction(callback: () => void) {
 
 /* 3. List Cards */
 .mobile-sheet__list-card {
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   border: 1px solid var(--border);
   border-radius: 14px;
   overflow: hidden;

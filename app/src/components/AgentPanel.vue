@@ -1923,7 +1923,8 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
             </button>
 
             <!-- History Dropdown Menu -->
-            <div v-if="showHistoryDropdown" class="agent-panel__history-dropdown" @click.stop>
+            <Transition name="agent-pop">
+              <div v-if="showHistoryDropdown" class="agent-panel__history-dropdown" @click.stop>
               <div class="agent-panel__history-head">
                 <div class="agent-panel__history-head-title">
                   <span>{{ t('agent.historyConversations', { n: agent.sessions.length }) }}</span>
@@ -2010,7 +2011,8 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
                   {{ t('agent.noMatchingSessions') }}
                 </div>
               </div>
-            </div>
+              </div>
+            </Transition>
           </div>
 
           <button
@@ -2076,66 +2078,70 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
             <div class="agent-panel__user-msg-row">
               <div class="agent-panel__user-bubble-container">
                 <!-- Normal display -->
-                <div v-if="editingMsgId !== block.msg.id" class="agent-panel__user-bubble">
-                  <!-- Referenced Notes Chips (Click to open) -->
-                  <div v-if="block.msg.references && block.msg.references.length" class="agent-panel__msg-refs">
-                    <button
-                      v-for="r in block.msg.references"
-                      :key="r.path || r.name"
-                      class="agent-panel__msg-ref-pill"
-                      :class="{ 'agent-panel__msg-ref-pill--sel': r.type === 'selection', 'agent-panel__msg-ref-pill--failed': r.failed }"
-                      type="button"
-                      :title="r.failed ? t('agent.refReadFailed', { name: r.name }) : (r.preview ? r.preview : t('agent.openInEditor', { name: r.name }))"
-                      @click="r.path && openReferencedNote(r.path)"
-                    >
-                      {{ r.type === 'selection' ? t('agent.selectionPrefix') : '' }}{{ r.name }}
-                    </button>
+                <template v-if="editingMsgId !== block.msg.id">
+                  <div class="agent-panel__user-bubble">
+                    <!-- Referenced Notes Chips (Click to open) -->
+                    <div v-if="block.msg.references && block.msg.references.length" class="agent-panel__msg-refs">
+                      <button
+                        v-for="r in block.msg.references"
+                        :key="r.path || r.name"
+                        class="agent-panel__msg-ref-pill"
+                        :class="{ 'agent-panel__msg-ref-pill--sel': r.type === 'selection', 'agent-panel__msg-ref-pill--failed': r.failed }"
+                        type="button"
+                        :title="r.failed ? t('agent.refReadFailed', { name: r.name }) : (r.preview ? r.preview : t('agent.openInEditor', { name: r.name }))"
+                        @click="r.path && openReferencedNote(r.path)"
+                      >
+                        {{ r.type === 'selection' ? t('agent.selectionPrefix') : '' }}{{ r.name }}
+                      </button>
+                    </div>
+
+                    <!-- Attached Images -->
+                    <div v-if="block.msg.images && block.msg.images.length" class="agent-panel__msg-images">
+                      <img
+                        v-for="(img, imgIdx) in block.msg.images"
+                        :key="imgIdx"
+                        :src="img"
+                        class="agent-panel__msg-img"
+                        alt="attachment"
+                      />
+                    </div>
+
+                    <div class="agent-panel__user-text">{{ block.msg.content }}</div>
                   </div>
 
-                  <!-- Attached Images -->
-                  <div v-if="block.msg.images && block.msg.images.length" class="agent-panel__msg-images">
-                    <img
-                      v-for="(img, imgIdx) in block.msg.images"
-                      :key="imgIdx"
-                      :src="img"
-                      class="agent-panel__msg-img"
-                      alt="attachment"
-                    />
-                  </div>
-
-                  <div class="agent-panel__user-text">{{ block.msg.content }}</div>
-
-                  <!-- User Message Hover Action Bar -->
+                  <!-- Floating User Message Hover Action Pill -->
                   <div class="agent-panel__user-actions">
-                    <button
-                      class="agent-panel__bubble-action-btn"
-                      type="button"
-                      :disabled="agent.isStreaming"
-                      :title="t('agent.msgEditTitle')"
-                      @click="startEditUserMessage(block.msg)"
-                    >
-                      {{ t('agent.msgEdit') }}
-                    </button>
-                    <button
-                      class="agent-panel__bubble-action-btn"
-                      type="button"
-                      :disabled="agent.isStreaming"
-                      :title="t('agent.msgRecallTitle')"
-                      @click="recallMessage(block.msg)"
-                    >
-                      {{ t('agent.msgRecall') }}
-                    </button>
-                    <button
-                      class="agent-panel__bubble-action-btn agent-panel__bubble-action-btn--del"
-                      type="button"
-                      :disabled="agent.isStreaming"
-                      :title="t('agent.msgDeleteTurnTitle')"
-                      @click="deleteTurn(block.msg)"
-                    >
-                      {{ t('agent.msgDeleteTurn') }}
-                    </button>
+                    <div class="agent-panel__user-actions-pill">
+                      <button
+                        class="agent-panel__bubble-action-btn"
+                        type="button"
+                        :disabled="agent.isStreaming"
+                        :title="t('agent.msgEditTitle')"
+                        @click="startEditUserMessage(block.msg)"
+                      >
+                        {{ t('agent.msgEdit') }}
+                      </button>
+                      <button
+                        class="agent-panel__bubble-action-btn"
+                        type="button"
+                        :disabled="agent.isStreaming"
+                        :title="t('agent.msgRecallTitle')"
+                        @click="recallMessage(block.msg)"
+                      >
+                        {{ t('agent.msgRecall') }}
+                      </button>
+                      <button
+                        class="agent-panel__bubble-action-btn agent-panel__bubble-action-btn--del"
+                        type="button"
+                        :disabled="agent.isStreaming"
+                        :title="t('agent.msgDeleteTurnTitle')"
+                        @click="deleteTurn(block.msg)"
+                      >
+                        {{ t('agent.msgDeleteTurn') }}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                </template>
 
                 <!-- Inline Edit Mode -->
                 <div v-else class="agent-panel__user-bubble agent-panel__user-bubble--editing">
@@ -2727,13 +2733,14 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
         </div>
       </div>
 
-      <footer class="agent-panel__compose">
+      <footer class="agent-panel__compose" :class="{ 'is-streaming': agent.isStreaming }">
         <!-- @ Mention Popover -->
-        <div
-          v-if="showMentionMenu && filteredMentions.length > 0"
-          class="agent-panel__mention-popover"
-          @click.stop
-        >
+        <Transition name="agent-pop">
+          <div
+            v-if="showMentionMenu && filteredMentions.length > 0"
+            class="agent-panel__mention-popover"
+            @click.stop
+          >
           <div class="agent-panel__mention-head">
             <span>{{ t('agent.mentionResources', { n: filteredMentions.length }) }}</span>
             <span class="agent-panel__mention-hint">{{ t('agent.mentionNavHint') }}</span>
@@ -2771,7 +2778,8 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
               </span>
             </button>
           </div>
-        </div>
+          </div>
+        </Transition>
 
         <!-- Active Context References Bar (Badges) -->
         <div
@@ -2849,8 +2857,8 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
         ></textarea>
         <div class="agent-panel__compose-foot">
           <div class="agent-panel__compose-foot-left">
-            <!-- Segmented Mode Switch [ 编辑 | 只读 ] -->
-            <div class="agent-panel__mode-switch" :title="settings.agentAllowWrite ? t('agent.modeEditTitle') : t('agent.modeReadOnlyTitle')">
+            <!-- Segmented Mode Switch [ Edit | ReadOnly ] -->
+            <div v-jelly-glider="'pill'" class="agent-panel__mode-switch" :title="settings.agentAllowWrite ? t('agent.modeEditTitle') : t('agent.modeReadOnlyTitle')">
               <button
                 type="button"
                 class="agent-panel__mode-opt"
@@ -3163,14 +3171,17 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   right: 0;
   width: 250px;
   max-height: 320px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 13px;
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 8%, transparent);
   z-index: 100;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transform-origin: top right;
 }
 .agent-panel__history-head {
   display: flex;
@@ -3440,7 +3451,7 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   overflow-y: auto;
   list-style: none;
   margin: 0;
-  padding: 14px 12px;
+  padding: 14px 12px 30px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -3465,15 +3476,24 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 }
 .agent-panel__user-bubble {
   position: relative;
+  max-width: 100%;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 12px 12px 2px 12px;
-  padding: 8px 12px;
+  border-radius: 16px 16px 4px 16px;
+  padding: 8px 13px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-  transition: all 0.15s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
-.agent-panel__user-bubble:hover {
-  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, var(--border));
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing) {
+  background: linear-gradient(135deg, var(--accent, #ff9f40), color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 65%, transparent);
+  color: var(--accent-fg, #ffffff);
+  box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--accent, #ff9f40) 46%, transparent);
+  animation: agentMsgIn 0.28s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing):hover {
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 80%, #ffffff);
+  box-shadow: 0 8px 22px -6px color-mix(in srgb, var(--accent, #ff9f40) 56%, transparent);
 }
 .agent-panel__user-text {
   font-size: 13px;
@@ -3482,43 +3502,67 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   word-break: break-word;
   line-height: 1.55;
 }
-.agent-panel__user-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-top: 6px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--border);
-  opacity: 0;
-  transition: opacity 0.15s ease;
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing) .agent-panel__user-text {
+  color: var(--accent-fg, #ffffff);
 }
-.agent-panel__user-bubble:hover .agent-panel__user-actions {
+.agent-panel__user-actions {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  padding-top: 5px;
+  z-index: 6;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-3px);
+  transition: opacity 0.16s ease, transform 0.2s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.agent-panel__user-bubble-container:hover .agent-panel__user-actions,
+.agent-panel__user-bubble-container:focus-within .agent-panel__user-actions {
   opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+.agent-panel__user-actions-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 3px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 18%, var(--border));
+  border-radius: 999px;
+  box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.22);
+  white-space: nowrap;
 }
 .agent-panel__bubble-action-btn {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1px 6px;
+  background: transparent;
+  border: none;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font: inherit;
   font-size: 10.5px;
+  font-weight: 500;
   color: var(--text-muted);
   cursor: pointer;
-  line-height: 1.5;
-  transition: all 0.12s ease;
+  line-height: 1.45;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease;
 }
-.agent-panel__bubble-action-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-  border-color: var(--accent, #ff9f40);
+.agent-panel__bubble-action-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
+  color: var(--accent, #ff9f40);
 }
-.agent-panel__bubble-action-btn--del:hover {
+.agent-panel__bubble-action-btn--del:hover:not(:disabled) {
   color: #dc2626;
-  border-color: rgba(220, 38, 38, 0.4);
-  background: rgba(220, 38, 38, 0.08);
+  background: rgba(220, 38, 38, 0.12);
+}
+.agent-panel__bubble-action-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .agent-panel__user-bubble--editing {
@@ -3565,10 +3609,10 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 .agent-panel__edit-btn {
   font: inherit;
   font-size: 11px;
-  padding: 3px 10px;
-  border-radius: 5px;
+  padding: 3px 11px;
+  border-radius: 999px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
 }
 .agent-panel__edit-btn--cancel {
   background: transparent;
@@ -3580,9 +3624,9 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   color: var(--text);
 }
 .agent-panel__edit-btn--save {
-  background: var(--accent, #ff9f40);
-  border: 1px solid var(--accent, #ff9f40);
-  color: #fff;
+  background: linear-gradient(135deg, var(--accent, #ff9f40), color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed));
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 70%, transparent);
+  color: var(--accent-fg, #ffffff);
   font-weight: 500;
 }
 .agent-panel__edit-btn--save:hover:not(:disabled) {
@@ -3598,11 +3642,12 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px;
-  background: var(--bg-soft);
-  border: 1px solid var(--border);
-  border-radius: 12px 12px 12px 2px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  padding: 11px 13px;
+  background: color-mix(in srgb, var(--bg-soft) 88%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  border-radius: 14px 14px 14px 4px;
+  box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.06);
+  animation: agentMsgIn 0.32s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .agent-panel__assistant-head {
   display: flex;
@@ -3765,13 +3810,13 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   gap: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 2.5px 8px;
+  border-radius: 999px;
+  padding: 2.5px 9px;
   font: inherit;
   font-size: 11px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
   white-space: nowrap;
   flex-shrink: 0;
   user-select: none;
@@ -3822,15 +3867,17 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   right: 0;
   z-index: 1000;
   min-width: 108px;
-  background: var(--bg-elev, #252525);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: var(--glass-popover, var(--bg-elev, #252525));
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 11px;
   padding: 4px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 10px 26px -6px rgba(0, 0, 0, 0.24);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  animation: agent-panel-pop 0.1s ease-out;
+  animation: agent-panel-pop 0.14s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .agent-panel__more-item {
   display: flex;
@@ -3912,16 +3959,31 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   font-size: 10.5px;
   background: var(--bg-soft);
   border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 1.5px 6px;
+  border-radius: 999px;
+  padding: 2px 8px;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
 }
 .agent-panel__msg-ref-pill:hover {
   color: var(--accent, #ff9f40);
   border-color: var(--accent, #ff9f40);
   background: var(--bg);
+}
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing) .agent-panel__msg-ref-pill:not(.agent-panel__msg-ref-pill--failed) {
+  background: color-mix(in srgb, var(--accent-fg, #ffffff) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent-fg, #ffffff) 28%, transparent);
+  color: var(--accent-fg, #ffffff);
+}
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing) .agent-panel__msg-ref-pill:not(.agent-panel__msg-ref-pill--failed):hover {
+  background: color-mix(in srgb, var(--accent-fg, #ffffff) 26%, transparent);
+  border-color: color-mix(in srgb, var(--accent-fg, #ffffff) 48%, transparent);
+  color: var(--accent-fg, #ffffff);
+}
+.agent-panel__user-bubble:not(.agent-panel__user-bubble--editing) .agent-panel__msg-ref-pill--failed {
+  background: rgba(254, 226, 226, 0.92);
+  border-color: rgba(220, 38, 38, 0.55);
+  color: #b91c1c;
 }
 .agent-panel__msg-images {
   display: flex;
@@ -4074,26 +4136,31 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   display: flex;
   align-items: center;
   gap: 12px;
-  background: var(--bg-elev);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  border-radius: 13px;
   padding: 10px 13px;
   font: inherit;
   color: var(--text);
   cursor: pointer;
   text-align: left;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow 0.22s ease;
   width: 100%;
   box-sizing: border-box;
   min-width: 0;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.04);
+  animation: agentCardIn 0.38s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
+.agent-panel__suggestion-pill:nth-child(1) { animation-delay: 0.03s; }
+.agent-panel__suggestion-pill:nth-child(2) { animation-delay: 0.08s; }
+.agent-panel__suggestion-pill:nth-child(3) { animation-delay: 0.13s; }
+.agent-panel__suggestion-pill:nth-child(4) { animation-delay: 0.18s; }
 
 .agent-panel__suggestion-pill:hover {
-  background: var(--bg-hover, color-mix(in srgb, var(--accent, #ff9f40) 5%, var(--bg-elev)));
-  border-color: color-mix(in srgb, var(--accent, #ff9f40) 45%, var(--border));
-  transform: translateY(-1.5px);
-  box-shadow: 0 4px 14px -3px rgba(0, 0, 0, 0.08), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 20%, transparent);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 7%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 48%, var(--border));
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px -5px rgba(0, 0, 0, 0.1), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 20%, transparent);
 }
 
 .agent-panel__suggestion-pill:active {
@@ -4201,9 +4268,14 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 .agent-panel__compose {
   position: relative;
   margin-top: auto;
-  border-top: 1px solid var(--border);
-  background: var(--bg-soft);
-  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  background: color-mix(in srgb, var(--bg-soft) 92%, var(--bg-elev));
+  padding: 9px 10px;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.agent-panel__compose.is-streaming {
+  border-top-color: color-mix(in srgb, var(--accent, #ff9f40) 55%, var(--border));
+  box-shadow: inset 0 1px 0 0 color-mix(in srgb, var(--accent, #ff9f40) 35%, transparent);
 }
 
 /* --- @ Mention Popover ------------------------------------------------- */
@@ -4213,15 +4285,18 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   left: 10px;
   right: 10px;
   margin-bottom: 6px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 13px;
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.22), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 8%, transparent);
   max-height: 250px;
   display: flex;
   flex-direction: column;
   z-index: 100;
   overflow: hidden;
+  transform-origin: bottom center;
 }
 .agent-panel__mention-head {
   display: flex;
@@ -4418,8 +4493,8 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 .agent-panel__mention-btn {
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 2px 8px;
+  border-radius: 999px;
+  padding: 3px 9px;
   font: inherit;
   font-size: 11px;
   color: var(--text-muted);
@@ -4427,7 +4502,7 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: all 0.12s ease;
+  transition: all 0.16s ease;
   white-space: nowrap;
   flex-shrink: 0;
   user-select: none;
@@ -4462,19 +4537,24 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 .agent-panel__input {
   width: 100%;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  border-radius: 11px;
+  padding: 9px 11px;
   font: inherit;
   font-size: 13px;
   color: var(--text);
   resize: none;
   outline: none;
   box-sizing: border-box;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .agent-panel__input:focus {
   border-color: var(--accent, #ff9f40);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+}
+.agent-panel__compose.is-streaming .agent-panel__input {
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 48%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
 }
 .agent-panel__input:disabled {
   opacity: 0.6;
@@ -4509,11 +4589,14 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   align-items: center;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
   white-space: nowrap;
+  --jelly-bg: var(--bg);
+  --jelly-radius: 6px;
+  --jelly-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 .agent-panel__mode-opt {
   display: inline-flex;
@@ -4525,10 +4608,10 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   font-size: 11px;
   font-weight: 500;
   color: var(--text-muted);
-  padding: 2px 7px;
-  border-radius: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color 0.18s ease, background 0.15s ease;
   line-height: 1.3;
   white-space: nowrap;
   flex-shrink: 0;
@@ -4542,6 +4625,10 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   color: var(--accent, #ff9f40);
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.agent-panel__mode-switch[data-jelly-ready="true"] .agent-panel__mode-opt.is-active {
+  background: transparent;
+  box-shadow: none;
 }
 .agent-panel__compose-hint {
   font-style: normal;
@@ -4568,34 +4655,38 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   }
 }
 .agent-panel__send {
-  background: var(--accent, #ff9f40);
-  border: 1px solid var(--accent, #ff9f40);
-  color: white;
-  border-radius: 6px;
-  padding: 4px 14px;
+  background: linear-gradient(135deg, var(--accent, #ff9f40), color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed));
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 70%, transparent);
+  color: var(--accent-fg, #ffffff);
+  border-radius: 999px;
+  padding: 4px 15px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   line-height: 1.4;
-  transition: all 0.12s ease;
+  transition: filter 0.16s ease, transform 0.18s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow 0.18s ease;
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 50%, transparent);
   white-space: nowrap;
   flex-shrink: 0;
-  min-width: 54px;
+  min-width: 56px;
   text-align: center;
   user-select: none;
 }
 .agent-panel__send:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  box-shadow: none;
 }
 .agent-panel__send:hover:not(:disabled) {
   filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .agent-panel__send--stop {
   background: transparent;
   color: #dc2626;
   border-color: rgba(220, 38, 38, 0.4);
+  box-shadow: none;
 }
 .agent-panel__send--stop:hover {
   background: rgba(220, 38, 38, 0.08);
@@ -4864,11 +4955,11 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   background: transparent;
 }
 .agent-panel__tool-group-card {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-soft);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-soft) 90%, var(--bg-elev));
   overflow: hidden;
-  transition: all 0.15s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
   margin: 4px 0;
 }
 .agent-panel__tool-group-bar {
@@ -5442,16 +5533,16 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
-  background: var(--bg-hover, rgba(125, 125, 125, 0.1));
+  padding: 3px 9px;
+  background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 999px;
   font-size: 11px;
   color: var(--text);
   cursor: pointer;
   max-width: 160px;
   white-space: nowrap;
-  transition: all 0.12s ease;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
   user-select: none;
 }
 .agent-panel__compose-model-pill:hover {
@@ -5474,15 +5565,17 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   min-width: 140px;
   max-width: 200px;
   max-height: 420px;
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+  background: var(--glass-popover, var(--bg-elev, #ffffff));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 13px;
+  box-shadow: 0 12px 34px -8px rgba(0, 0, 0, 0.2), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 8%, transparent);
   padding: 4px;
   display: flex;
   flex-direction: column;
   user-select: none;
-  animation: catstep-cascade-fade 0.1s ease-out;
+  animation: catstep-cascade-fade 0.14s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .catstep-cascade-menu__list {
@@ -5631,11 +5724,63 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 @keyframes catstep-cascade-fade {
   from {
     opacity: 0;
-    transform: scale(0.98);
+    transform: translateY(4px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agentCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes agentMsgIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.agent-pop-enter-active {
+  transition: opacity 0.18s ease, transform 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.agent-pop-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.agent-pop-enter-from,
+.agent-pop-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-panel__suggestion-pill,
+  .agent-panel__user-bubble:not(.agent-panel__user-bubble--editing),
+  .agent-panel__assistant-msg,
+  .catstep-cascade-menu {
+    animation: none !important;
+  }
+  .agent-panel__suggestion-pill,
+  .agent-panel__user-bubble,
+  .agent-panel__user-actions,
+  .agent-panel__mode-opt,
+  .agent-panel__send,
+  .agent-pop-enter-active,
+  .agent-pop-leave-active {
+    transition-duration: 0.01ms !important;
   }
 }
 </style>

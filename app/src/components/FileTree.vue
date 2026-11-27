@@ -1279,12 +1279,218 @@ onMounted(() => {
   window.addEventListener('pointerdown', onWindowPointerDown);
   window.addEventListener('keydown', onWindowKey);
   window.addEventListener('click', onCaptureClick, true);
+  nextTick(() => {
+    syncModePill(false);
+    lastActiveFilePath = tabs.activeTab?.filePath || '';
+    syncFileSlider(false);
+  });
 });
 onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onWindowPointerDown);
   window.removeEventListener('keydown', onWindowKey);
   window.removeEventListener('click', onCaptureClick, true);
   cleanupDragState();
+  if (modePillTimer) clearTimeout(modePillTimer);
+  if (fileDotTimer) clearTimeout(fileDotTimer);
+  if (fileSyncRaf) cancelAnimationFrame(fileSyncRaf);
+  modeResizeObserver?.disconnect();
+  fileResizeObserver?.disconnect();
+  fileMutationObserver?.disconnect();
+});
+
+// ---------------------------------------------------------------------------
+// Scheme 1 — Jelly Droplet Sliding Motion for Mode Toggle + Active File Row
+// ---------------------------------------------------------------------------
+const modeToggleRef = ref<HTMLElement | null>(null);
+const modeBtnNameRef = ref<HTMLButtonElement | null>(null);
+const modeBtnContentRef = ref<HTMLButtonElement | null>(null);
+const modePill = ref({ left: 0, width: 0, visible: false, ready: false });
+const modePillStretching = ref(false);
+let modePillTimer: ReturnType<typeof setTimeout> | null = null;
+let modeResizeObserver: ResizeObserver | null = null;
+
+const modePillStyle = computed(() => ({
+  transform: `translateX(${modePill.value.left}px)`,
+  width: `${modePill.value.width}px`,
+}));
+
+function syncModePill(animate: boolean) {
+  const btn = searchMode.value === 'content' ? modeBtnContentRef.value : modeBtnNameRef.value;
+  if (!btn || btn.offsetWidth <= 0) {
+    modePill.value.visible = false;
+    modePill.value.ready = false;
+    return;
+  }
+  const wasReady = modePill.value.ready;
+  modePill.value.left = btn.offsetLeft;
+  modePill.value.width = btn.offsetWidth;
+  modePill.value.visible = true;
+  if (!wasReady) {
+    requestAnimationFrame(() => {
+      modePill.value.ready = true;
+    });
+    return;
+  }
+  if (animate) {
+    modePillStretching.value = false;
+    if (modePillTimer) clearTimeout(modePillTimer);
+    requestAnimationFrame(() => {
+      modePillStretching.value = true;
+      modePillTimer = setTimeout(() => {
+        modePillStretching.value = false;
+        modePillTimer = null;
+      }, 380);
+    });
+  }
+}
+
+watch(searchMode, () => {
+  void nextTick(() => syncModePill(true));
+});
+
+watch(modeToggleRef, (el) => {
+  modeResizeObserver?.disconnect();
+  modeResizeObserver = null;
+  if (el && typeof ResizeObserver !== 'undefined') {
+    modeResizeObserver = new ResizeObserver(() => syncModePill(false));
+    modeResizeObserver.observe(el);
+  }
+  void nextTick(() => syncModePill(false));
+});
+
+const fileListWrapRef = ref<HTMLElement | null>(null);
+const fileListRef = ref<HTMLUListElement | null>(null);
+const fileSlider = ref({
+  top: 0,
+  left: 0,
+  width: 0,
+  height: 0,
+  dotX: 0,
+  dotY: 0,
+  visible: false,
+  ready: false,
+});
+const fileDotStretching = ref(false);
+let fileDotTimer: ReturnType<typeof setTimeout> | null = null;
+let fileSyncRaf = 0;
+let lastActiveFilePath = '';
+let fileResizeObserver: ResizeObserver | null = null;
+let fileMutationObserver: MutationObserver | null = null;
+
+const fileSliderStyle = computed(() => ({
+  transform: `translate3d(${fileSlider.value.left}px, ${fileSlider.value.top}px, 0)`,
+  width: `${fileSlider.value.width}px`,
+  height: `${fileSlider.value.height}px`,
+}));
+
+const fileDotStyle = computed(() => ({
+  transform: `translate3d(${fileSlider.value.dotX}px, ${fileSlider.value.dotY}px, 0)`,
+}));
+
+function syncFileSlider(triggerDroplet = false) {
+  const wrap = fileListWrapRef.value;
+  const list = fileListRef.value;
+  const activeEl = list?.querySelector('.ftree__item--active') as HTMLElement | null;
+  if (!wrap || !list || !activeEl || activeEl.offsetHeight <= 0) {
+    fileSlider.value.visible = false;
+    fileSlider.value.ready = false;
+    return;
+  }
+  const wrapRect = wrap.getBoundingClientRect();
+  const elRect = activeEl.getBoundingClientRect();
+  if (elRect.height <= 0 || elRect.width <= 0) {
+    fileSlider.value.visible = false;
+    fileSlider.value.ready = false;
+    return;
+  }
+  const wasReady = fileSlider.value.ready;
+  const top = elRect.top - wrapRect.top;
+  const left = elRect.left - wrapRect.left;
+  const width = elRect.width;
+  const height = elRect.height;
+
+  fileSlider.value.top = top;
+  fileSlider.value.left = left;
+  fileSlider.value.width = width;
+  fileSlider.value.height = height;
+  fileSlider.value.dotX = left + 3;
+  fileSlider.value.dotY = top + (height - 5) / 2;
+  fileSlider.value.visible = true;
+
+  if (!wasReady) {
+    requestAnimationFrame(() => {
+      fileSlider.value.ready = true;
+    });
+    return;
+  }
+
+  if (triggerDroplet) {
+    fileDotStretching.value = false;
+    if (fileDotTimer) clearTimeout(fileDotTimer);
+    requestAnimationFrame(() => {
+      fileDotStretching.value = true;
+      fileDotTimer = setTimeout(() => {
+        fileDotStretching.value = false;
+        fileDotTimer = null;
+      }, 400);
+    });
+  }
+}
+
+function scheduleFileSync(triggerDroplet = false) {
+  if (fileSyncRaf) cancelAnimationFrame(fileSyncRaf);
+  fileSyncRaf = requestAnimationFrame(() => {
+    fileSyncRaf = 0;
+    syncFileSlider(triggerDroplet);
+  });
+}
+
+watch(
+  () => tabs.activeTab?.filePath,
+  (nextPath) => {
+    const p = nextPath || '';
+    const changed = !!p && !!lastActiveFilePath && p !== lastActiveFilePath;
+    lastActiveFilePath = p;
+    void nextTick(() => syncFileSlider(changed));
+  },
+);
+
+watch(
+  [root, searchQuery, searchMode, () => settings.explorerFullNames, () => settings.fileTreeWidth],
+  () => {
+    void nextTick(() => {
+      syncModePill(false);
+      syncFileSlider(false);
+    });
+  },
+);
+
+watch(fileListRef, (el) => {
+  fileResizeObserver?.disconnect();
+  fileResizeObserver = null;
+  fileMutationObserver?.disconnect();
+  fileMutationObserver = null;
+  if (el) {
+    if (typeof ResizeObserver !== 'undefined') {
+      fileResizeObserver = new ResizeObserver(() => scheduleFileSync(false));
+      fileResizeObserver.observe(el);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+      fileMutationObserver = new MutationObserver(() => {
+        const p = tabs.activeTab?.filePath || '';
+        const changed = !!p && !!lastActiveFilePath && p !== lastActiveFilePath;
+        if (changed) lastActiveFilePath = p;
+        scheduleFileSync(changed);
+      });
+      fileMutationObserver.observe(el, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+    }
+  }
+  void nextTick(() => syncFileSlider(false));
 });
 </script>
 
@@ -1374,8 +1580,22 @@ onBeforeUnmount(() => {
           </svg>
         </button>
       </div>
-      <div class="ftree__mode-toggle">
+      <div
+        ref="modeToggleRef"
+        class="ftree__mode-toggle"
+        :class="{ 'ftree__mode-toggle--sliding': modePill.visible }"
+      >
+        <div
+          v-show="modePill.visible"
+          class="ftree__mode-pill"
+          :class="{ 'is-ready': modePill.ready, 'is-stretching-x': modePillStretching }"
+          :style="modePillStyle"
+          aria-hidden="true"
+        >
+          <span class="ftree__mode-pill-inner" />
+        </div>
         <button
+          ref="modeBtnNameRef"
           type="button"
           class="ftree__mode-btn"
           :class="{ active: searchMode === 'name' }"
@@ -1385,6 +1605,7 @@ onBeforeUnmount(() => {
           {{ t('explorer.modeName') || '名称' }}
         </button>
         <button
+          ref="modeBtnContentRef"
           type="button"
           class="ftree__mode-btn"
           :class="{ active: searchMode === 'content' }"
@@ -1397,6 +1618,11 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="!root" class="ftree__empty">
+      <div class="ftree__empty-orb" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 19V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+        </svg>
+      </div>
       <button class="ftree__open-btn" @click="files.openFolder">{{ t('explorer.openFolder') }}</button>
     </div>
     <div v-else class="ftree__body">
@@ -1462,7 +1688,8 @@ onBeforeUnmount(() => {
               <path d="M4 6l4 4 4-4" />
             </svg>
           </button>
-          <div v-if="switcherOpen" class="ftree__switcher" @click.stop>
+          <Transition name="ftree-ctx">
+            <div v-if="switcherOpen" class="ftree__switcher" @click.stop>
             <div class="ftree__switcher-label">{{ t('explorer.recentFolders') }}</div>
             <button
               v-for="folder in switcherList"
@@ -1485,7 +1712,8 @@ onBeforeUnmount(() => {
               </svg>
               {{ t('explorer.openFolder') }}
             </button>
-          </div>
+            </div>
+          </Transition>
         </div>
 
         <!-- The folder itself is gone (moved in Finder, deleted, drive
@@ -1588,28 +1816,51 @@ onBeforeUnmount(() => {
           <span class="ftree__spinner" aria-hidden="true"></span>
           <span>{{ t('explorer.loading') }}</span>
         </div>
-        <ul v-else class="ftree__list">
-          <FileTreeNode
-            v-for="child in root.children"
-            :key="child.path"
-            :node="child"
-            :depth="0"
-            :inbox-only="showInboxOnly"
-            :inbox-paths="inbox.inboxPaths.value"
-            :ctx-path="ctx?.node?.path || ''"
-            :reveal-path="revealedPath"
-            :search-query="searchQuery"
-            :matching-paths="matchingPaths"
-            :drag-path="dragNodePath"
-            :drop-path="dropDirPath"
-            @toggle="toggle"
-            @contextmenu="openCtx"
-            @nodedrag="onNodeDragDown"
+        <div
+          v-else
+          ref="fileListWrapRef"
+          class="ftree__list-wrap"
+          :class="{ 'ftree__list-wrap--sliding': fileSlider.visible }"
+        >
+          <div
+            v-show="fileSlider.visible"
+            class="ftree__active-slider"
+            :class="{ 'is-ready': fileSlider.ready }"
+            :style="fileSliderStyle"
+            aria-hidden="true"
           />
-          <li v-if="root.truncated" class="ftree__truncated" :title="t('explorer.folderTruncatedHint')">
-            {{ t('explorer.folderTruncated') }}
-          </li>
-        </ul>
+          <div
+            v-show="fileSlider.visible"
+            class="ftree__dot-slider"
+            :class="{ 'is-ready': fileSlider.ready, 'is-stretching-y': fileDotStretching }"
+            :style="fileDotStyle"
+            aria-hidden="true"
+          >
+            <span class="ftree__dot-slider-inner" />
+          </div>
+          <ul ref="fileListRef" class="ftree__list">
+            <FileTreeNode
+              v-for="child in root.children"
+              :key="child.path"
+              :node="child"
+              :depth="0"
+              :inbox-only="showInboxOnly"
+              :inbox-paths="inbox.inboxPaths.value"
+              :ctx-path="ctx?.node?.path || ''"
+              :reveal-path="revealedPath"
+              :search-query="searchQuery"
+              :matching-paths="matchingPaths"
+              :drag-path="dragNodePath"
+              :drop-path="dropDirPath"
+              @toggle="toggle"
+              @contextmenu="openCtx"
+              @nodedrag="onNodeDragDown"
+            />
+            <li v-if="root.truncated" class="ftree__truncated" :title="t('explorer.folderTruncatedHint')">
+              {{ t('explorer.folderTruncated') }}
+            </li>
+          </ul>
+        </div>
       </template>
     </div>
 
@@ -2011,7 +2262,7 @@ export const FileTreeNode = defineComponent({
                         strokeLinecap: 'round',
                         strokeLinejoin: 'round',
                         style: {
-                          transition: 'transform 0.15s ease',
+                          transition: 'transform 0.22s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1))',
                           transform: n.expanded ? 'rotate(90deg)' : 'none',
                         },
                       },
@@ -2059,23 +2310,23 @@ export const FileTreeNode = defineComponent({
 .ftree {
   width: var(--file-tree-width, 240px);
   height: 100%;
-  background: var(--bg-elev);
-  border-right: 1px solid var(--border);
+  background: transparent;
+  border-right: none;
   display: flex;
   flex-direction: column;
   user-select: none;
   position: relative;
 }
 .ftree__header {
-  height: 36px;
-  min-height: 36px;
+  height: 34px;
+  min-height: 34px;
   box-sizing: border-box;
-  padding: 0 12px;
+  padding: 0 10px 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  border-bottom: none;
+  background: transparent;
 }
 .ftree__title {
   font-size: 11px;
@@ -2089,6 +2340,12 @@ export const FileTreeNode = defineComponent({
   display: flex;
   align-items: center;
   gap: 2px;
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+.ftree:hover .ftree__header-btns,
+.ftree:focus-within .ftree__header-btns {
+  opacity: 1;
 }
 .ftree__hbtn {
   width: 22px;
@@ -2097,17 +2354,16 @@ export const FileTreeNode = defineComponent({
   color: var(--text-muted);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
 }
 .ftree__hbtn:hover:not(:disabled) {
   color: var(--text);
   background: var(--bg-hover);
-  border-color: var(--border);
 }
 .ftree__hbtn:disabled {
   opacity: 0.35;
@@ -2116,9 +2372,9 @@ export const FileTreeNode = defineComponent({
 
 /* Filter & Search Bar */
 .ftree__filter-box {
-  padding: 6px 8px;
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
+  padding: 4px 10px 8px;
+  background: transparent;
+  border-bottom: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2131,17 +2387,17 @@ export const FileTreeNode = defineComponent({
   display: flex;
   align-items: center;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  height: 26px;
-  padding: 0 6px;
-  transition: all 0.15s ease;
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 9px;
+  height: 28px;
+  padding: 0 8px;
+  transition: all 0.16s ease;
   min-width: 0;
 }
 
 .ftree__filter-input-wrap:focus-within {
   border-color: var(--accent, #0366d6);
-  box-shadow: 0 0 0 2px var(--accent-ring, rgba(3, 102, 214, 0.2));
+  box-shadow: 0 0 0 2.5px var(--accent-soft, rgba(3, 102, 214, 0.15));
 }
 
 .ftree__filter-icon {
@@ -2201,25 +2457,67 @@ export const FileTreeNode = defineComponent({
 }
 
 .ftree__mode-toggle {
+  position: relative;
   display: flex;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 8px;
   padding: 2px;
   gap: 1px;
   flex-shrink: 0;
+  height: 28px;
+  align-items: center;
+}
+
+.ftree__mode-pill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.ftree__mode-pill.is-ready {
+  transition:
+    transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1),
+    width 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.ftree__mode-pill-inner {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  background: var(--bg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  transform-origin: center center;
+}
+
+@keyframes ftreeJellyX {
+  0% { transform: scaleX(1) scaleY(1); }
+  38% { transform: scaleX(1.14) scaleY(0.86); }
+  72% { transform: scaleX(0.95) scaleY(1.04); }
+  100% { transform: scaleX(1) scaleY(1); }
+}
+
+.ftree__mode-pill.is-stretching-x .ftree__mode-pill-inner {
+  animation: ftreeJellyX 0.36s ease-out;
 }
 
 .ftree__mode-btn {
+  position: relative;
+  z-index: 1;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-size: 10.5px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
   cursor: pointer;
-  line-height: 1.2;
-  transition: all 0.12s ease;
+  line-height: 1;
+  transition: color 0.18s ease;
   white-space: nowrap;
 }
 
@@ -2228,9 +2526,15 @@ export const FileTreeNode = defineComponent({
 }
 
 .ftree__mode-btn.active {
-  background: var(--accent, #0366d6);
-  color: #fff;
+  background: var(--bg);
+  color: var(--accent, #0366d6);
   font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.ftree__mode-toggle--sliding .ftree__mode-btn.active {
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Highlight matching keyword in tree */
@@ -2373,17 +2677,46 @@ export const FileTreeNode = defineComponent({
   cursor: pointer;
 }
 .ftree__empty {
-  padding: 24px 14px;
+  padding: 36px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
   text-align: center;
 }
+.ftree__empty-orb {
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  animation: ftreeBreathRing 2.6s ease-in-out infinite;
+}
+@keyframes ftreeBreathRing {
+  0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); }
+  50% { box-shadow: 0 0 0 8px transparent; }
+}
 .ftree__open-btn {
-  border: 1px solid var(--border);
-  padding: 6px 12px;
+  border: 1px solid var(--glass-border, var(--border));
+  padding: 7px 16px;
   font-size: 12px;
-  color: var(--text);
-  background: var(--bg);
-  border-radius: 4px;
+  font-weight: 500;
+  color: var(--accent);
+  background: transparent;
+  border-radius: 9px;
   cursor: pointer;
+  transition: all 0.2s var(--ease-spring, ease);
+}
+.ftree__open-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  transform: translateY(-1px);
+}
+.ftree__open-btn:active {
+  transform: scale(0.96);
 }
 .ftree__body {
   flex: 1;
@@ -2407,12 +2740,12 @@ export const FileTreeNode = defineComponent({
   display: flex;
   align-items: center;
   gap: 7px;
-  width: calc(100% - 12px);
-  margin: 6px 6px 4px;
-  padding: 5px 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  width: calc(100% - 16px);
+  margin: 4px 8px 4px;
+  padding: 6px 9px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
   text-align: left;
   cursor: pointer;
   font: inherit;
@@ -2421,12 +2754,11 @@ export const FileTreeNode = defineComponent({
   letter-spacing: normal;
   font-size: 12.5px;
   font-weight: 600;
-  transition: background var(--dur-fast, 120ms) var(--ease),
-    border-color var(--dur-fast, 120ms) var(--ease);
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 .ftree__root--btn:hover {
-  background: var(--bg-hover);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--bg-hover) 70%, transparent);
+  border-color: var(--glass-border, var(--border));
 }
 .ftree__root--btn:focus-visible {
   outline: none;
@@ -2464,15 +2796,17 @@ export const FileTreeNode = defineComponent({
 .ftree__switcher {
   position: absolute;
   top: 100%;
-  left: 6px;
-  right: 6px;
+  left: 8px;
+  right: 8px;
   z-index: 30;
   margin-top: 2px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
-  padding: 4px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 10px;
+  box-shadow: var(--glass-shadow-pop, 0 6px 18px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
+  padding: 5px;
   max-height: 60vh;
   overflow-y: auto;
 }
@@ -2537,45 +2871,138 @@ export const FileTreeNode = defineComponent({
   background: var(--border);
   margin: 4px 0;
 }
+.ftree__list-wrap {
+  position: relative;
+}
+.ftree__active-slider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 9px;
+  background: linear-gradient(90deg, var(--accent-soft), transparent);
+  pointer-events: none;
+  z-index: 0;
+}
+.ftree__active-slider.is-ready {
+  transition:
+    transform 0.36s cubic-bezier(0.34, 1.48, 0.64, 1),
+    height 0.36s cubic-bezier(0.34, 1.48, 0.64, 1),
+    width 0.36s cubic-bezier(0.34, 1.48, 0.64, 1);
+}
+.ftree__dot-slider {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 5px;
+  height: 5px;
+  pointer-events: none;
+  z-index: 2;
+}
+.ftree__dot-slider.is-ready {
+  transition: transform 0.38s cubic-bezier(0.34, 1.62, 0.64, 1);
+}
+.ftree__dot-slider-inner {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  transform-origin: center center;
+}
+@keyframes ftreeDropletY {
+  0% { transform: scaleY(1) scaleX(1); }
+  35% { transform: scaleY(2.1) scaleX(0.68); }
+  74% { transform: scaleY(0.82) scaleX(1.14); }
+  100% { transform: scaleY(1) scaleX(1); }
+}
+.ftree__dot-slider.is-stretching-y .ftree__dot-slider-inner {
+  animation: ftreeDropletY 0.38s ease-out;
+}
 .ftree__list {
   list-style: none;
   margin: 0;
-  padding: 2px 6px;
+  padding: 2px 8px;
 }
 :deep(.ftree__item) {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding-right: 8px;
+  gap: 6px;
+  height: 30px;
+  padding-right: 10px;
   margin: 1px 0;
-  font-size: 13px;
+  font-size: 12.5px;
   /* C17 — every row can start a drag-to-move (S13 pointer drag), so the
      hover cursor should say so instead of the generic pointer. */
   cursor: grab;
-  color: var(--text);
-  border-radius: 6px;
-  transition: background 0.12s ease, color 0.12s ease;
+  color: var(--text-muted);
+  border-radius: 9px;
+  transition: all 0.18s var(--ease-liquid, cubic-bezier(0.22, 1, 0.36, 1));
   box-sizing: border-box;
+  animation: ftreeItemIn 0.18s var(--ease-liquid, ease) both;
+}
+@keyframes ftreeItemIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+:deep(.ftree__item:active) {
+  transform: scale(0.988);
 }
 :deep(.ftree__item:hover) {
-  background: var(--bg-hover, rgba(0, 0, 0, 0.045));
-}
-:root[data-theme="dark"] :deep(.ftree__item:hover),
-body.dark :deep(.ftree__item:hover) {
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg-hover) 68%, transparent);
 }
 :deep(.ftree__item--active) {
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-hover, rgba(0, 0, 0, 0.05)));
+  background: linear-gradient(90deg, var(--accent-soft), transparent);
   color: var(--text);
 }
-:root[data-theme="dark"] :deep(.ftree__item--active),
-body.dark :deep(.ftree__item--active) {
-  background: color-mix(in srgb, var(--accent) 18%, rgba(255, 255, 255, 0.08));
-  color: var(--text);
+:deep(.ftree__item--active)::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: ftreeDotPop 0.24s var(--ease-spring, ease) both;
+  pointer-events: none;
+}
+.ftree__list-wrap--sliding :deep(.ftree__item--active),
+.ftree__list-wrap--sliding :deep(.ftree__item--active:hover) {
+  background: transparent;
+}
+.ftree__list-wrap--sliding :deep(.ftree__item--active)::before {
+  opacity: 0;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ftree__mode-pill.is-ready,
+  .ftree__active-slider.is-ready,
+  .ftree__dot-slider.is-ready {
+    transition: none;
+  }
+  .ftree__mode-pill.is-stretching-x .ftree__mode-pill-inner,
+  .ftree__dot-slider.is-stretching-y .ftree__dot-slider-inner {
+    animation: none;
+  }
+}
+@keyframes ftreeDotPop {
+  from { transform: scale(0); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
 }
 :deep(.ftree__item--active .ftree__name) {
-  font-weight: 550;
+  font-weight: 600;
   color: var(--text);
 }
 :deep(.ftree__item--active .ftree__type-icon) {
@@ -2620,11 +3047,11 @@ body.dark :deep(.ftree__item--active) {
 }
 :deep(.ftree__item--dir .ftree__name) {
   font-weight: 500;
-  color: var(--text);
+  color: inherit;
 }
 :deep(.ftree__item--file .ftree__name) {
   font-weight: 400;
-  color: var(--text);
+  color: inherit;
 }
 /* #182 — full-filename mode: wrap long names across lines instead of the
  * JS mid-ellipsis, so large doc sets with long shared prefixes stay
@@ -2758,29 +3185,16 @@ body.dark .ftree__inbox:hover {
   position: fixed;
   z-index: 10000;
   min-width: 195px;
-  padding: 4px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 9px;
-  box-shadow:
-    0 16px 36px rgba(0, 0, 0, 0.12),
-    0 3px 8px rgba(0, 0, 0, 0.04),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.7);
+  padding: 5px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 10px;
+  box-shadow: var(--glass-shadow-pop, 0 16px 36px rgba(0, 0, 0, 0.12)), var(--glass-highlight);
   user-select: none;
   outline: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-}
-
-:root[data-theme="dark"] .ftree__ctx,
-body.dark .ftree__ctx {
-  background: rgba(30, 29, 27, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow:
-    0 20px 44px rgba(0, 0, 0, 0.52),
-    0 4px 12px rgba(0, 0, 0, 0.25),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  font-family: var(--font-ui);
 }
 
 .ftree__ctx-item {
@@ -2794,35 +3208,22 @@ body.dark .ftree__ctx {
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text, #1e293b);
+  color: var(--text);
   cursor: pointer;
   font-family: inherit;
   font-size: 12.5px;
   font-weight: 450;
   line-height: 1.4;
   text-align: left;
-  transition: background-color 0.06s ease, color 0.06s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
   user-select: none;
   outline: none;
 }
 
 .ftree__ctx-item:hover,
 .ftree__ctx-item:focus-visible {
-  background: var(--bg-hover, rgba(0, 0, 0, 0.055));
-  color: var(--text, #0f172a);
-}
-
-:root[data-theme="dark"] .ftree__ctx-item,
-body.dark .ftree__ctx-item {
-  color: var(--text, #e2e8f0);
-}
-
-:root[data-theme="dark"] .ftree__ctx-item:hover,
-:root[data-theme="dark"] .ftree__ctx-item:focus-visible,
-body.dark .ftree__ctx-item:hover,
-body.dark .ftree__ctx-item:focus-visible {
-  background: rgba(255, 255, 255, 0.085);
-  color: #ffffff;
+  background: var(--accent-soft, var(--bg-hover));
+  color: var(--accent);
 }
 
 .ftree__ctx-label {
@@ -2831,10 +3232,10 @@ body.dark .ftree__ctx-item:focus-visible {
 }
 
 .ftree__ctx-kbd {
-  font-family: "JetBrains Mono", Consolas, -apple-system, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 400;
-  color: var(--text-faint, #94a3b8);
+  color: var(--text-faint);
   letter-spacing: 0.3px;
   margin-left: auto;
   opacity: 0.75;
@@ -2842,17 +3243,8 @@ body.dark .ftree__ctx-item:focus-visible {
 
 .ftree__ctx-item:hover .ftree__ctx-kbd,
 .ftree__ctx-item:focus-visible .ftree__ctx-kbd {
-  color: var(--text-muted, #64748b);
+  color: var(--accent);
   opacity: 1;
-}
-
-:root[data-theme="dark"] .ftree__ctx-kbd {
-  color: rgba(255, 255, 255, 0.4);
-}
-
-:root[data-theme="dark"] .ftree__ctx-item:hover .ftree__ctx-kbd,
-:root[data-theme="dark"] .ftree__ctx-item:focus-visible .ftree__ctx-kbd {
-  color: rgba(255, 255, 255, 0.75);
 }
 
 .ftree__ctx-item--danger {
@@ -2861,37 +3253,26 @@ body.dark .ftree__ctx-item:focus-visible {
 
 .ftree__ctx-item--danger:hover,
 .ftree__ctx-item--danger:focus-visible {
-  background: rgba(239, 68, 68, 0.12) !important;
-  color: #dc2626 !important;
-}
-
-:root[data-theme="dark"] .ftree__ctx-item--danger:hover,
-:root[data-theme="dark"] .ftree__ctx-item--danger:focus-visible {
-  background: rgba(239, 68, 68, 0.2) !important;
-  color: #f87171 !important;
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #ef4444 !important;
 }
 
 .ftree__ctx-sep {
   height: 1px;
-  background: rgba(0, 0, 0, 0.07);
+  background: var(--glass-border, var(--border));
   margin: 4px 6px;
-}
-
-:root[data-theme="dark"] .ftree__ctx-sep,
-body.dark .ftree__ctx-sep {
-  background: rgba(255, 255, 255, 0.08);
 }
 
 /* Context menu animation */
 .ftree-ctx-enter-active,
 .ftree-ctx-leave-active {
-  transition: opacity 0.1s ease, transform 0.1s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.15s ease, transform 0.17s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1));
 }
 
 .ftree-ctx-enter-from,
 .ftree-ctx-leave-to {
   opacity: 0;
-  transform: scale(0.96) translateY(-2px);
+  transform: scale(0.95) translateY(-4px);
 }
 
 /* Row context target highlight */

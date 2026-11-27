@@ -119,12 +119,15 @@ defineExpose({ close });
   position: fixed;
   z-index: var(--z-pop);
   padding: var(--sp-3);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  box-shadow: var(--sh-pop);
+  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  border-radius: 14px;
+  box-shadow: var(--glass-shadow-pop, var(--sh-pop));
   color: var(--text);
   font-size: 13px;
+  animation: catstepSelectPopDown 180ms var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1)) both;
 }
 .ds-popover__panel:focus-visible {
   outline: none;

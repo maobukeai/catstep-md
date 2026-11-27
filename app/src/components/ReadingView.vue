@@ -32,6 +32,17 @@ const { t } = useI18n();
 
 const tab = computed(() => tabs.activeTab);
 const previewRef = ref<InstanceType<typeof Preview> | null>(null);
+const readingProgress = ref(0);
+
+function updateReadingProgress(host?: HTMLElement | null) {
+  const el = host ?? (document.querySelector('.reading-view .preview-host') as HTMLElement | null);
+  if (!el) {
+    readingProgress.value = 0;
+    return;
+  }
+  const maxScroll = el.scrollHeight - el.clientHeight;
+  readingProgress.value = maxScroll > 2 ? Math.min(100, Math.max(0, (el.scrollTop / maxScroll) * 100)) : 0;
+}
 
 function onOutlineGoto(e: Event) {
   const detail = (e as CustomEvent).detail;
@@ -106,6 +117,7 @@ function onDocKeyDown(e: KeyboardEvent) {
 function onScrollCapture(e: Event) {
   const target = e.target as HTMLElement | null;
   if (!target || !target.classList?.contains('preview-host')) return;
+  updateReadingProgress(target);
   const targetLine = getCurrentVisibleLine();
   if (tab.value) {
     tabs.setTabScroll(tab.value.id, targetLine, target.scrollTop);
@@ -120,10 +132,13 @@ onMounted(() => {
   if (targetLine && targetLine > 1) {
     const scrollTarget = () => {
       previewRef.value?.scrollToLine(targetLine, false);
+      updateReadingProgress();
     };
     nextTick(scrollTarget);
     setTimeout(scrollTarget, 40);
     setTimeout(scrollTarget, 120);
+  } else {
+    void nextTick(() => updateReadingProgress());
   }
 });
 
@@ -142,6 +157,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="reading-view" data-reading-view @dblclick="onDocDblClick">
+    <div class="reading-view__progress" aria-hidden="true">
+      <div class="reading-view__progress-fill" :style="{ width: `${readingProgress}%` }" />
+    </div>
     <div class="reading-view__controls">
       <button
         class="reading-view__hint-pill"
@@ -189,12 +207,43 @@ onBeforeUnmount(() => {
   scroll-behavior: smooth;
 }
 
+.reading-view__progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  z-index: 55;
+  pointer-events: none;
+  background: transparent;
+}
+
+.reading-view__progress-fill {
+  height: 100%;
+  border-radius: 0 99px 99px 0;
+  background: var(--accent-gradient, var(--accent));
+  box-shadow: 0 0 8px var(--accent-ring);
+  transition: width 0.14s ease-out;
+}
+
 .reading-view__doc {
   flex: 1;
   display: flex;
   min-height: 0;
   caret-color: transparent !important;
   user-select: text;
+  animation: readingDocEnter 0.24s var(--ease-liquid, ease) both;
+}
+
+@keyframes readingDocEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .reading-view__doc > :deep(.preview-host) {
@@ -237,24 +286,29 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 12px;
+  padding: 5px 12px;
   border-radius: 9999px;
   color: var(--text-muted);
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  border: 1px solid var(--glass-border, var(--border));
+  box-shadow: var(--glass-shadow-pop, 0 4px 12px rgba(0, 0, 0, 0.08)), var(--glass-highlight);
   cursor: pointer;
   font-size: 11.5px;
-  transition: all 0.16s ease;
+  transition: all 0.2s var(--ease-spring, ease);
   user-select: none;
 }
 
 .reading-view__hint-pill:hover {
-  color: var(--text);
-  border-color: var(--accent);
-  background: var(--bg-hover);
+  color: var(--accent);
+  border-color: var(--accent-ring);
+  background: var(--glass-popover, var(--bg-hover));
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+}
+
+.reading-view__hint-pill:active {
+  transform: scale(0.95);
 }
 
 .hint-icon {
@@ -281,14 +335,16 @@ onBeforeUnmount(() => {
   transform: translateX(-50%);
   font-size: 11px;
   color: var(--text-faint);
-  background: color-mix(in srgb, var(--bg-elev) 80%, transparent);
-  border: 1px solid var(--border);
+  background: var(--glass-popover, color-mix(in srgb, var(--bg-elev) 80%, transparent));
+  border: 1px solid var(--glass-border, var(--border));
   border-radius: 9999px;
-  padding: 3px 12px;
+  padding: 4px 12px;
   pointer-events: none;
   opacity: 0.65;
   transition: opacity 0.2s ease;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  box-shadow: var(--glass-highlight);
 }
 
 .reading-view:hover .reading-view__footer-hint {

@@ -167,7 +167,9 @@ onBeforeUnmount(() => {
 .ds-modal__backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(8, 12, 22, 0.46);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   animation: ds-modal-fade var(--dur) var(--ease);
 }
 .ds-modal__panel {
@@ -176,23 +178,40 @@ onBeforeUnmount(() => {
   max-height: calc(100vh - var(--sp-6));
   display: flex;
   flex-direction: column;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--sh-pop);
-  animation: ds-modal-pop var(--dur) var(--ease);
+  background: color-mix(in srgb, var(--bg-elev) 96%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  border-radius: 18px;
+  box-shadow:
+    0 28px 72px -14px rgba(15, 23, 42, 0.34),
+    0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  overflow: hidden;
+  animation: ds-modal-pop 200ms var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1));
+}
+.ds-modal__panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 92px;
+  background:
+    radial-gradient(420px 92px at 18% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    radial-gradient(360px 84px at 84% 0%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 70%);
+  pointer-events: none;
+  z-index: 0;
 }
 .ds-modal__panel:focus-visible {
   outline: none;
 }
 .ds-modal__head {
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: 10px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 12px 18px;
+  background: transparent;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 .ds-modal__title {
   margin: 0;
@@ -205,9 +224,9 @@ onBeforeUnmount(() => {
   border: none;
   color: var(--text-muted);
   cursor: pointer;
-  border-radius: var(--r-sm);
-  width: 26px;
-  height: 26px;
+  border-radius: 999px;
+  width: 28px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -225,6 +244,8 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 2px var(--accent);
 }
 .ds-modal__body {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   padding: var(--sp-5);
@@ -233,13 +254,15 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 .ds-modal__foot {
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--sp-2);
   padding: var(--sp-4) var(--sp-5);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 @keyframes ds-modal-fade {
   from {

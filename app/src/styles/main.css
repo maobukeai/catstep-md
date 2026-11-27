@@ -93,9 +93,9 @@
     "PingFang SC", "Hiragino Sans GB", monospace, "Catstep CJK",
     "Apple Color Emoji", "Segoe UI Emoji";
 
-  --titlebar-h: 36px;
-  --tabbar-h: 34px;
-  --statusbar-h: 24px;
+  --titlebar-h: 38px;
+  --tabbar-h: 36px;
+  --statusbar-h: 36px;
 }
 
 :root[data-theme="dark"] {
@@ -1330,20 +1330,25 @@ body.solomd-printing--dark {
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--bg);
   color: var(--text-muted);
   font: 11px/1 var(--font-ui);
   cursor: pointer;
   opacity: 0.85;
-  transition: opacity 0.15s, color 0.15s, border-color 0.15s;
+  transition: all 0.16s var(--ease-spring, ease);
 }
 .code-copy-button:hover,
 .code-copy-button:focus-visible {
   opacity: 1;
   color: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+  transform: translateY(-0.5px);
   outline: none;
+}
+.code-copy-button:active {
+  transform: scale(0.93);
 }
 
 /* ============================================================
@@ -1916,14 +1921,14 @@ body.dark .cm-panel.cm-search button[name="close"]:hover {
 }
 
 .catstep-prose-wrap {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   min-width: 0;
   min-height: 0;
   position: relative;
   z-index: 1;
   width: 100%;
-  height: 100%;
+  overflow: hidden;
 }
 
 /* ==========================================================================
@@ -1993,6 +1998,7 @@ body.dark .cm-panel.cm-search button[name="close"]:hover {
 .app.has-app-custom-bg .pane-tabbar,
 .app.has-app-custom-bg .tabs,
 .app.has-app-custom-bg .tab,
+.app.has-app-custom-bg .statusbar-dock-host,
 .app.has-app-custom-bg .statusbar,
 .app.has-app-custom-bg .statusbar__left,
 .app.has-app-custom-bg .statusbar__center,
@@ -2058,7 +2064,7 @@ body.dark .cm-panel.cm-search button[name="close"]:hover {
 }
 
 .app.has-app-custom-bg .statusbar {
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent) !important;
   position: relative;
   z-index: 10;
 }

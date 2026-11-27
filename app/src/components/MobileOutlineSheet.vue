@@ -252,8 +252,8 @@ function onSelect(line: number) {
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
   z-index: 100;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   animation: outlineBackdropFade 0.2s ease-out;
 }
 
@@ -264,28 +264,25 @@ function onSelect(line: number) {
   bottom: 0;
   max-height: 72vh;
   min-height: 180px;
-  background: color-mix(in srgb, var(--bg-elev) 92%, var(--bg));
-  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-top-left-radius: 22px;
-  border-top-right-radius: 22px;
-  box-shadow: 0 -8px 36px rgba(0, 0, 0, 0.18);
+  background:
+    radial-gradient(ellipse 80% 34% at 50% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%),
+    color-mix(in srgb, var(--bg-elev) 88%, var(--bg));
+  border-top: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-top-left-radius: 24px;
+  border-top-right-radius: 24px;
+  box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.24);
   z-index: 101;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
   padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px));
   animation: outlineSheetSlide 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .mobile-outline-sheet.is-empty {
   min-height: auto;
-}
-
-[data-theme="dark"] .mobile-outline-sheet {
-  background: rgba(30, 29, 27, 0.95);
-  box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.7);
 }
 
 .mobile-outline-sheet__drag-zone {
@@ -352,7 +349,7 @@ function onSelect(line: number) {
 .mobile-outline-sheet__close-btn {
   width: 26px;
   height: 26px;
-  border-radius: 50%;
+  border-radius: 999px;
   border: none;
   background: var(--bg-hover);
   color: var(--text-muted);
@@ -378,14 +375,15 @@ function onSelect(line: number) {
   margin: 10px 14px 2px;
   padding: 0 10px;
   height: 34px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  transition: border-color 0.15s ease;
+  border-radius: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .mobile-outline-sheet__search-box:focus-within {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .mobile-outline-sheet__search-icon {
@@ -477,7 +475,7 @@ function onSelect(line: number) {
   display: flex;
   align-items: center;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: 9px;
   cursor: pointer;
   transition: background 0.12s ease, transform 0.08s ease;
   -webkit-tap-highlight-color: transparent;

@@ -302,7 +302,12 @@ function onKey(e: KeyboardEvent) {
     </header>
     <div v-show="!collapsed" class="sp__body">
       <div class="sp__mode-bar">
-        <div class="search-mode-segmented search-mode-segmented--full" role="tablist" aria-label="Search mode">
+        <div
+          v-jelly-glider="'pill'"
+          class="search-mode-segmented search-mode-segmented--full"
+          role="tablist"
+          aria-label="Search mode"
+        >
           <button
             type="button"
             role="tab"
@@ -486,12 +491,12 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 34px;
-  min-height: 34px;
+  height: 36px;
+  min-height: 36px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 50%, var(--bg-elev));
 }
 .sp__body {
   flex: 1;
@@ -501,13 +506,14 @@ function onKey(e: KeyboardEvent) {
   overflow: hidden;
 }
 .sp__count-badge {
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
   border-radius: 999px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 10px;
+  font-weight: 600;
   line-height: 16px;
-  color: var(--text-faint);
+  color: var(--accent, #ff9f40);
   font-variant-numeric: tabular-nums;
 }
 .sp__title {
@@ -544,15 +550,15 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 6px 10px;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
+  border-radius: 11px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 .sp__input-wrap:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft, rgba(255, 159, 64, 0.15));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
 }
 .sp__search-icon {
   flex-shrink: 0;
@@ -599,75 +605,83 @@ function onKey(e: KeyboardEvent) {
   margin-top: 6px;
 }
 .sp__opt {
-  width: 22px;
-  height: 20px;
+  min-width: 24px;
+  height: 22px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 999px;
   color: var(--text-faint);
-  font: 10.5px var(--font-mono, monospace);
+  font: 600 10.5px var(--font-mono, monospace);
   cursor: pointer;
-  padding: 0;
+  padding: 0 6px;
   flex-shrink: 0;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
   user-select: none;
 }
 .sp__opt:hover {
   color: var(--text);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, var(--border));
   background: var(--bg-hover);
 }
 .sp__opt.is-active {
   color: var(--accent);
   border-color: var(--accent);
-  background: var(--accent-soft, rgba(255, 159, 64, 0.12));
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
 }
 .sp__filter-input {
   flex: 1;
   min-width: 0;
-  padding: 3px 7px;
+  padding: 3px 10px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 999px;
   outline: none;
   font: 11.5px var(--font-ui);
   color: var(--text);
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .sp__filter-input::placeholder {
   color: var(--text-faint);
 }
 .sp__filter-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
 }
 .sp__replace-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   margin-top: 6px;
 }
 .sp__replace-btn {
-  height: 22px;
-  padding: 0 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--text-muted);
+  height: 24px;
+  padding: 0 10px;
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 65%, transparent);
+  border-radius: 999px;
+  color: var(--accent-fg, #ffffff);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
-  transition: all 0.12s ease;
+  transition: filter 0.14s ease, transform 0.14s ease, opacity 0.14s ease;
   white-space: nowrap;
 }
 .sp__replace-btn:hover:not(:disabled) {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft, rgba(255, 159, 64, 0.12));
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .sp__replace-btn:disabled {
+  background: var(--bg);
+  border-color: var(--border);
+  color: var(--text-muted);
   opacity: 0.45;
   cursor: default;
 }
@@ -682,18 +696,24 @@ function onKey(e: KeyboardEvent) {
   margin: 0 0 12px;
 }
 .sp__open-btn {
-  background: var(--accent, #ff9f40);
-  color: #fff;
+  background: linear-gradient(
+    135deg,
+    var(--accent, #ff9f40),
+    color-mix(in srgb, var(--accent, #ff9f40) 68%, #7c3aed)
+  );
+  color: var(--accent-fg, #ffffff);
   border: none;
-  border-radius: 6px;
-  padding: 6px 14px;
+  border-radius: 999px;
+  padding: 6px 16px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.12s;
+  transition: filter 0.14s ease, transform 0.14s ease;
+  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent, #ff9f40) 45%, transparent);
 }
 .sp__open-btn:hover {
-  opacity: 0.9;
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
 }
 .sp__results {
   flex: 1;
@@ -707,14 +727,14 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 12px;
+  padding: 6px 12px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text);
   letter-spacing: 0.02em;
-  background: color-mix(in srgb, var(--border) 35%, transparent);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .sp__file--active {
   color: var(--accent);
@@ -738,7 +758,9 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 12px 4px 22px;
+  margin: 1px 6px;
+  padding: 5px 10px 5px 14px;
+  border-radius: 8px;
   font-size: 12px;
   cursor: pointer;
   font-family: var(--font-mono);
@@ -746,17 +768,17 @@ function onKey(e: KeyboardEvent) {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--text);
-  transition: all 0.12s ease;
+  border-left: 2.5px solid transparent;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .sp__hit:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 8%, transparent);
   color: var(--accent);
 }
 .sp__hit--active {
-  background: var(--bg-active);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
   color: var(--accent);
-  border-left: 2px solid var(--accent);
-  padding-left: 20px;
+  border-left: 2.5px solid var(--accent);
 }
 .sp__lineno {
   color: var(--text-faint);
@@ -771,9 +793,10 @@ function onKey(e: KeyboardEvent) {
 }
 .sp__snippet :deep(mark) {
   background: var(--accent, #ff9f40);
-  color: #fff;
-  padding: 0 2px;
-  border-radius: 2px;
+  color: var(--accent-fg, #ffffff);
+  padding: 0 3px;
+  border-radius: 4px;
+  font-weight: 600;
 }
 .sp__cap-note {
   flex-shrink: 0;
@@ -837,12 +860,15 @@ function onKey(e: KeyboardEvent) {
   display: inline-flex;
   align-items: center;
   background: var(--bg-soft, rgba(0, 0, 0, 0.04));
-  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
+  border-radius: 9px;
   padding: 2px;
   gap: 2px;
   flex-shrink: 0;
   box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.03);
+  --jelly-bg: var(--bg-elev, #ffffff);
+  --jelly-radius: 7px;
+  --jelly-shadow: 0 1px 3px rgba(0, 0, 0, 0.09);
 }
 .search-mode-segmented--full {
   display: flex;
@@ -880,6 +906,10 @@ function onKey(e: KeyboardEvent) {
   box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.08), 0 0.5px 1px rgba(0, 0, 0, 0.04);
   font-weight: 600;
 }
+.search-mode-segmented[data-jelly-ready="true"] .search-mode-btn.is-active {
+  background: transparent;
+  box-shadow: none;
+}
 .search-mode-btn__icon {
   font-size: 11px;
   line-height: 1;
@@ -899,5 +929,17 @@ function onKey(e: KeyboardEvent) {
   color: var(--text-faint);
   font-family: var(--font-mono, monospace);
   margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp__input-wrap,
+  .sp__opt,
+  .sp__filter-input,
+  .sp__replace-btn,
+  .sp__open-btn,
+  .sp__hit,
+  .search-mode-btn {
+    transition-duration: 0.01ms !important;
+  }
 }
 </style>

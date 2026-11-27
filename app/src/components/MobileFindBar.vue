@@ -228,20 +228,15 @@ onBeforeUnmount(() => {
   gap: 8px;
   height: 46px;
   padding: 0 10px;
-  background: color-mix(in srgb, var(--bg-elev) 90%, var(--bg));
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-bottom: 1px solid var(--border);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+  background: color-mix(in srgb, var(--bg-elev) 84%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 16%, var(--border));
+  box-shadow: 0 6px 20px -6px rgba(0, 0, 0, 0.12);
   user-select: none;
   z-index: 48;
   flex-shrink: 0;
   box-sizing: border-box;
-}
-
-[data-theme="dark"] .mobile-find-bar {
-  background: rgba(30, 29, 27, 0.92);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
 }
 
 .mobile-find-bar__field {
@@ -251,17 +246,17 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 8px;
-  background: var(--bg);
+  padding: 0 9px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 11px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
   box-sizing: border-box;
 }
 
 .mobile-find-bar__field:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .mobile-find-bar__search-icon {
@@ -313,19 +308,19 @@ onBeforeUnmount(() => {
 
 .mobile-find-bar__badge {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  background: var(--bg-hover);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: 7px;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .mobile-find-bar__badge.is-zero {
-  color: #ea580c;
-  background: color-mix(in srgb, #ea580c 12%, transparent);
+  color: var(--danger, #dc2626);
+  background: color-mix(in srgb, var(--danger, #dc2626) 12%, transparent);
 }
 
 .mobile-find-bar__nav {
@@ -341,9 +336,9 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--border);
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   color: var(--text);
   cursor: pointer;
   transition: all 0.12s ease;

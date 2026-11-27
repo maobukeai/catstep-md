@@ -70,6 +70,7 @@ function splitMatch(text: string, query: string) {
       :class="{ 'outline-item-active outline__item--active': isActive }"
       @click="emit('goto', node.item.line)"
     >
+      <span class="outline__tl-node" aria-hidden="true" />
       <span
         v-if="hasChildren"
         class="outline-expander outline__twisty"

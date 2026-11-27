@@ -215,11 +215,11 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 34px;
+  height: 36px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 56%, var(--bg-elev));
 }
 .inspector__title-group {
   display: flex;
@@ -234,13 +234,14 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
   letter-spacing: 0.05em;
 }
 .inspector__count {
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
   border-radius: 999px;
-  padding: 0 6px;
+  padding: 0 7px;
   font-size: 10px;
+  font-weight: 600;
   line-height: 16px;
-  color: var(--text-faint);
+  color: var(--accent, #ff9f40);
   font-variant-numeric: tabular-nums;
 }
 .inspector__main {
@@ -266,7 +267,15 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
   gap: var(--sp-3);
 }
 .inspector__file {
+  display: inline-flex;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
   font-size: 11px;
+  font-weight: 500;
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -275,7 +284,7 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
 .inspector__rows {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
 }
 .inspector__none {
   margin: 0;
@@ -305,16 +314,18 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
 .inspector__suggested-chip {
   background: transparent;
   border: 1px dashed var(--border);
-  border-radius: var(--r-full);
+  border-radius: 999px;
   color: var(--text-muted);
-  font-size: 12px;
-  padding: 2px var(--sp-3);
+  font-size: 11.5px;
+  padding: 2.5px 10px;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
 .inspector__suggested-chip:hover {
   border-style: solid;
-  color: var(--text);
-  background: var(--bg-hover);
+  border-color: var(--accent, #ff9f40);
+  color: var(--accent, #ff9f40);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
 }
 .inspector__suggested-chip:focus-visible,
 .inspector__add:focus-visible,
@@ -325,17 +336,19 @@ const activeName = computed(() => tabs.activeTab?.fileName ?? null);
 .inspector__add {
   align-self: flex-start;
   background: transparent;
-  border: 1px dashed var(--border);
-  border-radius: var(--r-md);
-  color: var(--text-muted);
-  font-size: 12px;
-  padding: var(--sp-2) var(--sp-3);
+  border: 1px dashed color-mix(in srgb, var(--accent, #ff9f40) 42%, var(--border));
+  border-radius: 999px;
+  color: var(--accent, #ff9f40);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 12px;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
 .inspector__add:hover {
   border-style: solid;
-  color: var(--text);
-  background: var(--bg-hover);
+  border-color: var(--accent, #ff9f40);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
 }
 </style>
 

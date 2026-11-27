@@ -1193,12 +1193,12 @@ const linkedRepoLabel = computed(() => {
   font-size: 11.5px;
 }
 .ghs-select {
-  height: 28px;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  background: var(--bg);
+  height: 30px;
+  padding: 2px 28px 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  background-color: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
   color: var(--text);
-  border-radius: 4px;
+  border-radius: 8px;
   font-size: 12px;
   outline: none;
   box-sizing: border-box;

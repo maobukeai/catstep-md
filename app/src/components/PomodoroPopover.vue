@@ -445,18 +445,27 @@ onBeforeUnmount(() => {
 .pomo-card {
   position: fixed;
   width: 320px;
-  background: var(--bg-elev, #ffffff);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
-  border-radius: 14px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.05);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 16px;
+  box-shadow: var(--glass-shadow-pop, 0 12px 36px rgba(0, 0, 0, 0.14)), 0 2px 8px rgba(0, 0, 0, 0.05);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
   z-index: 2100;
   user-select: none;
   overflow: hidden;
   color: var(--text, #1e293b);
   transition: box-shadow 0.2s ease, border-color 0.2s ease;
   animation: pomoCardIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pomo-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 76px;
+  background: radial-gradient(280px 76px at 20% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%);
+  pointer-events: none;
+  z-index: 0;
 }
 
 .pomo-card--dark {
@@ -474,15 +483,19 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Pinned border & glow: Signature Blue */
+/* Pinned border & glow */
 .pomo-card--pinned {
-  border-color: rgba(37, 99, 235, 0.45);
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.14), 0 0 0 1.5px rgba(37, 99, 235, 0.25);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  box-shadow:
+    0 16px 44px rgba(0, 0, 0, 0.14),
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .pomo-card--dark.pomo-card--pinned {
-  border-color: rgba(96, 165, 250, 0.45);
-  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.55), 0 0 0 1.5px rgba(96, 165, 250, 0.3);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow:
+    0 20px 52px rgba(0, 0, 0, 0.55),
+    0 0 0 1.5px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .pomo-card--dragging {
@@ -497,12 +510,14 @@ onBeforeUnmount(() => {
 
 /* Header & Drag Handle */
 .pomo-card__header {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
-  background: var(--bg, rgba(128, 128, 128, 0.04));
-  border-bottom: 1px solid var(--border, rgba(128, 128, 128, 0.12));
+  background: transparent;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
   cursor: grab;
 }
 
@@ -526,12 +541,12 @@ onBeforeUnmount(() => {
 }
 
 .pomo-card__icon {
-  color: #2563eb;
+  color: var(--accent, #2563eb);
   flex-shrink: 0;
 }
 
 .pomo-card--dark .pomo-card__icon {
-  color: #60a5fa;
+  color: var(--accent, #60a5fa);
 }
 
 .pomo-card__title {
@@ -544,16 +559,16 @@ onBeforeUnmount(() => {
   font-size: 10.5px;
   padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(37, 99, 235, 0.1);
-  color: #2563eb;
-  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
   font-weight: 600;
 }
 
 .pomo-card--dark .pomo-card__status-tag {
-  background: rgba(59, 130, 246, 0.2);
-  color: #60a5fa;
-  border-color: rgba(96, 165, 250, 0.4);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
 }
 
 .pomo-card__status-tag.is-paused {
@@ -587,15 +602,15 @@ onBeforeUnmount(() => {
   color: var(--text, #1e293b);
 }
 
-/* Pin button in Blue */
+/* Pin button */
 .pomo-card__btn--pin.is-pinned {
-  color: #2563eb;
-  background: rgba(37, 99, 235, 0.14);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 .pomo-card--dark .pomo-card__btn--pin.is-pinned {
-  color: #60a5fa;
-  background: rgba(59, 130, 246, 0.25);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 .pomo-card__btn--close:hover {
@@ -605,6 +620,8 @@ onBeforeUnmount(() => {
 
 /* Minimized Slim Body */
 .pomo-card__min-body {
+  position: relative;
+  z-index: 1;
   padding: 8px 12px;
 }
 
@@ -619,11 +636,11 @@ onBeforeUnmount(() => {
   font-weight: 700;
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
-  color: #2563eb;
+  color: var(--accent);
 }
 
 .pomo-card--dark .pomo-card__min-time {
-  color: #60a5fa;
+  color: var(--accent);
 }
 
 .pomo-card__min-text {
@@ -640,7 +657,7 @@ onBeforeUnmount(() => {
 .pomo-btn-mini {
   background: var(--bg, rgba(128, 128, 128, 0.1));
   border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 4px;
+  border-radius: 6px;
   padding: 2px 7px;
   font-size: 11px;
   color: var(--text, #1e293b);
@@ -654,19 +671,20 @@ onBeforeUnmount(() => {
 }
 
 .pomo-btn-mini--primary {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #ffffff);
   font-weight: 600;
 }
 
 .pomo-btn-mini--primary:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
+  filter: brightness(1.08);
 }
 
 /* Full Body Container */
 .pomo-card__body {
+  position: relative;
+  z-index: 1;
   padding: 12px 14px 14px;
 }
 
@@ -690,12 +708,12 @@ onBeforeUnmount(() => {
   line-height: 1;
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
-  color: #2563eb;
+  color: var(--accent);
 }
 
 .pomo-card--dark .pomo-timer-clock {
-  color: #60a5fa;
-  text-shadow: 0 0 24px rgba(59, 130, 246, 0.35);
+  color: var(--accent);
+  text-shadow: 0 0 24px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 .pomo-card--break .pomo-timer-clock {
@@ -723,7 +741,7 @@ onBeforeUnmount(() => {
 
 .pomo-progress-bar {
   height: 100%;
-  background: linear-gradient(90deg, #60a5fa, #2563eb);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, #ffffff), var(--accent));
   border-radius: 999px;
   transition: width 0.3s ease;
 }
@@ -742,7 +760,7 @@ onBeforeUnmount(() => {
 .pomo-act-btn {
   background: var(--bg, #ffffff);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 8px;
+  border-radius: 9px;
   padding: 8px 10px;
   font-size: 12px;
   color: var(--text, #1e293b);
@@ -761,11 +779,11 @@ onBeforeUnmount(() => {
 }
 
 .pomo-act-btn--main {
-  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
-  border-color: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #ffffff);
   font-weight: 700;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
 .pomo-act-btn--main:hover {
@@ -803,7 +821,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   background: var(--bg, #ffffff);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 9px;
+  border-radius: 11px;
   padding: 9px 12px;
   cursor: pointer;
   text-align: left;
@@ -811,9 +829,9 @@ onBeforeUnmount(() => {
 }
 
 .pomo-preset-card:hover {
-  background: var(--bg, #ffffff);
-  border-color: #3b82f6;
-  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.15);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 14%, transparent);
   transform: translateY(-1px);
 }
 
@@ -864,9 +882,9 @@ onBeforeUnmount(() => {
 }
 
 .pomo-preset-card:hover .pomo-preset-card__badge {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #ffffff;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg, #ffffff);
   font-weight: 700;
 }
 
@@ -874,7 +892,7 @@ onBeforeUnmount(() => {
 .pomo-custom-section {
   background: var(--bg, #ffffff);
   border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 9px;
+  border-radius: 11px;
   padding: 9px 12px;
   display: flex;
   flex-direction: column;
@@ -892,7 +910,7 @@ onBeforeUnmount(() => {
   align-items: center;
   background: var(--bg-elev, rgba(128, 128, 128, 0.06));
   border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 6px;
+  border-radius: 8px;
   overflow: hidden;
   flex: 1;
 }
@@ -914,7 +932,7 @@ onBeforeUnmount(() => {
 
 .pomo-stepper__btn:hover {
   background: var(--bg-hover, rgba(128, 128, 128, 0.15));
-  color: #2563eb;
+  color: var(--accent);
 }
 
 .pomo-stepper__input {
@@ -943,15 +961,15 @@ onBeforeUnmount(() => {
 }
 
 .pomo-start-custom-btn {
-  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+  background: var(--accent);
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   padding: 6px 14px;
-  color: #ffffff;
+  color: var(--accent-fg, #ffffff);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 28%, transparent);
   transition: all 0.15s ease;
 }
 
@@ -969,7 +987,7 @@ onBeforeUnmount(() => {
 .pomo-chip {
   background: var(--bg-elev, rgba(128, 128, 128, 0.06));
   border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
-  border-radius: 5px;
+  border-radius: 999px;
   padding: 3px 0;
   font-size: 11px;
   color: var(--text-muted, #64748b);
@@ -983,20 +1001,20 @@ onBeforeUnmount(() => {
 .pomo-chip:hover {
   background: var(--bg-hover, rgba(128, 128, 128, 0.14));
   color: var(--text, #1e293b);
-  border-color: #3b82f6;
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
 }
 
 .pomo-chip.is-active {
-  background: rgba(37, 99, 235, 0.1);
-  border-color: #3b82f6;
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
   font-weight: 700;
 }
 
 .pomo-card--dark .pomo-chip.is-active {
-  background: rgba(59, 130, 246, 0.22);
-  border-color: #60a5fa;
-  color: #60a5fa;
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* Switches & Options */
@@ -1017,7 +1035,7 @@ onBeforeUnmount(() => {
 }
 
 .pomo-checkbox {
-  accent-color: #2563eb;
+  accent-color: var(--accent);
   width: 15px;
   height: 15px;
   margin: 0;

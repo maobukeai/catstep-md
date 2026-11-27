@@ -40,6 +40,8 @@ const sortedTags = computed(() => {
   return [...idx.tags].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 });
 
+const maxTagCount = computed(() => Math.max(1, ...sortedTags.value.map((r) => r.count)));
+
 const hasFolder = computed(() => idx.folder !== null);
 
 function onClickTag(tag: string) {
@@ -114,6 +116,11 @@ function onTomorrow() {
       <ul v-else class="tags-panel__list">
         <li v-for="row in sortedTags" :key="row.tag" class="tags-panel__item">
           <button class="tags-panel__row" @click="onClickTag(row.tag)">
+            <span
+              class="tags-panel__bar"
+              aria-hidden="true"
+              :style="{ width: `${Math.max(12, Math.round((row.count / maxTagCount) * 100))}%` }"
+            ></span>
             <span class="tags-panel__pill">#{{ row.tag }}</span>
             <span class="tags-panel__count">{{ row.count }}</span>
           </button>
@@ -136,11 +143,11 @@ function onTomorrow() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 34px;
+  height: 36px;
   box-sizing: border-box;
   padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-soft) 56%, var(--bg-elev));
 }
 .tags-panel__title {
   font-size: 11px;
@@ -152,21 +159,21 @@ function onTomorrow() {
 .tags-panel__head-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 .tags-panel__actions {
   display: inline-flex;
   align-items: center;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 1px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 16%, var(--border));
+  border-radius: 999px;
+  padding: 1px 2px;
 }
 .tags-panel__btn {
   background: transparent;
   border: none;
   color: var(--text-muted);
-  border-radius: 3px;
+  border-radius: 999px;
   padding: 2px 7px;
   font-size: 11px;
   line-height: 14px;
@@ -174,7 +181,7 @@ function onTomorrow() {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.12s ease;
+  transition: all 0.14s ease;
 }
 .tags-panel__btn--nav {
   padding: 2px 5px;
@@ -204,37 +211,53 @@ function onTomorrow() {
 .tags-panel__list {
   list-style: none;
   margin: 0;
-  padding: 6px;
+  padding: 8px;
+  overflow-x: hidden;
   overflow-y: auto;
   flex: 1;
 }
 .tags-panel__item + .tags-panel__item {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 .tags-panel__row {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
   background: transparent;
   border: 1px solid transparent;
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 7px 10px;
+  border-radius: 11px;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
 .tags-panel__row:hover {
-  background: var(--bg-hover);
-  border-color: var(--border);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 26%, transparent);
+}
+.tags-panel__bar {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--accent, #ff9f40) 7%, transparent);
+  pointer-events: none;
+  border-radius: inherit;
 }
 .tags-panel__pill {
+  position: relative;
+  z-index: 1;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--accent, #ff9f40);
   font-family: var(--font-mono);
   word-break: break-all;
 }
 .tags-panel__count {
+  position: relative;
+  z-index: 1;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 999px;

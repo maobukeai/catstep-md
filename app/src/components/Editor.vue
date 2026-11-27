@@ -4829,6 +4829,33 @@ const editorHostStyle = computed(() => ({
 :deep(.cm-editor.cm-focused) {
   outline: none;
 }
+.cm-host:not(.cm-host--source-mode) :deep(.cm-editor.cm-focused .cm-activeLine) {
+  position: relative;
+  background-color: color-mix(in srgb, var(--accent) 3.8%, transparent);
+  border-radius: 6px;
+}
+.cm-host:not(.cm-host--source-mode) :deep(.cm-editor.cm-focused .cm-activeLine)::before {
+  content: '';
+  position: absolute;
+  left: -6px;
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent-ring);
+  pointer-events: none;
+  animation: editorFocusRailBreath 2.6s ease-in-out infinite;
+}
+@keyframes editorFocusRailBreath {
+  0%, 100% { opacity: 0.92; }
+  50% { opacity: 0.42; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cm-host:not(.cm-host--source-mode) :deep(.cm-editor.cm-focused .cm-activeLine)::before {
+    animation: none;
+  }
+}
 .plain-host {
   position: relative;
   height: 100%;

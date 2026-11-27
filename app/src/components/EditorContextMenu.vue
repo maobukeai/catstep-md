@@ -821,16 +821,13 @@ function getSubmenuStyle(name: string) {
   position: fixed;
   z-index: 9999;
   width: 218px;
-  background: rgba(255, 255, 255, 0.90);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 9px;
+  background: var(--glass-popover, rgba(255, 255, 255, 0.90));
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-border, rgba(0, 0, 0, 0.08));
+  border-radius: 11px;
   padding: 4px;
-  box-shadow:
-    0 16px 36px rgba(0, 0, 0, 0.13),
-    0 3px 8px rgba(0, 0, 0, 0.04),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.7);
+  box-shadow: var(--glass-shadow-pop, 0 16px 36px rgba(0, 0, 0, 0.13)), var(--glass-highlight);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 12.5px;
   user-select: none;
@@ -883,7 +880,7 @@ body.dark .ctx-submenu {
   cursor: pointer;
   line-height: 1.35;
   font-weight: 450;
-  transition: background-color 0.06s ease, color 0.06s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 
 .ctx-item:hover,
@@ -992,16 +989,19 @@ body.dark .ctx-sep {
 
 /* Transitions */
 .ctx-fade-enter-active {
-  transition: opacity 0.09s ease-out, transform 0.09s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    opacity 0.14s ease-out,
+    transform 0.18s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1));
 }
 .ctx-fade-leave-active {
-  transition: opacity 0.06s ease-in;
+  transition: opacity 0.09s ease-in, transform 0.09s ease-in;
 }
 .ctx-fade-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: scale(0.95) translateY(-4px);
 }
 .ctx-fade-leave-to {
   opacity: 0;
+  transform: scale(0.97) translateY(-2px);
 }
 </style>

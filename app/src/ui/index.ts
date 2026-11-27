@@ -2,7 +2,11 @@
  *
  * Every primitive is styled exclusively via the design tokens in
  * styles/tokens.css. Import from here, e.g.
- *   import { DsButton, DsModal } from '@/ui';
+ *   import { DsButton, DsModal, DsSegmented } from '@/ui';
+ *
+ * Switch & tab standard: prefer <DsSegmented>, <DsTabs>, or the global
+ * `v-jelly-glider` directive so all switch buttons inherit Scheme 1 jelly
+ * sliding motion automatically.
  */
 export { default as DsButton } from './DsButton.vue';
 export { default as DsInput } from './DsInput.vue';
@@ -16,7 +20,9 @@ export { default as DsPanel } from './DsPanel.vue';
 export { default as DsListRow } from './DsListRow.vue';
 export { default as DsTooltip } from './DsTooltip.vue';
 export { default as DsTabs } from './DsTabs.vue';
+export { default as DsSegmented } from './DsSegmented.vue';
 
 export type { DsSelectOption } from './DsSelect.vue';
 export type { DsDropdownItem } from './DsDropdown.vue';
 export type { DsTab } from './DsTabs.vue';
+export type { DsSegmentedOption } from './DsSegmented.vue';

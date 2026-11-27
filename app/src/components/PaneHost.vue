@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch, nextTick } from 'vue';
 import PaneTabBar from './PaneTabBar.vue';
 import PaneContent from './PaneContent.vue';
 import { useTabsStore } from '../stores/tabs';
@@ -22,6 +22,27 @@ const tiles = useTilesStore();
 
 const activeTab = computed(() => tabs.tabs.find((t) => t.id === props.activeTabId));
 const paneContentRef = ref<InstanceType<typeof PaneContent> | null>(null);
+
+// Subtle non-destructive depth pulse when switching tabs in this pane
+const contentPulsing = ref(false);
+let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+watch(
+  () => props.activeTabId,
+  (nextId, prevId) => {
+    if (!nextId || nextId === prevId) return;
+    if (pulseTimer) clearTimeout(pulseTimer);
+    contentPulsing.value = false;
+    void nextTick(() => {
+      requestAnimationFrame(() => {
+        contentPulsing.value = true;
+        pulseTimer = setTimeout(() => {
+          contentPulsing.value = false;
+        }, 210);
+      });
+    });
+  },
+);
 
 // ---- Drop-zone overlay for drag-to-split ----
 // The drag itself is driven by PaneTabBar using pointer events (HTML5 DnD is
@@ -53,13 +74,15 @@ function onSelection(text: string) {
     @click="tiles.setFocusedPane(paneId)"
   >
     <PaneTabBar :pane-id="paneId" :active-tab-id="activeTabId" />
-    <PaneContent
-      ref="paneContentRef"
-      :pane-id="paneId"
-      :tab="activeTab"
-      @cursor="onCursor"
-      @selection="onSelection"
-    />
+    <div class="pane-content-wrap" :class="{ 'pane-content-wrap--pulse': contentPulsing }">
+      <PaneContent
+        ref="paneContentRef"
+        :pane-id="paneId"
+        :tab="activeTab"
+        @cursor="onCursor"
+        @selection="onSelection"
+      />
+    </div>
     <!-- Drop zone overlay indicator: elegant subtle preview area below tab bar -->
     <div class="drop-zone drop-zone--horizontal" v-if="dropZone === 'horizontal'">
       <div class="drop-zone__badge">
@@ -95,6 +118,28 @@ function onSelection(text: string) {
 }
 .pane-host--focused {
   /* subtle indicator for focused pane */
+}
+
+.pane-content-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  transform-origin: center 20%;
+}
+.pane-content-wrap--pulse {
+  animation: paneDepthIn 0.2s var(--ease-spring, cubic-bezier(0.34, 1.38, 0.64, 1)) both;
+}
+@keyframes paneDepthIn {
+  from {
+    opacity: 0.92;
+    transform: scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .drop-zone {
