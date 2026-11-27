@@ -1,27 +1,31 @@
-﻿# 猫步 MD (Catstep MD)
+<div align="center">
 
-> Тихі кроки, вільні думки. Легкий Markdown-редактор у стилі Typora, де живуть агенти.
+<img src="app/public/brand-mark.png" width="88" alt="Catstep MD Logo" />
+
+# 猫步 MD (Catstep MD)
+
+**Тихі кроки, вільні думки. Легкий Markdown-редактор у стилі Typora, де живуть агенти.**
 
 [![Version](https://img.shields.io/badge/version-v1.0.15-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](https://github.com/maobukeai/catstep-md)
-[![Style](https://img.shields.io/badge/style-Typora--grade%20Minimalism-8A2BE2.svg)](https://github.com/maobukeai/catstep-md)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue.svg)](https://github.com/maobukeai/catstep-md/releases)
+[![Bundle Size](https://img.shields.io/badge/installer-~16%20MB-0ea5e9.svg)](https://github.com/maobukeai/catstep-md/releases)
+[![MCP Ready](https://img.shields.io/badge/MCP-Built--in%20Server-8A2BE2.svg)](https://github.com/maobukeai/catstep-md)
 
-🌐 **[中文](README.zh.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Türkçe](README.tr.md) · [Svenska](README.sv.md) · [Українська](README.uk.md)** · 🪞 **[Gitee mirror →](https://gitee.com/maobukeai/catstep-md)**
+🌐 **[简体中文](README.md)** · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Türkçe](README.tr.md) · [Svenska](README.sv.md) · [Українська](README.uk.md)
 
-[**Download Releases**](https://github.com/maobukeai/catstep-md/releases) · [**Roadmap**](docs/roadmap.md) · [**Privacy & Security**](#privacy--security)
+[**Download Releases**](https://github.com/maobukeai/catstep-md/releases) · [**Gitee Mirror**](https://gitee.com/maobukeai/catstep-md) · [**Roadmap**](docs/roadmap.md) · [**Privacy & Security**](#privacy--security)
 
----
+</div>
 
-## 📸 Real Screenshots
+<br />
 
-### 🌟 Real WYSIWYG Live Preview & Smooth-Scrolling Outline Navigator
-![Catstep MD Live Preview and Outline Navigator](docs/screenshots/catstep-live-preview.png)
-
-### 🎨 Theme-Adaptive Subdued Source Mode & Immersive Eye-Care Dark Mode
 <p align="center">
-  <img src="docs/screenshots/catstep-source-light.png" width="49%" alt="Typora-Style Theme Adaptive Source Mode" />
-  <img src="docs/screenshots/catstep-dark-mode.png" width="49%" alt="Immersive Dark Mode" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catstep-hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/catstep-hero-light.png" />
+    <img src="docs/screenshots/catstep-hero-light.png" width="100%" alt="Catstep MD v1.0.15 Aurora Glass UI (adapts to GitHub theme)" />
+  </picture>
 </p>
 
 ---
@@ -30,32 +34,64 @@
 
 Your notes should simply be transparent Markdown files in a local folder.
 
-**Catstep MD** is a desktop Markdown knowledge editor crafted for pure, distraction-free writing. It harmoniously combines **Typora-grade immersive typography and minimalist aesthetics**, a **modern local-first AutoGit time machine**, and a **first-class built-in AI Agent assistant with native MCP endpoint capabilities**.
-
-Engineered on **Tauri 2 + Vue 3 + CodeMirror 6**, Catstep MD weighs only ~15–30 MB, launches in milliseconds, and uses less than a quarter of the memory consumed by typical Electron alternatives. 100% free and open-source (MIT), with no cloud account lock-in. Your prose, version history, API credentials, and local vectors remain strictly on your machine.
+**Catstep MD** is a fast, distraction-free, open-source Markdown editor engineered on **Tauri 2 + Rust + Vue 3 + CodeMirror 6**. Weighing only **~16 MB**, it launches in milliseconds, consumes less than a quarter of the memory of typical Electron apps, and unites **Typora-grade live preview**, **Aurora Glass translucent craft**, a **first-class AI Agent + native MCP endpoint**, and an **AutoGit local version time machine**.
 
 ---
 
-## ✨ Key Features
+## ✨ Key Highlights
 
-### 1. ✍️ Typora-Grade Pure Writing Experience
-- **WYSIWYG Live Preview**: Seamless typing and formatting integration. Markdown tokens appear on cursor focus and render instantly as you move away;
-- **Subdued Theme-Adaptive Source Mode (`Ctrl+/`)**: Headings, markers, links, code, and active line glow adapt gracefully to your active theme's accent color without visual glare;
-- **Smooth-Scrolling Outline Navigator**: Heading navigation features natural physics-damped smooth scrolling to locate exact positions in long documents;
-- **In-Place Interactive Markdown Tables**: Navigate cells effortlessly with `Tab` / `Shift+Tab`; hitting Enter in the last cell automatically extends a new row;
-- **Immersive Reading View**: Clean distraction-free reading; double-click any paragraph to return instantly to live editing;
-- **Rich Theme Ecosystem**: Ships with Light, Dark, Amber, Nord, Catppuccin, Dracula, and Warm themes with full custom CSS token flexibility.
+### 1. 🎨 Aurora Glass Craft × Typora-Grade Writing
+- **WYSIWYG Live Preview**: Seamless typing and rendering. Markdown tokens reveal on the active line and render cleanly as you move away;
+- **Jelly Glider Motion & Frosted Overlays**: Fluid sliding segmented switches, frosted Aurora modals, and unified theme-adaptive dropdowns across every surface;
+- **Rich Authoring Blocks**: In-place interactive tables (`Tab` navigation & Enter row expansion), KaTeX math, Mermaid diagrams, tldraw boards, and smooth-damped outline scrolling;
+- **Theme-Adaptive Source Mode (`Ctrl+/`) & 15+ Themes**: Subdued syntax hierarchy matching your active accent across Light, Night, Nord, Dracula, Amber, and community themes.
 
-### 2. 🤖 Built-in Catstep AI Assistant & MCP Protocol Endpoint
-- **First-Class AI Agent Panel**: Streamed multi-turn conversations with your notes, inline tool call inspection, and context awareness;
-- **Smart Polish & One-Click Insertion**: Polish, expand, or summarize selected text; insert AI responses directly at the cursor or replace current selections;
-- **14+ Direct LLM Providers (BYOK)**: Connect directly to OpenAI, Claude, Gemini, DeepSeek, Qwen, GLM, Kimi, Doubao, SiliconFlow, and local Ollama. API keys are safely stored in your operating system's native keychain;
-- **Built-in MCP Server**: Exposes standard MCP tools so Claude Code, Cursor, Windsurf, or custom AI agents can query and manipulate your local vault from outside.
+### 2. 🤖 Built-in Catstep AI Assistant & Native MCP Endpoint
+- **Sidebar AI Agent Panel**: Multi-turn context-aware chat over your active note or vault with `@` mentions and quick presets;
+- **Selection Rewrite & Polish**: Polish, expand, fix grammar, de-AI-ify, or run custom prompts with one-click insert/replace;
+- **14+ Direct LLM Providers (BYOK)**: OpenAI, Claude, Gemini, DeepSeek, Qwen, GLM, Kimi, Doubao, SiliconFlow, and local Ollama — credentials stored in your OS keychain;
+- **Built-in `catstep-mcp` Server**: Let external agents (Claude Code, Cursor, Codex, Windsurf) read, search, and edit your local vault directly.
 
-### 3. 🛡️ Local-First & AutoGit Time Machine
-- **Plain Text Freedom**: Standard `.md` files residing in your filesystem. Zero proprietary formats, zero database lock-in;
-- **Millisecond AutoGit Time Machine**: Automatic lightweight local git commits on save. Inspect per-note commit history, view visual line diffs, and revert changes with a single click;
-- **Bidirectional Links & Knowledge Graph**: Link your ideas with `[[wikilink]]`, inspect backlinks, and explore connected concepts visually via the Neighborhood Graph.
+### 3. ⚡ Ultra-Lightweight Across Desktop, Mobile & Web
+- **Native Desktop**: Windows (`x64 / ARM64 .msi` ~16 MB), macOS (`Apple Silicon .dmg`), Linux (`.AppImage / .deb / .rpm`);
+- **Dedicated Android Mobile UI**: Floating Aurora bottom dock, top Markdown accessory bar, floating find bar, and swipe-down outline & export sheets;
+- **Browser Web Clipper**: Companion Chrome (MV3) and Firefox extensions to save web articles cleanly into local Markdown.
+
+### 4. 🛡️ 100% Local-First & AutoGit Time Machine
+- **Zero Lock-in**: Plain `.md` files with `[[wikilink]]` bi-directional links, backlinks, and neighborhood graphs;
+- **AutoGit Version History**: Automatic lightweight local commits on save with line-level diffs and one-click restore;
+- **Local RAG Search**: Offline semantic search across your local workspace.
+
+---
+
+## 📸 Real Screenshots Gallery (v1.0.15)
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/catstep-ai-agent.png" alt="Built-in Catstep AI Agent" />
+      <br />
+      <strong>🤖 Built-in Catstep AI Assistant</strong>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/catstep-command-source.png" alt="Aurora Frosted Command Palette" />
+      <br />
+      <strong>⌘ Aurora Command Palette (Ctrl+Shift+P)</strong>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/catstep-settings-themes.png" alt="Settings & Theme Marketplace" />
+      <br />
+      <strong>⚙️ Aurora Glass Settings &amp; Theme Hub</strong>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/catstep-mobile-aurora.png" alt="Android Mobile Dock & Gesture Sheets" />
+      <br />
+      <strong>📱 Mobile Aurora Dock &amp; Gesture Sheets</strong>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -63,72 +99,59 @@ Engineered on **Tauri 2 + Vue 3 + CodeMirror 6**, Catstep MD weighs only ~15–3
 
 | Feature | Catstep MD | Obsidian | Typora |
 | :--- | :---: | :---: | :---: |
-| **License** | **MIT (100% Free & Open Source)** | Proprietary (Free personal) | Paid Commercial ($14.99) |
+| **License** | **MIT (Free & Open Source)** | Proprietary (Free personal) | Paid Commercial ($14.99) |
 | **Architecture** | **Tauri 2 (Rust + Native WebView)** | Electron | Electron |
-| **Installer Size** | **~15–30 MB (Ultra Lightweight)** | ~120 MB | ~95 MB |
-| **Memory & Startup** | **Instant launch, minimal memory footprint** | Slower startup, high memory | Medium startup & memory |
-| **WYSIWYG Live Preview** | ✅ **Pure Typora-style typography** | ✅ Live Preview | ✅ Classic WYSIWYG |
-| **Theme-Adaptive Source Mode** | ✅ **Subdued semantic hierarchy** | ❌ Plain text highlighting | ✅ Fixed magenta palette |
-| **Smooth Outline Navigation** | ✅ **Damped smooth scrolling** | ❌ Instant jump | ✅ Smooth scrolling |
-| **Interactive Tables** | ✅ **Tab / Enter auto-expand** | 🟡 Requires complex setup | ✅ Native table editor |
-| **Built-in AI Assistant (BYOK)** | ✅ **14+ providers + one-click insert** | 🟡 Third-party plugins | ❌ No built-in AI |
-| **Version Time Machine (AutoGit)** | ✅ **Automatic local commits + diff** | 🟡 Requires Git plugin | ❌ Basic file history |
-| **Built-in MCP Endpoint** | ✅ **Ready out of the box** | ❌ No official support | ❌ None |
-| **Data Privacy** | ✅ **Zero cloud dependency, OS keychain** | 🟡 Paid sync cloud | ✅ Local files |
+| **Windows Installer** | **~16 MB (Ultra Lightweight)** | ~120 MB | ~95 MB |
+| **WYSIWYG Live Preview** | ✅ **Typora-grade live typography** | ✅ Live Preview | ✅ Classic WYSIWYG |
+| **Aurora Glass & Motion** | ✅ **Unified translucent UI & gliders** | ❌ Standard flat UI | ✅ Minimal native UI |
+| **Built-in AI (BYOK)** | ✅ **14+ providers + inline polish** | 🟡 Third-party plugins | ❌ None |
+| **Bundled MCP Server** | ✅ **Out-of-the-box external agents** | ❌ No official support | ❌ None |
+| **AutoGit Time Machine** | ✅ **Auto commits + visual diff** | 🟡 Community plugin | ❌ Basic history |
+| **Mobile Gesture UI** | ✅ **Android APK + swipe drawers** | ✅ Mobile app | ❌ Desktop only |
+| **Data Privacy** | ✅ **100% local + OS keychain** | 🟡 Paid sync cloud | ✅ Local files |
 
 ---
 
 ## 🚀 Download & Installation
 
-Grab the latest release from GitHub Releases: [**Catstep MD Releases**](https://github.com/maobukeai/catstep-md/releases)
+Grab the latest builds from [**GitHub Releases**](https://github.com/maobukeai/catstep-md/releases):
 
-- **Windows (x64 / ARM64)**: Fast `.msi` installers and standalone `.zip` portable versions;
-- **macOS (Apple Silicon & Intel Universal)**: Standard `.dmg` installer packages;
-- **Linux (x86_64 / aarch64)**: `.AppImage`, `.deb`, and `.rpm` packages.
+- **Windows (x64 / ARM64)**: `.msi` installer (~16 MB);
+- **macOS (Apple Silicon)**: `.dmg` image;
+- **Linux (x86_64 / aarch64)**: `.AppImage`, `.deb`, and `.rpm` packages;
+- **Android**: `CatstepMD_*_universal.apk` / `arm64-v8a.apk` (plus `.aab`);
+- **Web Clipper & Standalone MCP**: Chrome/Firefox clipper zips & `catstep-mcp-*` binaries included in release assets.
 
 ---
 
 ## 🔒 Privacy & Security
 
-1. **Strictly Local**: All your Markdown notes reside exclusively on your local storage. No content is ever sent to private cloud servers;
-2. **Hardware Credential Isolation**: API keys are saved directly into your operating system's native credential vault (Windows Credential Manager, macOS Keychain, Linux Secret Service);
-3. **Direct Vendor Requests**: AI network calls connect point-to-point from your machine directly to the provider endpoints without intermediate proxies;
-4. **Transparent & Auditable**: 100% open-source under the MIT license for full community review.
+1. **Strictly Local**: All Markdown files, histories, and local vector indexes live exclusively on your disk.
+2. **OS Keychain Credentials**: API keys are encrypted in Windows Credential Manager, macOS Keychain, or Linux Secret Service.
+3. **Direct Vendor Connections**: AI calls go directly from your device to your chosen provider.
+4. **Open & Auditable**: MIT-licensed source code plus `SHA256SUMS.txt` verification on every release.
 
 ---
 
 ## 🛠️ Building from Source
 
-Prerequisites: Rust (stable), Node 18+, pnpm.
+Prerequisites: Rust (stable), Node.js 18+, pnpm 10+.
 
 ```bash
-# Clone repository
 git clone https://github.com/maobukeai/catstep-md.git
 cd catstep-md/app
-
-# Install dependencies
 pnpm install
-
-# Start development with hot reload
-pnpm tauri dev
-
-# Build release bundle
+pnpm dev            # or `pnpm tauri dev`
+pnpm i18n:check && pnpm test && pnpm build
 pnpm tauri build
 ```
 
 ---
 
-## 🤝 Community & Contributions
+## 🤝 Community & License
 
-Contributions, bug reports, and feature ideas are warmly welcome:
-- **Report an issue:** [GitHub Issues](https://github.com/maobukeai/catstep-md/issues)
-- **Join discussions:** [GitHub Discussions](https://github.com/maobukeai/catstep-md/discussions)
-- **Explore our roadmap:** [docs/roadmap.md](docs/roadmap.md)
+- **Issues & Feature Requests**: [GitHub Issues](https://github.com/maobukeai/catstep-md/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/maobukeai/catstep-md/discussions)
+- **Roadmap**: [docs/roadmap.md](docs/roadmap.md)
 
----
-
-## 📄 License & Acknowledgments
-
-This project is open-sourced under the [MIT License](LICENSE).
-
-Special thanks to Tauri 2, Vue 3, CodeMirror 6, markdown-it, KaTeX, Mermaid, libgit2, and all contributors across the open-source ecosystem.
+Licensed under the [MIT License](LICENSE). Built with Tauri 2, Vue 3, CodeMirror 6, markdown-it, KaTeX, Mermaid, tldraw, and libgit2.

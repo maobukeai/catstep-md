@@ -151,12 +151,12 @@ function buildLocalizedReadme(data) {
 
 > ${data.subtitle}
 
-[![Version](https://img.shields.io/badge/version-v1.0.0-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.15-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](https://github.com/maobukeai/catstep-md)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue.svg)](https://github.com/maobukeai/catstep-md)
 [![Style](https://img.shields.io/badge/style-Typora--grade%20Minimalism-8A2BE2.svg)](https://github.com/maobukeai/catstep-md)
 
-🌐 **[English](README.md) · [中文](README.zh.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Türkçe](README.tr.md) · [Svenska](README.sv.md) · [Українська](README.uk.md)** · 🪞 **[Gitee mirror →](https://gitee.com/maobukeai/catstep-md)**
+🌐 **[简体中文](README.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Español](README.es.md) · [Português](README.pt.md) · [Italiano](README.it.md) · [Polski](README.pl.md) · [Nederlands](README.nl.md) · [Türkçe](README.tr.md) · [Svenska](README.sv.md) · [Українська](README.uk.md)** · 🪞 **[Gitee mirror →](https://gitee.com/maobukeai/catstep-md)**
 
 [**${data.downloadReleases}**](https://github.com/maobukeai/catstep-md/releases) · [**${data.roadmap}**](docs/roadmap.md) · [**${data.privacySecurity}**](#privacy--security)
 
@@ -165,12 +165,12 @@ function buildLocalizedReadme(data) {
 ## 📸 ${data.screenshotsTitle}
 
 ### 🌟 ${data.livePreviewTitle}
-![Catstep MD Live Preview](docs/screenshots/catstep-live-preview.png)
+![Catstep MD Live Preview](docs/screenshots/catstep-hero-light.png)
 
 ### 🎨 ${data.sourceAndDarkTitle}
 <p align="center">
-  <img src="docs/screenshots/catstep-source-light.png" width="49%" alt="Catstep MD Source Mode" />
-  <img src="docs/screenshots/catstep-dark-mode.png" width="49%" alt="Catstep MD Dark Mode" />
+  <img src="docs/screenshots/catstep-hero-dark.png" width="49%" alt="Catstep MD Dark Mode" />
+  <img src="docs/screenshots/catstep-ai-agent.png" width="49%" alt="Catstep MD AI Assistant" />
 </p>
 
 ---
@@ -256,12 +256,14 @@ fs.writeFileSync('README.ko.md', buildLocalizedReadme(LANGS.ko), 'utf8');
 console.log('Updated README.ko.md');
 
 // Read English base to build other western languages with translated headers & subtitles
-const enContent = fs.readFileSync('README.md', 'utf8');
+const enContent = fs.readFileSync('README.en.md', 'utf8');
 
 for (const lang of OTHER_LANGS) {
   let content = enContent;
   // replace title & subtitle
-  content = content.replace('> Silent steps. Fluid thoughts. The lightweight Typora-grade Markdown editor where agents live.', `> ${lang.sub}`);
+  content = content
+    .replace('**English**', '[English](README.en.md)')
+    .replace('**Silent steps. Fluid thoughts. The lightweight Typora-grade Markdown editor with Aurora Glass aesthetics & native AI/MCP.**', `**${lang.sub}**`);
   fs.writeFileSync(`README.${lang.code}.md`, content, 'utf8');
   console.log(`Updated README.${lang.code}.md`);
 }
