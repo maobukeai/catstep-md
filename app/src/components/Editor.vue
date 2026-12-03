@@ -5,7 +5,7 @@ import { EditorView, lineNumbers, drawSelection } from '@codemirror/view';
 import { editorLayoutExtension } from '../lib/cm-layout';
 import { wrapScrollableTables, cleanupScrollableTables } from '../lib/markdown-layout';
 import { undo, redo } from '@codemirror/commands';
-import { openSearchPanel, setSearchQuery, SearchQuery } from '@codemirror/search';
+import { getSearchQuery, openSearchPanel, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { cjkFriendlyEmphasis } from '../lib/cm-cjk-emphasis';
 import { requestMermaidTheme, getMermaid, type MermaidApi } from '../lib/mermaid-lazy';
@@ -136,6 +136,9 @@ import { usePlainFindReplace } from '../composables/usePlainFindReplace';
 import { useJumpSpotlight } from '../composables/useJumpSpotlight';
 import { usePlainKeydown } from '../composables/usePlainKeydown';
 import { buildCmExtensions, isInsideCodeContext as isInsideCodeContextIn } from '../lib/cm-extensions';
+import { wikilinkExtension } from '../lib/cm-wikilink';
+import { taskListExtension } from '../lib/cm-task-list';
+import { getTabEditorState, setTabEditorState } from '../lib/editor-state-cache';
 
 // Incremental find: typed-in queries scroll the nearest match into view (see
 // lib/cm-search-fields for the why). Spotlight beacons: lib/cm-spotlight-fields.
@@ -202,6 +205,7 @@ const effectiveShowLineNumbers = computed(
  *  image-host uploader (图床) + toast surface. Used by the CodeMirror paste
  *  extension, the plain-textarea paste path, and `insertImageFromPath`. */
 function imagePasteOpts(): ImagePasteOptions {
+  const originTabId = props.tab.id;
   return {
     getFilePath: () => props.tab.filePath,
     getDocContent: () => props.tab.content,
@@ -215,6 +219,13 @@ function imagePasteOpts(): ImagePasteOptions {
       if (kind === 'success') toasts.success(msg);
       else if (kind === 'error') toasts.error(msg);
       else toasts.info(msg);
+    },
+    replaceTokenInTab: (token, finalText) => {
+      const target = tabs.tabs.find((x) => x.id === originTabId);
+      if (!target) return;
+      const needle = `![](${token})`;
+      if (!target.content.includes(needle)) return;
+      tabs.setContent(originTabId, target.content.replace(needle, finalText));
     },
   };
 }
@@ -256,6 +267,13 @@ const typewriterCompartment = new Compartment();
 const vimCompartment = new Compartment();
 const slashCompartment = new Compartment();
 const foldCompartment = new Compartment();
+const phrasesCompartment = new Compartment();
+let overlayRaf = 0;
+let scrollRestoreTimers: ReturnType<typeof setTimeout>[] = [];
+const cancelScrollRestoreTimers = () => {
+  for (const id of scrollRestoreTimers) clearTimeout(id);
+  scrollRestoreTimers = [];
+};
 
 // #222 — Vim's `:w` / `:wq` / `:q` were dead: @replit/codemirror-vim ships no
 // Ex-command handlers (there is no file system in the browser), so typing `:w`
@@ -1182,11 +1200,17 @@ function tryRichTextPaste(event: ClipboardEvent, insert: (md: string) => void): 
 }
 
 function handlePlainPaste(event: ClipboardEvent) {
-  // Rich-text clipboard (text/html with real markup) → Markdown first.
+  // Check image clipboard before text/html so screenshots with an HTML wrapper save as images.
+  const cd = event.clipboardData;
+  const hasImage = !!cd?.items && Array.from(cd.items).some(
+    (it) => it.kind === 'file' && it.type.startsWith('image/'),
+  );
+  if (hasImage) {
+    void handleTextareaImagePaste(event, imagePasteOpts(), (text) => plainInsertText(text));
+    return;
+  }
+  // Rich-text clipboard (text/html with real markup) → Markdown next.
   if (tryRichTextPaste(event, (text) => plainInsertText(text))) return;
-  // Clipboard image paste (Ctrl+V of a screenshot). Text paste falls through to
-  // the textarea's native handling. plainInsertText records its own undo step.
-  void handleTextareaImagePaste(event, imagePasteOpts(), (text) => plainInsertText(text));
 }
 
 function plainInsertText(snippet: string) {
@@ -2333,6 +2357,7 @@ function foldExtensionFor(on: boolean) {
   if (!on) return [];
   return headingFoldExtension({
     placeholderLabel: (lines) => t('fold.placeholder', { lines }),
+    foldAriaLabel: (open) => (open ? t('fold.collapse') : t('fold.expand')),
   });
 }
 
@@ -2354,42 +2379,48 @@ function richExtensionsFor(tab: Tab) {
     // resolve via the same extractImageRoot used by Preview/Export.
     const imageRootFn = () => extractImageRoot(tab.content || '');
     const filePathFn = () => tab.filePath;
-    return liveEditExtension([
-      liveBlocksExtension({
-        renderCodeBlocks: true,
-        getTableLabel: () => t('tableEditor.heading'),
-        getCodeLabel: () => t('toolbar.copy'),
+    return [
+      liveEditExtension([
+        liveBlocksExtension({
+          renderCodeBlocks: true,
+          getTableLabel: () => t('tableEditor.heading'),
+          getCodeLabel: () => t('toolbar.copy'),
+          getImageRoot: imageRootFn,
+          getFilePath: filePathFn,
+          // F7 — live tldraw whiteboard theme + writeback.
+          getBoardTheme: () => ({
+            colorScheme: isDarkTheme(settings.theme) ? 'dark' : 'light',
+            locale: settings.language || 'en',
+          }),
+          getTabId: () => tab.id,
+          getPlantuml: () => ({
+            enabled: settings.plantumlEnabled,
+            server: settings.plantumlServer,
+          }),
+          getBoardStrings: () => ({
+            loading: t('whiteboard.loading'),
+            openFull: t('whiteboard.openFull'),
+            loadFailed: t('whiteboard.loadFailed'),
+          }),
+          onBoardEdit: (boardId, snapshotJson) => {
+            const cur = tabs.tabs.find((x) => x.id === tab.id);
+            if (!cur) return;
+            const next = replaceBoardSnapshot(cur.content || '', boardId, snapshotJson);
+            if (next !== cur.content) tabs.setContent(tab.id, next);
+          },
+        }),
+        liveBlocksTheme,
+      ], {
         getImageRoot: imageRootFn,
         getFilePath: filePathFn,
-        // F7 — live tldraw whiteboard theme + writeback.
-        getBoardTheme: () => ({
-          colorScheme: isDarkTheme(settings.theme) ? 'dark' : 'light',
-          locale: settings.language || 'en',
-        }),
-        getTabId: () => tab.id,
-        getPlantuml: () => ({
-          enabled: settings.plantumlEnabled,
-          server: settings.plantumlServer,
-        }),
-        getBoardStrings: () => ({
-          loading: t('whiteboard.loading'),
-          openFull: t('whiteboard.openFull'),
-          loadFailed: t('whiteboard.loadFailed'),
-        }),
-        onBoardEdit: (boardId, snapshotJson) => {
-          const cur = tabs.tabs.find((x) => x.id === tab.id);
-          if (!cur) return;
-          const next = replaceBoardSnapshot(cur.content || '', boardId, snapshotJson);
-          if (next !== cur.content) tabs.setContent(tab.id, next);
-        },
       }),
-      liveBlocksTheme,
-    ], {
-      getImageRoot: imageRootFn,
-      getFilePath: filePathFn,
-    });
+      wikilinkExtension(),
+      taskListExtension(),
+    ];
   }
-  return settings.livePreview ? livePreviewExtension() : richHighlightOnly();
+  return settings.livePreview
+    ? [livePreviewExtension(), wikilinkExtension(), taskListExtension()]
+    : richHighlightOnly();
 }
 
 // 主题决策（per-note front-matter → 自定义主题 → 全局主题，无效值逐级回退）
@@ -2511,7 +2542,9 @@ function buildExtensions() {
       aiKey: aiKeyCompartment,
       slash: slashCompartment,
       fold: foldCompartment,
+      phrases: phrasesCompartment,
     },
+    isVimMode: () => settings.vimMode,
     factories: {
       markdown: markdownExt,
       rich: () => richExtensionsFor(props.tab),
@@ -2539,24 +2572,24 @@ function buildExtensions() {
           cmView.dispatch(pasteReplaceSelectionTransaction(cmView.state, md));
         });
       },
-      mousedown: (ev, cmView) => {
-        if (ev.button === 0 && !ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
-          const target = ev.target as HTMLElement | null;
-          if (target && !target.closest('.cm-content') && !target.closest('.cm-gutters') && !target.closest('button, input, select, textarea, [role="button"], .cm-foldGutter')) {
-            const pos = cmView.posAtCoords({ x: ev.clientX, y: ev.clientY }, false) ?? cmView.state.doc.length;
-            cmView.dispatch({ selection: { anchor: pos, head: pos }, scrollIntoView: false });
-            cmView.focus();
-          }
-        }
-        return false;
-      },
       pointerdown: () => {
+        cancelScrollRestoreTimers();
         beginSelectionDrag();
         return false;
       },
+      wheel: () => {
+        cancelScrollRestoreTimers();
+        return false;
+      },
       scroll: (_ev, cmView) => {
-        updateInPlaceOverlays(cmView);
-        updateSelectionBubble(cmView);
+        if (!overlayRaf) {
+          overlayRaf = requestAnimationFrame(() => {
+            overlayRaf = 0;
+            if (!view) return;
+            updateInPlaceOverlays(cmView);
+            updateSelectionBubble(cmView);
+          });
+        }
         const top = cmView.scrollDOM.scrollTop;
         const block = cmView.lineBlockAtHeight(top);
         const lineNum = cmView.state.doc.lineAt(block.from).number;
@@ -2858,6 +2891,7 @@ function updateInPlaceOverlaysPlain() {
 }
 
 function onMoveCursor(e: Event) {
+  if (props.tab.id !== tabs.activeId) return;
   const delta = (e as CustomEvent).detail?.delta || 0;
   if (!delta) return;
   if (usePlainWindowsEditor) {
@@ -2879,11 +2913,12 @@ function onMoveCursor(e: Event) {
 }
 
 let activeMobileMatches: Array<{ from: number; to: number }> = [];
+let mobileMatchDocument: EditorState['doc'] | null = null;
 
 function onMobileFindAction(e: Event) {
   if (props.tab.id !== tabs.activeId) return;
   const detail = (e as CustomEvent).detail || {};
-  const { action, query, caseSensitive } = detail;
+  let { action, query, caseSensitive } = detail;
 
   if (usePlainWindowsEditor) {
     handleMobileFindActionPlain(action, query);
@@ -2893,7 +2928,15 @@ function onMobileFindAction(e: Event) {
   if (!view) return;
   selectionBubbleState.value.visible = false;
 
+  if ((action === 'next' || action === 'prev') && view.state.doc !== mobileMatchDocument) {
+    // The old offsets can now point past EOF. Anchor a fresh search in this version.
+    const current = getSearchQuery(view.state);
+    action = 'search';
+    query = current.search;
+    caseSensitive = current.caseSensitive;
+  }
   if (action === 'search') {
+    mobileMatchDocument = query ? view.state.doc : null;
     if (!query) {
       activeMobileMatches = [];
       view.dispatch({
@@ -2986,6 +3029,7 @@ function onMobileFindAction(e: Event) {
       emitMobileFindStats(activeMobileMatches.length, idx, query);
     }
   } else if (action === 'close') {
+    mobileMatchDocument = null;
     activeMobileMatches = [];
     view.dispatch({
       effects: [
@@ -3111,9 +3155,12 @@ onMounted(() => {
     }
   };
   requestAnimationFrame(restoreScroll);
-  setTimeout(restoreScroll, 60);
-  setTimeout(restoreScroll, 180);
-  setTimeout(restoreScroll, 400);
+  cancelScrollRestoreTimers();
+  scrollRestoreTimers.push(
+    setTimeout(restoreScroll, 60),
+    setTimeout(restoreScroll, 180),
+    setTimeout(restoreScroll, 400),
+  );
   // Expose the focused EditorView on `window` for dev-bridge / self-test
   // harnesses. Vite injects `import.meta.env.DEV === true` only in dev
   // builds; production bundles dead-code-eliminate this entire block.
@@ -3225,14 +3272,26 @@ function onTransformCase(e: Event) {
  * Ctrl+F, but had no toolbar / command-palette entry, so users thought it was
  * gone. PaneContent forwards `solomd:editor-find` here for the focused pane.
  */
-function openFind(): void {
+function openFind(opts?: { replace?: boolean }): void {
   if (usePlainWindowsEditor) {
     openPlainFind();
+    if (opts?.replace) {
+      nextTick(() => {
+        plainFindInput.value?.closest('.plain-find')?.querySelectorAll<HTMLInputElement>('.plain-find__input')[1]?.focus();
+      });
+    }
     return;
   }
   if (view) {
     view.focus();
     openSearchPanel(view);
+    if (opts?.replace) {
+      requestAnimationFrame(() => {
+        const rep = view?.dom.querySelector<HTMLInputElement>('.cm-search input[name="replace"]');
+        rep?.focus();
+        rep?.select();
+      });
+    }
   }
 }
 
@@ -3322,6 +3381,7 @@ function onGlobalKeyDown(e: KeyboardEvent) {
       selectionBubbleState.value.visible = false;
     }
     if (!usePlainWindowsEditor && view) {
+      if (props.tab.id !== tabs.activeId || settings.vimMode || !view.hasFocus) return;
       const sel = view.state.selection.main;
       if (!sel.empty) {
         view.dispatch({ selection: { anchor: sel.to, head: sel.to } });
@@ -3330,7 +3390,8 @@ function onGlobalKeyDown(e: KeyboardEvent) {
       }
     } else if (usePlainWindowsEditor) {
       const el = plainEditor.value;
-      if (el && el.selectionStart !== el.selectionEnd) {
+      if (props.tab.id !== tabs.activeId) return;
+      if (el && document.activeElement === el && el.selectionStart !== el.selectionEnd) {
         el.selectionEnd = el.selectionStart;
         emitPlainCursorAndSelection();
         e.preventDefault();
@@ -3345,6 +3406,11 @@ onBeforeUnmount(() => {
   if (plainTableRoot) cleanupScrollableTables(plainTableRoot);
   plainTableRoot = null;
   finishCompositionAtBoundary(renderedTabId);
+  cancelScrollRestoreTimers();
+  if (overlayRaf) {
+    cancelAnimationFrame(overlayRaf);
+    overlayRaf = 0;
+  }
   cancelCurrentSmoothScroll();
   window.removeEventListener('pointerup', handleGlobalPointerUp);
   window.removeEventListener('keydown', onGlobalKeyDown);
@@ -3394,6 +3460,7 @@ onBeforeUnmount(() => {
       caret = view.state.selection.main.head;
       st = view.scrollDOM.scrollTop;
       tabCaretMemory.set(props.tab.id, { caret, scrollTop: st });
+      setTabEditorState(props.tab.id, view.state, st);
     }
     tabs.setTabScroll(props.tab.id, curLine, st);
     if (vLine != null) {
@@ -3450,8 +3517,12 @@ watch(
           caret: view.state.selection.main.head,
           scrollTop: view.scrollDOM.scrollTop,
         });
+        if (typeof setTabEditorState === 'function') {
+          setTabEditorState(oldId, view.state, view.scrollDOM.scrollTop);
+        }
       }
     }
+    if (typeof cancelScrollRestoreTimers === 'function') cancelScrollRestoreTimers();
     const saved = newId ? tabCaretMemory.get(newId) : undefined;
     if (usePlainWindowsEditor) {
       // The Editor component is reused across tabs (no :key), so switching to /
@@ -3475,13 +3546,40 @@ watch(
       return;
     }
     if (!view) return;
-    view.setState(
-      EditorState.create({
-        doc: props.tab.content,
-        extensions: [buildExtensions(), editorLayoutExtension],
-        selection: { anchor: Math.min(saved?.caret ?? 0, props.tab.content.length) },
-      })
-    );
+    const cachedTab = newId && typeof getTabEditorState === 'function' ? getTabEditorState(newId) : undefined;
+    if (cachedTab && cachedTab.state.doc.toString() === props.tab.content) {
+      view.setState(cachedTab.state);
+      const effects = [
+        themeCompartment.reconfigure(cmThemeFor(effectiveEditorTheme.value)),
+        langCompartment.reconfigure(props.tab.language === 'markdown' ? [markdownExt()] : []),
+        richCompartment.reconfigure(richExtensionsFor(props.tab)),
+        lineNumCompartment.reconfigure(effectiveShowLineNumbers.value ? lineNumbers() : []),
+        wrapCompartment.reconfigure(settings.wordWrap ? EditorView.lineWrapping : []),
+        cursorCompartment.reconfigure(drawSelection({ cursorBlinkRate: settings.solidCursor ? 0 : 1200 })),
+        fontSizeCompartment.reconfigure(fontSizeTheme(settings.fontSize, settings.fontFamily)),
+        spellCheckCompartment.reconfigure(spellCheckExt(props.spellCheck)),
+        focusCompartment.reconfigure(props.focusMode ? focusModeExtension() : []),
+        typewriterCompartment.reconfigure(props.typewriterMode ? typewriterModeExtension() : []),
+        vimCompartment.reconfigure(settings.vimMode ? vim() : []),
+        foldCompartment.reconfigure(foldExtensionFor(settings.foldingEnabled)),
+        phrasesCompartment.reconfigure(getEditorPhrases()),
+      ];
+      if (slashCompartment.get(cachedTab.state) !== undefined) {
+        effects.push(slashCompartment.reconfigure(props.tab.language === 'markdown' ? slashExt() : []));
+      }
+      if (!IS_APP_STORE_BUILD && aiKeyCompartment.get(cachedTab.state) !== undefined) {
+        effects.push(aiKeyCompartment.reconfigure(aiRewriteExtension(currentAiRewriteKey())));
+      }
+      view.dispatch({ effects });
+    } else {
+      view.setState(
+        EditorState.create({
+          doc: props.tab.content,
+          extensions: [buildExtensions(), editorLayoutExtension],
+          selection: { anchor: Math.min(saved?.caret ?? 0, props.tab.content.length) },
+        })
+      );
+    }
     maybeRestoreSession();
     // setState does not run update listeners. Publish the incoming state
     // after restoring its session, including a cleared outgoing selection.
@@ -3493,7 +3591,7 @@ watch(
       // user scrolled without ever clicking. Re-assert after layout, but ONLY
       // when the viewport was reset toward the top — never fight a scroll the
       // user just made themselves.
-      const st = saved.scrollTop;
+      const st = cachedTab && cachedTab.state.doc.toString() === props.tab.content ? cachedTab.scrollTop : saved.scrollTop;
       view.scrollDOM.scrollTop = st;
       const reassert = () => {
         if (view && st > 50 && view.scrollDOM.scrollTop < 10) {
@@ -3501,8 +3599,11 @@ watch(
         }
       };
       requestAnimationFrame(reassert);
-      setTimeout(reassert, 120);
-      setTimeout(reassert, 400);
+      const t1 = setTimeout(reassert, 120);
+      const t2 = setTimeout(reassert, 400);
+      if (typeof scrollRestoreTimers !== 'undefined') {
+        scrollRestoreTimers.push(t1, t2);
+      }
     }
   }
 );
@@ -3586,6 +3687,25 @@ watch(
   effectiveEditorTheme,
   (t) => {
     view?.dispatch({ effects: themeCompartment.reconfigure(cmThemeFor(t)) });
+    try {
+      window.dispatchEvent(new CustomEvent('solomd:cm-relayout'));
+    } catch {}
+  }
+);
+
+watch(
+  () => settings.language,
+  () => {
+    view?.dispatch({ effects: phrasesCompartment.reconfigure(getEditorPhrases()) });
+  }
+);
+
+watch(
+  () => settings.spellcheckEnabled,
+  () => {
+    try {
+      window.dispatchEvent(new CustomEvent('solomd:spellcheck-toggle'));
+    } catch {}
   }
 );
 
@@ -4017,6 +4137,8 @@ function insertImageUrl(url: string, alt = ''): void {
  */
 async function uploadLocalImages(): Promise<void> {
   if (!view) return;
+  const targetTabId = props.tab.id;
+  const targetFilePath = props.tab.filePath;
   const up0 = resolveUploader(settings as unknown as ImageUploadSettings, 'x.png');
   if (settings.imageUploader === 'none' || !up0) {
     toasts.info(t('toast.noUploaderConfigured'));
@@ -4045,14 +4167,15 @@ async function uploadLocalImages(): Promise<void> {
     done++;
     toasts.info(t('toast.uploadingProgress', { done, total: targets.length }));
     try {
-      const abs = await resolveLocalImageAbsPath(tgt.src);
+      const imageRoot = parseFrontMatterImageRoot(doc) ?? null;
+      const { resolveImagePath } = await import('../lib/image-resolve');
+      const abs = resolveImagePath(decodeURIComponent(tgt.src), imageRoot, targetFilePath) || null;
       if (!abs) continue;
       const filename = abs.split(/[\\/]/).pop() || 'image.png';
       const resolved = resolveUploader(settings as unknown as ImageUploadSettings, filename);
       if (!resolved) break;
       const url = await uploadImage(resolved.cfg, abs);
-      // Replace every occurrence of this exact src in the live doc.
-      replaceAllImageSrc(tgt.src, url);
+      replaceAllImageSrc(tgt.src, url, targetTabId);
       uploaded++;
     } catch (err) {
       console.error('[Editor] uploadLocalImages failed for', tgt.src, err);
@@ -4062,29 +4185,27 @@ async function uploadLocalImages(): Promise<void> {
   else toasts.error(t('toast.imageUploadFailedShort'));
 }
 
-/** Resolve a markdown image src (relative / imageRoot / absolute) to an
- *  absolute filesystem path for upload. */
-async function resolveLocalImageAbsPath(src: string): Promise<string | null> {
-  const { resolveImagePath } = await import('../lib/image-resolve');
-  const imageRoot = parseFrontMatterImageRoot(props.tab.content) ?? null;
-  const abs = resolveImagePath(decodeURIComponent(src), imageRoot, props.tab.filePath);
-  return abs || null;
-}
-
-/** Replace every `](oldSrc)` occurrence in the live doc with the new URL. */
-function replaceAllImageSrc(oldSrc: string, newUrl: string): void {
-  if (!view) return;
-  const doc = view.state.doc.toString();
-  const changes: { from: number; to: number; insert: string }[] = [];
-  const needle = `](${oldSrc})`;
-  let idx = doc.indexOf(needle);
-  while (idx >= 0) {
-    const from = idx + 2; // after `](`
-    const to = idx + 2 + oldSrc.length;
-    changes.push({ from, to, insert: newUrl });
-    idx = doc.indexOf(needle, idx + needle.length);
+/** Replace every `](oldSrc)` occurrence in the originating tab with the new URL. */
+function replaceAllImageSrc(oldSrc: string, newUrl: string, targetTabId = props.tab.id): void {
+  const replaceInString = (src: string) => {
+    const escaped = oldSrc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(`(\\!\\[[^\\]]*\\]\\()${escaped}((?:\\s+["'][^"']*["'])?\\))`, 'g');
+    return src.replace(rx, `$1${newUrl}$2`);
+  };
+  if (props.tab.id === targetTabId && view) {
+    const doc = view.state.doc.toString();
+    const next = replaceInString(doc);
+    if (next !== doc) {
+      view.dispatch({ changes: { from: 0, to: doc.length, insert: next } });
+    }
+    return;
   }
-  if (changes.length) view.dispatch({ changes });
+  const targetTab = tabs.tabs.find((x) => x.id === targetTabId);
+  if (!targetTab) return;
+  const next = replaceInString(targetTab.content);
+  if (next !== targetTab.content) {
+    tabs.setContent(targetTabId, next);
+  }
 }
 
 /** Minimal front-matter `imageRoot` reader (mirror of the paste helper). */
@@ -4233,6 +4354,9 @@ function applyFormat(action: string, _options?: any): boolean {
       }
     }
     if (!el) return false;
+    if (action !== 'undo' && action !== 'redo' && action !== 'selectLine' && action !== 'selectWord') {
+      recordPlainHistory();
+    }
     switch (action) {
       case 'undo': plainUndo(); break;
       case 'redo': plainRedo(); break;
@@ -4387,7 +4511,7 @@ const editorHostStyle = computed(() => ({
 </script>
 
 <template>
-  <div v-if="!usePlainWindowsEditor" :class="cls" ref="host" :style="editorHostStyle" @contextmenu="onEditorContextMenu" @mousedown="clearAgentJumpSpotlight"></div>
+  <div v-if="!usePlainWindowsEditor" :class="cls" ref="host" :style="editorHostStyle" @mousedown="clearAgentJumpSpotlight"></div>
   <div v-else class="plain-host" @contextmenu="onEditorContextMenu" @mousedown="clearAgentJumpSpotlight">
     <div
       v-if="plainLiveEnabled"

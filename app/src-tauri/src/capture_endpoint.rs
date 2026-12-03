@@ -509,6 +509,8 @@ struct CaptureBody {
     tags: Option<Vec<String>>,
     /// Defaults to true — captures land in the inbox by default.
     inbox: Option<bool>,
+    /// Optional folder within the configured capture inbox (web clipper).
+    subfolder: Option<String>,
     /// v2.4 append mode (iOS Shortcuts "append to today's daily note").
     /// When set to a workspace-relative path, the body is appended to
     /// that file with a leading newline. Path-traversal is rejected
@@ -542,9 +544,9 @@ fn handle_capture(body: &[u8]) -> Result<String, CaptureError> {
         return capture_append_inner(&workspace, trimmed, &content);
     }
 
-    capture_write_inner(
-        &workspace,
-        &inbox_folder,
+    let target_dir = capture_folder(&workspace, &inbox_folder, parsed.subfolder.as_deref())?;
+    capture_write_to_dir(
+        &target_dir,
         parsed.title.as_deref(),
         &content,
         parsed.url.as_deref(),
@@ -579,22 +581,19 @@ pub fn capture_append_inner(
             .map_err(|e| CaptureError::Io(format!("mkdir {}: {e}", parent.display())))?;
     }
 
-    use std::fs::OpenOptions;
-    use std::io::Write;
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&target)
-        .map_err(|e| CaptureError::Io(format!("open {}: {e}", target.display())))?;
     // A leading newline keeps successive appends on separate lines without
     // requiring the caller to know whether the file already ends in one.
-    f.write_all(b"\n")
-        .map_err(|e| CaptureError::Io(format!("write nl {}: {e}", target.display())))?;
-    f.write_all(content.as_bytes())
-        .map_err(|e| CaptureError::Io(format!("write body {}: {e}", target.display())))?;
+    let mut addition = format!("\n{content}");
     if !content.ends_with('\n') {
-        f.write_all(b"\n")
-            .map_err(|e| CaptureError::Io(format!("write trailing nl {}: {e}", target.display())))?;
+        addition.push('\n');
+    }
+    if !super::commands::create_note_if_absent(&target, addition.as_bytes())
+        .map_err(CaptureError::Io)?
+    {
+        super::commands::edit_note_text(&target, |original| {
+            Ok((format!("{original}{addition}"), ()))
+        })
+        .map_err(CaptureError::Io)?;
     }
 
     Ok(target.to_string_lossy().to_string())
@@ -692,13 +691,50 @@ pub fn capture_write_inner(
     inbox: bool,
     captured_at: String,
 ) -> Result<String, CaptureError> {
+    let dir = capture_folder(workspace, inbox_folder, None)?;
+    capture_write_to_dir(&dir, title, content, url, tags, inbox, captured_at)
+}
+
+fn capture_folder(
+    workspace: &Path,
+    inbox_folder: &str,
+    subfolder: Option<&str>,
+) -> Result<PathBuf, CaptureError> {
     if !workspace.is_dir() {
         return Err(CaptureError::Io(format!(
             "workspace folder does not exist: {}",
             workspace.display()
         )));
     }
+    let inbox_folder = if inbox_folder.is_empty() {
+        "."
+    } else {
+        inbox_folder
+    };
+    resolve_safe_workspace_path(workspace, inbox_folder).map_err(CaptureError::BadRequest)?;
+    let inbox = workspace.join(inbox_folder);
+    std::fs::create_dir_all(&inbox)
+        .map_err(|e| CaptureError::Io(format!("mkdir {}: {e}", inbox.display())))?;
+    let Some(subfolder) = subfolder.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(inbox);
+    };
+    resolve_safe_workspace_path(&inbox, subfolder)
+        .map_err(|e| CaptureError::BadRequest(format!("invalid capture subfolder: {e}")))?;
+    let dir = inbox.join(subfolder);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CaptureError::Io(format!("mkdir {}: {e}", dir.display())))?;
+    Ok(dir)
+}
 
+fn capture_write_to_dir(
+    target_dir: &Path,
+    title: Option<&str>,
+    content: &str,
+    url: Option<&str>,
+    tags: Option<&[String]>,
+    inbox: bool,
+    captured_at: String,
+) -> Result<String, CaptureError> {
     // Resolve title: explicit → first H1 → "Untitled".
     let derived_title = title
         .map(|s| s.trim().to_string())
@@ -709,33 +745,20 @@ pub fn capture_write_inner(
     // Build slug + filename.
     let slug = slugify(&derived_title);
     let prefix = filename_prefix();
-    let filename = if slug.is_empty() {
-        format!("{prefix}.md")
+    let stem = if slug.is_empty() {
+        prefix
     } else {
-        format!("{prefix}-{slug}.md")
+        format!("{prefix}-{slug}")
     };
-
-    let target_dir = workspace.join(inbox_folder);
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| CaptureError::Io(format!("mkdir {}: {e}", target_dir.display())))?;
-
-    // Avoid clobbering an existing file with the same minute-resolution name.
-    let mut target = target_dir.join(&filename);
+    let body = render_note(&derived_title, content, url, tags, inbox, &captured_at);
+    let mut target = target_dir.join(format!("{stem}.md"));
     let mut suffix = 2u32;
-    while target.exists() {
-        let alt = if slug.is_empty() {
-            format!("{prefix}-{suffix}.md")
-        } else {
-            format!("{prefix}-{slug}-{suffix}.md")
-        };
-        target = target_dir.join(alt);
+    while !super::commands::create_note_if_absent(&target, body.as_bytes())
+        .map_err(|e| CaptureError::Io(format!("write {}: {e}", target.display())))?
+    {
+        target = target_dir.join(format!("{stem}-{suffix}.md"));
         suffix += 1;
     }
-
-    let body = render_note(&derived_title, content, url, tags, inbox, &captured_at);
-    // Atomic write — a crash mid-save must not leave a half-written clip.
-    super::commands::atomic_write(&target, body.as_bytes())
-        .map_err(|e| CaptureError::Io(format!("write {}: {e}", target.display())))?;
 
     Ok(target.to_string_lossy().to_string())
 }

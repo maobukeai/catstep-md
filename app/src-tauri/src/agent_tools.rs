@@ -875,34 +875,10 @@ pub struct HeadingRef {
     pub line: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct WikilinkRef {
-    pub target: String,
-    pub heading: Option<String>,
-    pub alias: Option<String>,
-    pub line: u32,
-}
+pub use super::workspace_index::WikilinkRef;
+use super::workspace_index::{backlink_context, extract_wikilinks, split_front_matter};
 
-fn split_front_matter(raw: &str) -> (Option<String>, &str) {
-    let trimmed = raw.trim_start_matches('\u{feff}');
-    if !trimmed.starts_with("---") {
-        return (None, raw);
-    }
-    let after_first = match trimmed.find('\n') {
-        Some(i) => &trimmed[i + 1..],
-        None => return (None, raw),
-    };
-    if let Some(end) = after_first.find("\n---") {
-        let yaml = &after_first[..end];
-        let rest_offset = end + "\n---".len();
-        let rest = &after_first[rest_offset..];
-        let rest = rest.strip_prefix('\n').unwrap_or(rest);
-        return (Some(yaml.to_string()), rest);
-    }
-    (None, raw)
-}
-
-fn extract_headings(body: &str) -> Vec<HeadingRef> {
+fn extract_headings(body: &str, header_lines: u32) -> Vec<HeadingRef> {
     static RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(#{1,6})\s+(.+?)\s*$").expect("heading regex"));
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -920,38 +896,9 @@ fn extract_headings(body: &str) -> Vec<HeadingRef> {
                 out.push(HeadingRef {
                     level,
                     text: m.as_str().trim().to_string(),
-                    line: (line_idx as u32) + 1,
+                    line: header_lines + line_idx as u32 + 1,
                 });
             }
-        }
-    }
-    out
-}
-
-fn extract_wikilinks(body: &str) -> Vec<WikilinkRef> {
-    static RE: Lazy<Regex> =
-        Lazy::new(|| Regex::new(r"\[\[([^\[\]\n]+?)\]\]").expect("wikilink regex"));
-    let mut out = Vec::new();
-    for (line_idx, line) in body.lines().enumerate() {
-        for cap in RE.captures_iter(line) {
-            let inner = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-            let (target_raw, alias) = match inner.split_once('|') {
-                Some((t, a)) => (t.trim().to_string(), Some(a.trim().to_string())),
-                None => (inner.trim().to_string(), None),
-            };
-            let (target, heading) = match target_raw.split_once('#') {
-                Some((t, h)) => (t.trim().to_string(), Some(h.trim().to_string())),
-                None => (target_raw, None),
-            };
-            if target.is_empty() {
-                continue;
-            }
-            out.push(WikilinkRef {
-                target,
-                heading,
-                alias,
-                line: (line_idx as u32) + 1,
-            });
         }
     }
     out
@@ -1150,10 +1097,10 @@ fn tool_list_notes(workspace: &Path, args: &Value) -> Result<Value, String> {
         let mut buf = vec![0u8; 8 * 1024];
         let n = read_prefix(&path, &mut buf).unwrap_or(0);
         let raw = super::commands::decode_text_detected(&buf[..n]).content;
-        let (fm, body) = split_front_matter(&raw);
+        let (fm, body, header_lines) = split_front_matter(&raw);
         let mut fm_error: Option<String> = None;
         let fm_v: Value = match fm {
-            Some(s) => match serde_yaml::from_str::<Value>(&s) {
+            Some(s) => match serde_yaml::from_str::<Value>(s) {
                 Ok(v) => v,
                 Err(e) => {
                     fm_error = Some(format!("yaml parse: {e}"));
@@ -1168,7 +1115,7 @@ fn tool_list_notes(workspace: &Path, args: &Value) -> Result<Value, String> {
                 "error": err,
             }));
         }
-        let headings = extract_headings(body);
+        let headings = extract_headings(body, header_lines);
         let title = match &fm_v {
             Value::Object(map) => map.get("title").and_then(|t| t.as_str()).map(|s| s.to_string()),
             _ => None,
@@ -1219,14 +1166,14 @@ fn tool_read_note(workspace: &Path, args: &Value) -> Result<Value, String> {
     let raw = super::commands::read_text_detected(&path)
         .map_err(|e| format!("read: {e}"))?
         .content;
-    let (fm, body) = split_front_matter(&raw);
+    let (fm, body, header_lines) = split_front_matter(&raw);
     // Bug N: surface YAML front-matter parse errors as `frontmatter_error`
     // instead of silently coercing to Null. The note content still loads
     // and downstream fields (tags from body, headings, wikilinks) keep
     // working — but the caller can now SEE that the YAML block is broken.
     let mut fm_error: Option<String> = None;
     let fm_v: Value = match fm {
-        Some(s) => match serde_yaml::from_str::<Value>(&s) {
+        Some(s) => match serde_yaml::from_str::<Value>(s) {
             Ok(v) => v,
             Err(e) => {
                 fm_error = Some(format!("yaml parse: {e}"));
@@ -1235,7 +1182,7 @@ fn tool_read_note(workspace: &Path, args: &Value) -> Result<Value, String> {
         },
         None => Value::Null,
     };
-    let headings = extract_headings(body);
+    let headings = extract_headings(body, header_lines);
     let mut tags = extract_body_tags(body);
     if let Value::Object(map) = &fm_v {
         if let Some(t) = map.get("tags") {
@@ -1244,7 +1191,7 @@ fn tool_read_note(workspace: &Path, args: &Value) -> Result<Value, String> {
     }
     tags.sort();
     tags.dedup();
-    let wikilinks = extract_wikilinks(body);
+    let wikilinks: Vec<WikilinkRef> = extract_wikilinks(body, header_lines);
     let mut out = json!({
         "path": normalize_path_str(&path),
         "content": raw,
@@ -1525,8 +1472,9 @@ fn tool_get_backlinks(workspace: &Path, args: &Value) -> Result<Value, String> {
             continue;
         }
         let raw = det.content;
-        let (_, body) = split_front_matter(&raw);
-        let links = extract_wikilinks(body);
+        let (_, body, header_lines) = split_front_matter(&raw);
+        let links = extract_wikilinks(body, header_lines);
+        let mut lines = None;
         for link in links {
             let link_target = link.target.to_lowercase();
             let link_stem = Path::new(&link_target)
@@ -1539,15 +1487,8 @@ fn tool_get_backlinks(workspace: &Path, args: &Value) -> Result<Value, String> {
                 || link_stem == needle_stem
                 || format!("{link_target}.md") == needle
             {
-                let lines: Vec<&str> = raw.lines().collect();
-                let i = (link.line as usize).saturating_sub(1);
-                let prev = if i > 0 { lines.get(i - 1) } else { None };
-                let cur = lines.get(i);
-                let next = lines.get(i + 1);
-                let context: Vec<String> = [prev, cur, next]
-                    .iter()
-                    .filter_map(|x| x.map(|s| s.to_string()))
-                    .collect();
+                let lines = lines.get_or_insert_with(|| raw.lines().collect::<Vec<_>>());
+                let context = backlink_context(lines, link.line);
                 let from_name = path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -1584,9 +1525,9 @@ fn tool_list_tags(workspace: &Path, args: &Value) -> Result<Value, String> {
             continue;
         }
         let raw = det.content;
-        let (fm, body) = split_front_matter(&raw);
+        let (fm, body, _) = split_front_matter(&raw);
         let fm_v: Value = match fm {
-            Some(s) => match serde_yaml::from_str::<Value>(&s) {
+            Some(s) => match serde_yaml::from_str::<Value>(s) {
                 Ok(v) => v,
                 Err(e) => {
                     frontmatter_errors.push(json!({
@@ -1636,8 +1577,8 @@ fn tool_get_outline(workspace: &Path, args: &Value) -> Result<Value, String> {
     let raw = super::commands::read_text_detected(&path)
         .map_err(|e| format!("read: {e}"))?
         .content;
-    let (_, body) = split_front_matter(&raw);
-    let outline = extract_headings(body);
+    let (_, body, header_lines) = split_front_matter(&raw);
+    let outline = extract_headings(body, header_lines);
     Ok(json!({"outline": outline}))
 }
 
@@ -1713,6 +1654,33 @@ fn tool_autogit_diff(workspace: &Path, args: &Value) -> Result<Value, String> {
     }))
 }
 
+/// Keep the exact pre-edit bytes so restore works for legacy encodings too.
+fn backup_note_bytes(workspace: &Path, path: &Path, original: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    let root = if path.starts_with(workspace) {
+        workspace
+    } else {
+        path.parent().unwrap_or(workspace)
+    };
+    let dir = root.join(".backup");
+    fs::create_dir_all(&dir).map_err(|e| format!("create backup directory: {e}"))?;
+    let filename = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut backup = tempfile::Builder::new()
+        .prefix("note-")
+        .suffix(&format!("_{filename}"))
+        .tempfile_in(&dir)
+        .map_err(|e| format!("create backup: {e}"))?;
+    backup
+        .write_all(original)
+        .map_err(|e| format!("write backup: {e}"))?;
+    backup
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("flush backup: {e}"))?;
+    let (_, saved) = backup.keep().map_err(|e| format!("keep backup: {e}"))?;
+    Ok(normalize_path_str(&saved))
+}
+
 fn tool_write_note(workspace: &Path, args: &Value) -> Result<Value, String> {
     let path_arg = args
         .get("path")
@@ -1731,7 +1699,7 @@ fn tool_write_note(workspace: &Path, args: &Value) -> Result<Value, String> {
     // encoding it belongs in. The label is validated explicitly — silently
     // falling back to UTF-8 here would be exactly the silent-transcode
     // behavior this pipeline exists to prevent. Unrepresentable characters
-    // fail loudly in `atomic_write_encoded`.
+    // fail loudly in `encode_note_text`.
     let encoding_name = match args.get("encoding").and_then(|v| v.as_str()) {
         None | Some("") => "UTF-8".to_string(),
         Some(label) => match encoding_rs::Encoding::for_label(label.as_bytes()) {
@@ -1741,52 +1709,33 @@ fn tool_write_note(workspace: &Path, args: &Value) -> Result<Value, String> {
     };
     let abs = resolve_in_workspace_ctx(workspace, path_arg, Some(args))?;
 
-    let mut backup_path_str = None;
-    if abs.exists() {
-        if !allow_overwrite {
-            return Err(format!(
-                "File '{}' already exists. If you intended to modify the existing file, please use `patch_note` to target specific changes. If you explicitly want to overwrite the entire file from scratch, you must set `allow_overwrite: true` in your `write_note` call.",
-                abs.to_string_lossy()
-            ));
-        }
-        // Raw byte copy: the old `read_to_string` path silently transcoded
-        // the backup to UTF-8 and produced NO backup at all for a GBK /
-        // Big5 note (it hard-fails on non-UTF-8 bytes) right before an
-        // overwrite.
-        if let Ok(original) = fs::read(&abs) {
-            let backup_dir = if abs.starts_with(workspace) {
-                workspace.join(".backup")
-            } else if let Some(parent) = abs.parent() {
-                parent.join(".backup")
-            } else {
-                workspace.join(".backup")
-            };
-            let _ = fs::create_dir_all(&backup_dir);
-            let timestamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-            let backup_name = format!("{}_{}", timestamp, abs.file_name().unwrap_or_default().to_string_lossy());
-            let backup_path = backup_dir.join(&backup_name);
-            let _ = fs::write(&backup_path, &original);
-            backup_path_str = Some(backup_path.to_string_lossy().to_string());
-        }
-    }
-
     if let Some(parent) = abs.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     }
-    // Atomic write — a crash mid-write must not truncate the note on disk.
-    // Encoded write-back honors the requested `encoding`; `had_bom` is false
-    // because this is a fresh overwrite, not an edit of existing bytes.
-    super::commands::atomic_write_encoded(&abs, content, &encoding_name, false)
-        .map_err(|e| format!("write: {e}"))?;
+    let had_bom = encoding_name.starts_with("UTF-16");
+    let bytes = super::commands::encode_note_text(content, &encoding_name, had_bom)?;
+    let bytes_written = bytes.len();
+    let backup_path = if super::commands::create_note_if_absent(&abs, &bytes)? {
+        None
+    } else if allow_overwrite {
+        Some(super::commands::edit_note_bytes(&abs, |original| {
+            Ok((bytes, backup_note_bytes(workspace, &abs, original)?))
+        })?)
+    } else {
+        return Err(format!(
+            "File '{}' already exists. Use patch_note or explicitly set allow_overwrite: true.",
+            abs.display()
+        ));
+    };
     let lines_count = content.lines().count();
     Ok(json!({
         "ok": true,
-        "bytes_written": content.len(),
+        "bytes_written": bytes_written,
         "lines_count": lines_count,
         "new_content": content,
         "encoding": encoding_name,
         "path": normalize_path_str(&abs),
-        "backup_path": backup_path_str.map(|s| normalize_path_str(Path::new(&s)))
+        "backup_path": backup_path
     }))
 }
 
@@ -1804,69 +1753,40 @@ fn tool_append_to_note(workspace: &Path, args: &Value) -> Result<Value, String> 
         fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
     }
 
-    if !abs.exists() {
-        // Back-compat: a missing target is created as UTF-8, same bytes the
-        // old append-only stream wrote. Existing files keep THEIR encoding.
-        super::commands::atomic_write(&abs, content.as_bytes())
-            .map_err(|e| format!("write: {e}"))?;
-        let added_count = content.lines().count();
+    if super::commands::create_note_if_absent(&abs, content.as_bytes())? {
         return Ok(json!({
             "ok": true,
             "bytes_written": content.len(),
             "start_line": 1,
-            "added_count": added_count,
+            "added_count": content.lines().count(),
             "new_content": content,
             "path": normalize_path_str(&abs),
         }));
     }
-
-    let mut backup_path_str = None;
-    if let Ok(original_bytes) = fs::read(&abs) {
-        let backup_dir = if abs.starts_with(workspace) {
-            workspace.join(".backup")
-        } else if let Some(parent) = abs.parent() {
-            parent.join(".backup")
-        } else {
-            workspace.join(".backup")
-        };
-        let _ = fs::create_dir_all(&backup_dir);
-        let timestamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-        let backup_name = format!("{}_{}", timestamp, abs.file_name().unwrap_or_default().to_string_lossy());
-        let backup_path = backup_dir.join(&backup_name);
-        let _ = fs::write(&backup_path, &original_bytes);
-        backup_path_str = Some(backup_path.to_string_lossy().to_string());
-    }
-
-    // Detection read — appending must not transcode: read the file in the
-    // encoding it was found in, append, and write the WHOLE thing back in
-    // that same encoding (BOM included). `had_errors` means the bytes never
-    // decoded cleanly — refuse rather than persist the lossy rendering over
-    // the file; characters the appended text adds that the encoding cannot
-    // represent fail loudly in `atomic_write_encoded`.
-    let det = super::commands::read_text_detected(&abs).map_err(|e| format!("read: {e}"))?;
-    if det.had_errors {
-        return Err(format!(
-            "file is not decodable as {} text; refusing to append to avoid corrupting it",
-            det.encoding
-        ));
-    }
-    let prev_lines = det.content.lines().count();
-    let mut combined = det.content;
-    combined.push_str(content);
-
-    super::commands::atomic_write_encoded(&abs, &combined, &det.encoding, det.had_bom)
-        .map_err(|e| format!("write: {e}"))?;
-    let start_line = prev_lines + 1;
+    let (start_line, encoding, backup_path, bytes_written) =
+        super::commands::edit_note_bytes(&abs, |original| {
+            let det = super::commands::decode_text_detected(original);
+            if det.had_errors {
+                return Err(format!("file is not decodable as {} text", det.encoding));
+            }
+            let start_line = det.content.bytes().filter(|b| *b == b'\n').count() + 1;
+            let mut combined = det.content;
+            combined.push_str(content);
+            let bytes = super::commands::encode_note_text(&combined, &det.encoding, det.had_bom)?;
+            let added_bytes = bytes.len().saturating_sub(original.len());
+            let backup_path = backup_note_bytes(workspace, &abs, original)?;
+            Ok((bytes, (start_line, det.encoding, backup_path, added_bytes)))
+        })?;
     let added_count = content.lines().count();
     Ok(json!({
         "ok": true,
-        "bytes_written": content.len(),
+        "bytes_written": bytes_written,
         "start_line": start_line,
         "added_count": added_count,
         "new_content": content,
-        "encoding": det.encoding,
+        "encoding": encoding,
         "path": normalize_path_str(&abs),
-        "backup_path": backup_path_str.map(|s| normalize_path_str(Path::new(&s)))
+        "backup_path": backup_path
     }))
 }
 
@@ -2156,12 +2076,12 @@ fn tool_patch_note(workspace: &Path, args: &Value) -> Result<Value, String> {
         return Err(format!("file not found: {}", abs.to_string_lossy()));
     }
 
-    let original_bytes = fs::read(&abs).ok();
+    let original_bytes = fs::read(&abs).map_err(|e| format!("read: {e}"))?;
 
     // Detection read — the agent can now patch a GBK / Big5 note instead of
     // failing on `read_to_string`. `had_errors` means the bytes never decoded
     // cleanly: refuse rather than persist the lossy rendering over the file.
-    let det = super::commands::read_text_detected(&abs).map_err(|e| format!("read: {e}"))?;
+    let det = super::commands::decode_text_detected(&original_bytes);
     if det.had_errors {
         return Err(format!(
             "file is not decodable as {} text; refusing to patch to avoid corrupting it",
@@ -2523,38 +2443,22 @@ fn tool_patch_note(workspace: &Path, args: &Value) -> Result<Value, String> {
         diff.push_str(&format!("+{line}\n"));
     }
     
-    // Save backup for revert
-    let backup_dir = if abs.starts_with(workspace) {
-        workspace.join(".backup")
-    } else if let Some(parent) = abs.parent() {
-        parent.join(".backup")
-    } else {
-        workspace.join(".backup")
-    };
-    let _ = fs::create_dir_all(&backup_dir);
-    let timestamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
-    let backup_name = format!("{}_{}", timestamp, abs.file_name().unwrap_or_default().to_string_lossy());
-    let backup_path = backup_dir.join(&backup_name);
-    if let Some(bytes) = &original_bytes {
-        let _ = fs::write(&backup_path, bytes);
-    } else {
-        let _ = fs::write(&backup_path, &original);
-    }
-    
-    // Atomic write — a crash mid-write must not truncate the note on disk.
-    // Write back in the encoding the file was found in: the plain-UTF-8
-    // `atomic_write` used here would silently transcode a legacy-encoded
-    // note on the first agent patch. Unrepresentable replacement characters
-    // fail loudly in `atomic_write_encoded`.
-    super::commands::atomic_write_encoded(&abs, &modified, &det.encoding, det.had_bom)
-        .map_err(|e| format!("write: {e}"))?;
+    let bytes = super::commands::encode_note_text(&modified, &det.encoding, det.had_bom)?;
+    let bytes_written = bytes.len();
+    let backup_path = super::commands::edit_note_bytes(&abs, |current| {
+        if current != original_bytes {
+            return Err("NOTE_CONFLICT: file changed while preparing patch".into());
+        }
+        let backup_path = backup_note_bytes(workspace, &abs, current)?;
+        Ok((bytes, backup_path))
+    })?;
 
     Ok(json!({
         "ok": true,
         "matches_replaced": matches,
-        "bytes_written": modified.len(),
+        "bytes_written": bytes_written,
         "path": normalize_path_str(&abs),
-        "backup_path": normalize_path_str(&backup_path),
+        "backup_path": backup_path,
         "start_line": start_line,
         "added_count": added_count,
         "deleted_count": deleted_count,

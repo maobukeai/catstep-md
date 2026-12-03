@@ -44,7 +44,7 @@ const style = computed(() => {
   const toolbarWidth = Math.min(440, window.innerWidth - 24);
   const maxLeft = Math.max(12, window.innerWidth - toolbarWidth - 12);
   const clampedLeft = Math.max(12, Math.min(maxLeft, props.left));
-  const clampedTop = Math.max(8, props.top);
+  const clampedTop = Math.max(8, Math.min(window.innerHeight - 52, props.top));
   return {
     top: `${clampedTop}px`,
     left: `${clampedLeft}px`,

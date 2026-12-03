@@ -7,6 +7,7 @@ import { AUX_LABEL_PREFIX } from './windows';
 import { readPersistedSettings } from '../lib/settings-storage';
 import { normalizeNoteContent, notePathKey } from '../lib/note-document';
 import { flushNoteEditors, waitForNoteEditors } from '../lib/editor-flush';
+import { evictTabEditorState } from '../lib/editor-state-cache';
 
 // Legacy / global key (used when per-workspace tabs is OFF, and as the
 // migration source on first upgrade).
@@ -324,6 +325,7 @@ export const useTabsStore = defineStore('tabs', {
       const idx = this.tabs.findIndex((t) => t.id === id);
       if (idx === -1) return;
       const closed = this.tabs[idx];
+      evictTabEditorState(id);
       if (closed) {
         if (!this.recentlyClosedTabs) this.recentlyClosedTabs = [];
         this.recentlyClosedTabs.push({ ...closed });

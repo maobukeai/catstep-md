@@ -9,7 +9,7 @@
  *
  * Reuses `Preview.vue`'s renderer via the `skin: 'reading'` prop.
  */
-import { computed, onMounted, onBeforeUnmount, nextTick, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, nextTick, ref, watch } from 'vue';
 import Preview from './Preview.vue';
 import { useTabsStore } from '../stores/tabs';
 import { useSettingsStore } from '../stores/settings';
@@ -56,6 +56,13 @@ function onOutlineGoto(e: Event) {
 function getCurrentVisibleLine(): number {
   const nodes = document.querySelectorAll<HTMLElement>('.reading-view [data-source-line]');
   for (const node of Array.from(nodes)) {
+    if (node.closest('section.footnotes')) continue;
+    if (
+      (node.tagName === 'UL' || node.tagName === 'OL' || node.tagName === 'BLOCKQUOTE') &&
+      node.querySelector('[data-source-line]')
+    ) {
+      continue;
+    }
     const rect = node.getBoundingClientRect();
     if (rect.bottom >= 70) {
       const n = parseInt(node.getAttribute('data-source-line') || '1', 10);
@@ -89,7 +96,11 @@ function exit() {
 function onDocDblClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null;
   if (!target) return;
-  if (target.closest('button, [role="button"], a, input, select, textarea, .reading-view__controls, .reading-view__footer-hint')) {
+  if (
+    target.closest(
+      'button, [role="button"], a, input, select, textarea, summary, img, .mermaid-block, .plantuml-block, .whiteboard-block, .reading-view__controls, .reading-view__footer-hint',
+    )
+  ) {
     return;
   }
   const blockEl = target.closest('[data-source-line]') as HTMLElement | null;
@@ -101,9 +112,20 @@ function onDocDblClick(e: MouseEvent) {
 }
 
 function onDocKeyDown(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape' || e.key === 'Enter') {
     const activeEl = document.activeElement as HTMLElement | null;
-    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable)) return;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT' ||
+        activeEl.isContentEditable ||
+        (e.key === 'Enter' &&
+          (activeEl.tagName === 'A' || activeEl.tagName === 'BUTTON' || activeEl.tagName === 'SUMMARY')))
+    ) {
+      return;
+    }
     if (document.querySelector('.command-palette, .quick-switcher, .settings-modal, .dialog-backdrop, .modal, .dropdown__menu, [role="dialog"]')) {
       return;
     }
@@ -114,17 +136,48 @@ function onDocKeyDown(e: KeyboardEvent) {
   }
 }
 
+function openSearch() {
+  previewRef.value?.openSearch();
+}
+
+let readingScrollRaf: number | null = null;
 function onScrollCapture(e: Event) {
   const target = e.target as HTMLElement | null;
   if (!target || !target.classList?.contains('preview-host')) return;
-  updateReadingProgress(target);
-  const targetLine = getCurrentVisibleLine();
-  if (tab.value) {
-    tabs.setTabScroll(tab.value.id, targetLine, target.scrollTop);
-  }
+  if (readingScrollRaf != null) return;
+  readingScrollRaf = requestAnimationFrame(() => {
+    readingScrollRaf = null;
+    updateReadingProgress(target);
+    const targetLine = getCurrentVisibleLine();
+    if (tab.value) {
+      tabs.setTabScroll(tab.value.id, targetLine, target.scrollTop);
+    }
+    emit('cursor', targetLine, 1);
+  });
 }
 
+watch(
+  () => tab.value?.id,
+  (newId) => {
+    if (!newId) {
+      readingProgress.value = 0;
+      return;
+    }
+    const saved = tabs.getTabScroll(newId);
+    void nextTick(() => {
+      if (saved?.line && saved.line > 1) {
+        previewRef.value?.scrollToLine(saved.line, false);
+      } else {
+        const el = document.querySelector('.reading-view .preview-host') as HTMLElement | null;
+        if (el) el.scrollTop = saved?.scrollTop ?? 0;
+      }
+      updateReadingProgress();
+    });
+  },
+);
+
 onMounted(() => {
+  window.addEventListener('solomd:preview-search', openSearch);
   window.addEventListener('keydown', onDocKeyDown);
   window.addEventListener('solomd:outline-goto', onOutlineGoto);
   window.addEventListener('scroll', onScrollCapture, { capture: true, passive: true });
@@ -143,6 +196,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (readingScrollRaf != null) cancelAnimationFrame(readingScrollRaf);
+  window.removeEventListener('solomd:preview-search', openSearch);
   window.removeEventListener('keydown', onDocKeyDown);
   window.removeEventListener('solomd:outline-goto', onOutlineGoto);
   window.removeEventListener('scroll', onScrollCapture, { capture: true });
@@ -179,6 +234,7 @@ onBeforeUnmount(() => {
         :source="tab.content"
         :file-path="tab.filePath"
         :tab-id="tab.id"
+        :editable-tables="false"
         skin="reading"
       />
     </div>
@@ -188,7 +244,7 @@ onBeforeUnmount(() => {
 
     <!-- Bottom subtle hint -->
     <div class="reading-view__footer-hint">
-      双击任意段落或按 Enter / Esc 返回实时编辑
+      {{ t('reading.footerHint') }}
     </div>
   </div>
 </template>
@@ -259,16 +315,15 @@ onBeforeUnmount(() => {
 .reading-view__doc :deep(.preview-content--reading) {
   max-width: var(--preview-max-width, 780px);
   margin: 0 auto;
-  padding: calc(32px + var(--tabbar-h, 34px)) 44px 120px;
+  padding: calc(32px + var(--tabbar-h, 34px)) 32px 120px;
   line-height: 1.75;
-  font-size: var(--preview-font-size, 15.5px);
+  font-size: calc(var(--content-font-size, 15px) * 1.2);
   letter-spacing: 0.015em;
-  caret-color: transparent !important;
   user-select: text;
   box-sizing: border-box;
 }
 
-.reading-view__doc :deep(*) {
+.reading-view__doc :deep(*:not(input):not(textarea):not([contenteditable="true"])) {
   caret-color: transparent !important;
 }
 

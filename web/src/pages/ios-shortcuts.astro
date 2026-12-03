@@ -35,17 +35,10 @@ const lang = 'en' as const;
 
       <h2>Before you start (one-time setup)</h2>
       <ol>
-        <li>Open <strong>Catstep MD</strong> on your Mac/Windows/Linux.</li>
-        <li>Go to <strong>Settings → Capture endpoint</strong>.</li>
-        <li>Toggle <strong>Enable</strong> on. Tick <strong>Allow LAN access</strong>.</li>
-        <li>Copy the bearer token. Note your computer's LAN IP
-            (System Settings → Network on macOS).</li>
-        <li>Make sure your phone is on the same Wi-Fi.</li>
+        <li>Open a workspace in Catstep MD. Enable the HTTP capture endpoint in <strong>Settings → AI &amp; Extensions</strong> and copy the token.</li>
+        <li>Enable SSH on the desktop. On the same network, connect from an iPhone SSH client that supports local port forwarding.</li>
+        <li>Forward local port <code>7777</code> on the phone to <code>127.0.0.1:7777</code> on the desktop. Keep the SSH session open while running the shortcuts.</li>
       </ol>
-      <p>
-        That's the entire pairing. The token never leaves your devices —
-        it's stored once in the Shortcut and reused on every run.
-      </p>
 
       <h2>Recipe 1 — Quick capture</h2>
       <p>
@@ -58,12 +51,12 @@ const lang = 'en' as const;
         <li>
           <strong>Get Contents of URL</strong>
           <ul>
-            <li>URL: <code>http://YOUR-LAN-IP:7777/capture</code></li>
+            <li>URL: <code>http://127.0.0.1:7777/capture</code></li>
             <li>Method: <code>POST</code></li>
             <li>Headers: <code>Authorization: Bearer YOUR-TOKEN</code> and <code>Content-Type: application/json</code></li>
             <li>Request body (JSON):
               <ul>
-                <li><code>body</code> → <em>Provided Input</em></li>
+                <li><code>content</code> → <em>Provided Input</em></li>
                 <li><code>title</code> → <code>Quick capture &lt;Current Date&gt;</code></li>
                 <li><code>inbox</code> → <em>true</em></li>
               </ul>
@@ -86,7 +79,7 @@ const lang = 'en' as const;
         <li>
           <strong>Get Contents of URL</strong> with body:
           <ul>
-            <li><code>body</code> → <code>{'\\n- {Provided Input}'}</code></li>
+            <li><code>content</code> → <code>{'\\n- {Provided Input}'}</code></li>
             <li><code>append_path</code> → <code>{'daily/{formatted-date}.md'}</code></li>
           </ul>
         </li>
@@ -96,15 +89,15 @@ const lang = 'en' as const;
       <p>
         Highlight nothing — just hit Share → Catstep MD: Clip URL on a Safari
         page. iOS extracts the article body, converts to markdown,
-        prepends YAML front matter, and POSTs to the inbox.
+        and sends it to the inbox with its title and source URL.
       </p>
       <ol class="steps">
         <li><strong>Get Contents of Web Page</strong> (input: URL).</li>
         <li><strong>Make Rich Text from HTML</strong>.</li>
         <li><strong>Make Markdown from Rich Text</strong>.</li>
         <li><strong>Get Details of Web Page</strong> for URL + title.</li>
-        <li>Build a Text action with the YAML front matter + markdown body.</li>
-        <li><strong>Get Contents of URL</strong> with that text as <code>body</code>.</li>
+        <li>Use the Markdown output as the JSON <code>content</code> field and add the page title and URL as <code>title</code> and <code>url</code>.</li>
+        <li><strong>Get Contents of URL</strong> using the same URL, POST method and headers as recipe 1.</li>
       </ol>
       <p>
         For technical pages with code blocks, the desktop browser
@@ -114,18 +107,8 @@ const lang = 'en' as const;
       </p>
 
       <h2>Privacy</h2>
-      <p>
-        Every Shortcut talks to the URL you typed and only that URL — there
-        is no third-party server, no telemetry, no Apple-side relay. The
-        token authorises a single Catstep MD desktop instance on your LAN.
-        Anyone on the same LAN who guesses the token (it's 32 hex chars)
-        could write to your workspace; rotate the token in
-        Settings → Capture endpoint if you ever share Wi-Fi with people
-        you don't trust.
-      </p>
-      <p>
-        Full protocol: <a href="/security/#capture">/security § capture</a>.
-      </p>
+      <p>The desktop capture endpoint listens on loopback. The shortcut sends its request through SSH and uses the bearer token to write to your open workspace.</p>
+      <p><a href="https://github.com/maobukeai/catstep-md/blob/main/ios-shortcuts/README.md#reaching-the-endpoint">See the SSH setup and complete recipes</a>.</p>
     </article>
   </main>
   <Footer lang={lang} />

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as vue from 'vue';
 import {
   compareSemver,
+  formatUpdateError,
   pickBestAsset,
   synthesizeReleaseAssets,
   resolveMatchedAsset,
@@ -432,7 +433,7 @@ test('download requests and pending listener initialization are single-flight, i
   const native = deferred<string>(); const listener = deferred<void>();
   const h = harness({ listenDelay: listener.promise, invoke: () => native.promise });
   const p = h.module.startUpdateDownload(publishedAsset, '1.0.14', updateInfo);
-  const p2 = h.module.startUpdateDownload({ ...publishedAsset, name: 'other.msi' }, '1.0.15');
+  const p2 = h.module.startUpdateDownload({ ...publishedAsset, name: 'other.msi' }, '1.0.16');
   const init = h.module.initUpdaterEventListener();
   assert.equal(p, p2); assert.equal(h.listenerCount, 1);
   listener.resolve(undefined); await init; await settle();
@@ -462,16 +463,19 @@ test('verification is distinct, cannot install early, and cancelled IPC rejectio
   assert.equal(h.module.sharedUpdaterState.status, 'cancelled');
 });
 
-test('two actual modals and App background completion share exactly one install timer', async () => {
+test('two actual modals and App background completion share exactly one install timer and open the modal', async () => {
   const h = harness();
+  const modalOpen = { value: false };
   h.module.registerUpdateInstallPreparation(() => true);
   h.module.configureAutoInstall({ enabled: () => true });
   mountModal(h); mountModal(h);
   runInNewContext(compile(startupThen), {
     ...h.module, asset: publishedAsset, result: updateInfo, console,
-    toastsStore: { success() {}, error() {} }, tr: (key: string) => key, updateModalOpen: { value: true },
+    toastsStore: { success() {}, error() {} }, tr: (key: string) => key, updateModalOpen: modalOpen,
   });
-  await settle(); await h.clock.advance(2500);
+  await settle();
+  assert.equal(modalOpen.value, true);
+  await h.clock.advance(2500);
   assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
   await h.clock.advance(500);
   assert.deepEqual(h.calls.filter((c) => c.command === 'updater_install_and_restart').map((c) => c.at), [3000]);
@@ -492,7 +496,7 @@ test('actual modal cancels the shared background timer; setting disable and new 
   await h.clock.advance(1000); settings.enabled = false; await h.clock.advance(5000);
   assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
   settings.enabled = true;
-  await h.module.startUpdateDownload({ ...publishedAsset, name: 'next.msi' }, '1.0.15');
+  await h.module.startUpdateDownload({ ...publishedAsset, name: 'next.msi' }, '1.0.16');
   await h.clock.advance(2999);
   assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
   await h.clock.advance(1);
@@ -585,5 +589,18 @@ test('cancel or disable while automatic preparation awaits prevents install and 
     const releasePrepare = h.module.registerUpdateInstallPreparation(() => true); releasePrepare();
     await assert.rejects(h.module.installUpdateAndRestart(), /not ready/);
   }
+});
+
+test('formatUpdateError strips redundant Error prefix and installUpdateAndRestart stores clean installError', async () => {
+  assert.equal(formatUpdateError(new Error('please save')), 'please save');
+  assert.equal(formatUpdateError('Error: something'), 'something');
+  assert.equal(formatUpdateError('plain message'), 'plain message');
+  assert.equal(formatUpdateError(''), 'Unknown error');
+
+  const h = harness();
+  appPreparation(h, { dirty: true });
+  await downloaded(h);
+  await assert.rejects(h.module.installUpdateAndRestart(), /updateSaveBeforeInstall/);
+  assert.equal(h.module.sharedUpdaterState.installError, 'settings.updateSaveBeforeInstall');
 });
 

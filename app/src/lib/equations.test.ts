@@ -184,3 +184,29 @@ test('currency or dollar followed by space is not an inline math delimiter', () 
   assert.equal(findMathSpanAt(doc, doc.indexOf('10')), null);
 });
 
+test('numberEquations handles multi-label align blocks and ignores refs in code', () => {
+  const src = [
+    '$$',
+    '\\begin{align}',
+    'a &= b \\label{eqA} \\\\',
+    'c &= d \\label{eqB}',
+    '\\end{align}',
+    '$$',
+    '',
+    'See \\ref{eqA}, \\eqref{eqB}, and `\\ref{eqA}`.',
+  ].join('\n');
+  const { text, refs } = numberEquations(src);
+  assert.deepEqual(refs, [
+    { label: 'eqA', display: '1' },
+    { label: 'eqB', display: '2' },
+  ]);
+  assert.ok(text.includes('<a id="eq-eqA"></a>'), text);
+  assert.ok(text.includes('<a id="eq-eqB"></a>'), text);
+  assert.ok(text.includes('`\\ref{eqA}`'), text);
+});
+
+test('escaped dollar delimiters are ignored by findMathSpanAt', () => {
+  const doc = 'Cost \\$$ not math \\$$ here';
+  assert.equal(findMathSpanAt(doc, doc.indexOf('not')), null);
+});
+

@@ -34,23 +34,35 @@ function loadMermaid(): Promise<Mermaid> {
   if (!modPromise) {
     modPromise = import('mermaid').then(
       (m) => (m as unknown as { default?: Mermaid }).default ?? (m as unknown as Mermaid),
-    );
+    ).catch((err) => {
+      modPromise = null;
+      throw err;
+    });
   }
   return modPromise;
+}
+
+let mermaidConfigQueue: Promise<unknown> = Promise.resolve();
+
+function initMermaid(mermaid: Mermaid, theme: 'dark' | 'default'): void {
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    suppressErrorRendering: true,
+    theme,
+  });
+  appliedTheme = theme;
 }
 
 /** Record the app theme so the next (or already-running) load initializes with it. */
 export function requestMermaidTheme(theme: string): void {
   pendingTheme = isDarkTheme(theme) ? 'dark' : 'default';
-  // If the chunk is already loaded, apply immediately so concurrent renders
-  // pick up the switch instead of finishing in the old theme.
   if (modPromise) {
     void modPromise.then((mermaid) => {
       if (pendingTheme && pendingTheme !== appliedTheme) {
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: pendingTheme });
-        appliedTheme = pendingTheme;
+        initMermaid(mermaid, pendingTheme);
       }
-    });
+    }).catch(() => {});
   }
 }
 
@@ -59,8 +71,7 @@ export async function getMermaid(): Promise<Mermaid> {
   const mermaid = await loadMermaid();
   const wanted = pendingTheme ?? 'default';
   if (appliedTheme !== wanted) {
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: wanted });
-    appliedTheme = wanted;
+    initMermaid(mermaid, wanted);
   }
   return mermaid;
 }
@@ -71,8 +82,7 @@ export async function getMermaid(): Promise<Mermaid> {
  */
 export async function getMermaidForcedTheme(theme: 'dark' | 'default'): Promise<Mermaid> {
   const mermaid = await loadMermaid();
-  mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme });
-  appliedTheme = theme;
+  initMermaid(mermaid, theme);
   return mermaid;
 }
 
@@ -85,22 +95,33 @@ let mermaidSeqId = 0;
 export async function processMermaidBlocks(container: HTMLElement): Promise<void> {
   const blocks = container.querySelectorAll('pre > code.language-mermaid');
   if (blocks.length === 0) return;
-  const mermaid = await getMermaidForcedTheme('default');
-  for (const block of Array.from(blocks)) {
-    const pre = block.parentElement as HTMLElement | null;
-    if (!pre) continue;
-    const code = (block.textContent || '').trim();
-    const id = `mmd-${++mermaidSeqId}`;
+  const run = mermaidConfigQueue.catch(() => {}).then(async () => {
+    const prevPending = pendingTheme;
+    const mermaid = await getMermaidForcedTheme('default');
     try {
-      const { svg } = await mermaid.render(id, code);
-      const wrap = document.createElement('div');
-      wrap.className = 'mermaid-block';
-      wrap.innerHTML = svg;
-      pre.replaceWith(wrap);
-    } catch (e) {
-      const err = document.createElement('pre');
-      err.textContent = `Mermaid error: ${(e as Error).message}`;
-      pre.replaceWith(err);
+      for (const block of Array.from(blocks)) {
+        const pre = block.parentElement as HTMLElement | null;
+        if (!pre) continue;
+        const code = (block.textContent || '').trim();
+        const id = `mmd-${++mermaidSeqId}`;
+        try {
+          const { svg } = await mermaid.render(id, code);
+          const wrap = document.createElement('div');
+          wrap.className = 'mermaid-block';
+          wrap.innerHTML = svg;
+          pre.replaceWith(wrap);
+        } catch (e) {
+          const err = document.createElement('pre');
+          err.textContent = `Mermaid error: ${(e as Error).message}`;
+          pre.replaceWith(err);
+        }
+      }
+    } finally {
+      if (prevPending && prevPending !== appliedTheme) {
+        initMermaid(mermaid, prevPending);
+      }
     }
-  }
+  });
+  mermaidConfigQueue = run;
+  return run;
 }

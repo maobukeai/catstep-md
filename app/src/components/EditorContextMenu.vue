@@ -89,6 +89,7 @@ function dispatch(act: string, payload?: any) {
 
 // Global click outside / keydown dismiss & keyboard navigation
 function onDocDismiss(e: Event) {
+  if (!props.visible) return;
   const target = e.target as HTMLElement | null;
   if (!target?.closest('.editor-ctx-menu')) {
     emit('close');
@@ -116,10 +117,12 @@ function clearKeyboardFocus() {
 }
 
 function onDocMouseMove() {
+  if (!props.visible) return;
   clearKeyboardFocus();
 }
 
 function onDocKeyDown(e: KeyboardEvent) {
+  if (!props.visible) return;
   if (e.key === 'Escape') {
     if (activeSubmenu.value) {
       e.preventDefault();
@@ -129,7 +132,6 @@ function onDocKeyDown(e: KeyboardEvent) {
     }
     return;
   }
-  if (!props.visible) return;
 
   // Arrow keys navigation and Enter confirmation
   if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Enter'].includes(e.key)) {
@@ -197,6 +199,7 @@ function onDocKeyDown(e: KeyboardEvent) {
 }
 
 function onDocScroll() {
+  if (!props.visible) return;
   emit('close');
 }
 

@@ -75,15 +75,9 @@ const lang = 'zh' as const;
 
         <div class="sync-pillar">
           <span class="sync-pillar__icon">🌐</span>
-          <h2>公开只读分享</h2>
-          <p>
-            命令面板「复制分享链接」，得到 <code>solomd.app/share/?repo=你/笔记&amp;path=note.md</code>。
-            任何人在浏览器里就能阅读 —— 直接从 <code>raw.githubusercontent.com</code> 拉取，
-            DOMPurify 净化，无 猫步 MD 服务器。
-          </p>
-          <p class="sync-pillar__sub">
-            仅支持公开仓库 —— 私有笔记会清晰显示「可能是私有仓库」而不是默默 404。
-          </p>
+          <h2>分享笔记链接</h2>
+          <p>在命令面板选择「复制分享链接」，即可复制当前笔记在远程仓库中的文件链接。</p>
+          <p class="sync-pillar__sub">公开仓库的链接可以直接打开。私有仓库的接收者需要该仓库的访问权限。</p>
         </div>
       </div>
     </section>

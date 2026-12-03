@@ -19,6 +19,7 @@
  */
 
 import { spellcheckCheck } from './commands';
+import { syntaxTree } from '@codemirror/language';
 import { RangeSetBuilder } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
 import {
@@ -82,6 +83,18 @@ const misspelledMark = Decoration.mark({ class: 'cm-misspelled' });
 // Plugin
 // ---------------------------------------------------------------------------
 
+const MAX_SPELLCHECK_CACHE = 500;
+
+function isSpellcheckCodeLine(view: EditorView, lineFrom: number): boolean {
+  try {
+    const node = syntaxTree(view.state).resolveInner(lineFrom, 1);
+    for (let n: typeof node | null = node; n; n = n.parent) {
+      if (n.name === 'FencedCode' || n.name === 'CodeBlock') return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function spellcheckExtension(opts: SpellcheckOptions): Extension {
   const plugin = ViewPlugin.fromClass(
     class {
@@ -90,6 +103,8 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
       private cache = new Map<string, Misspelling[]>();
       private timer: ReturnType<typeof setTimeout> | null = null;
       private destroyed = false;
+      private generation = 0;
+      private readonly onToggle: () => void;
 
       // 显式字段赋值（等价于构造器参数属性）：node --test 的 strip-only
       // 模式不支持参数属性语法，lib 模块需要能被单测直接加载。
@@ -97,10 +112,29 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
 
       constructor(view: EditorView) {
         this.view = view;
+        this.onToggle = () => {
+          this.generation += 1;
+          if (!opts.enabled()) {
+            if (this.decorations.size > 0) {
+              this.decorations = Decoration.none;
+              this.view.requestMeasure();
+            }
+          } else {
+            this.schedule();
+          }
+        };
+        if (typeof window !== 'undefined') {
+          window.addEventListener('solomd:spellcheck-toggle', this.onToggle);
+        }
         this.schedule();
       }
 
       update(update: ViewUpdate) {
+        if (update.docChanged) {
+          this.decorations = this.decorations.map(update.changes);
+          this.generation += 1;
+        }
+        if (update.view.composing) return;
         // Re-spell on doc edits, viewport scroll, or geometry shifts (font
         // resize, panel toggle…). Selection-only changes don't matter.
         if (
@@ -114,9 +148,22 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
 
       destroy() {
         this.destroyed = true;
+        this.generation += 1;
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('solomd:spellcheck-toggle', this.onToggle);
+        }
         if (this.timer) {
           clearTimeout(this.timer);
           this.timer = null;
+        }
+      }
+
+      private setCache(text: string, misses: Misspelling[]) {
+        if (this.cache.has(text)) this.cache.delete(text);
+        this.cache.set(text, misses);
+        if (this.cache.size > MAX_SPELLCHECK_CACHE) {
+          const oldest = this.cache.keys().next().value;
+          if (oldest !== undefined) this.cache.delete(oldest);
         }
       }
 
@@ -124,12 +171,13 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
         if (this.timer) clearTimeout(this.timer);
         this.timer = setTimeout(() => {
           this.timer = null;
-          if (this.destroyed) return;
+          if (this.destroyed || this.view.composing) return;
           void this.recompute();
         }, 300);
       }
 
       private async recompute() {
+        const gen = ++this.generation;
         if (!opts.enabled()) {
           if (this.decorations.size > 0) {
             this.decorations = Decoration.none;
@@ -160,10 +208,11 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
           const line = doc.line(lineNo);
           const text = line.text;
           if (text.length === 0) continue;
+          if (isSpellcheckCodeLine(view, line.from)) continue;
 
           // Cheap pre-filter: skip lines with no Latin letters at all.
           if (!/[A-Za-z]/.test(text)) {
-            this.cache.set(text, []);
+            this.setCache(text, []);
             continue;
           }
 
@@ -183,14 +232,16 @@ export function spellcheckExtension(opts: SpellcheckOptions): Extension {
             } catch {
               misses = [];
             }
-            this.cache.set(text, misses);
-            // Bail out if the editor was destroyed while awaiting.
-            if (this.destroyed) return;
+            this.setCache(text, misses);
+            // Bail out if destroyed or superseded by newer edit while awaiting.
+            if (this.destroyed || gen !== this.generation) return;
           }
           if (misses.length > 0) {
             results.push({ from: line.from, misses });
           }
         }
+
+        if (this.destroyed || gen !== this.generation) return;
 
         // Build decorations in document order. Iterate visible lines sorted
         // ascending so the RangeSetBuilder sees ranges in order.

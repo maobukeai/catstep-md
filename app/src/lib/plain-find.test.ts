@@ -15,6 +15,13 @@ import {
   pickPrevMobileMatch,
 } from './plain-find.ts';
 
+test('literal matches stay in original-text coordinates and never overlap', () => {
+  assert.deepEqual(computePlainMatches('İaaaa.+', 'AA', false), [
+    { start: 1, end: 3 }, { start: 3, end: 5 },
+  ]);
+  assert.deepEqual(computePlainMatches('İaaaa.+', '.+', false), [{ start: 5, end: 7 }]);
+});
+
 // The numbers below mirror Editor.vue's original inline math (runPlainSearch /
 // gotoPlainMatch / replacePlainCurrent / replacePlainAll / onMobileFindAction)
 // before those moved into composables/usePlainFindReplace.

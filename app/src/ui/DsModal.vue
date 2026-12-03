@@ -1,3 +1,7 @@
+<script lang="ts">
+const openModals: symbol[] = [];
+</script>
+
 <script setup lang="ts">
 import { ref, watch, nextTick, onBeforeUnmount } from 'vue';
 
@@ -32,6 +36,7 @@ defineOptions({
 const emit = defineEmits<{ 'update:modelValue': [boolean] }>();
 
 const panelRef = ref<HTMLElement | null>(null);
+const modalId = Symbol();
 let lastFocused: HTMLElement | null = null;
 
 function close() {
@@ -48,6 +53,7 @@ function focusables(): HTMLElement[] {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (openModals[openModals.length - 1] !== modalId || e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
@@ -77,28 +83,37 @@ function onBackdrop() {
   if (props.closeOnBackdrop) close();
 }
 
+function releaseFocus() {
+  const index = openModals.indexOf(modalId);
+  if (index === -1) return;
+  const wasTop = index === openModals.length - 1;
+  openModals.splice(index, 1);
+  document.removeEventListener('keydown', onKeydown, true);
+  if (wasTop && lastFocused?.isConnected) lastFocused.focus({ preventScroll: true });
+  lastFocused = null;
+}
+
 watch(
   () => props.modelValue,
   async (open) => {
     if (open) {
+      openModals.push(modalId);
       lastFocused = document.activeElement as HTMLElement;
       document.addEventListener('keydown', onKeydown, true);
       await nextTick();
+      if (openModals[openModals.length - 1] !== modalId) return;
       const bodyFocusable = panelRef.value?.querySelector<HTMLElement>(
         '.ds-modal__body .settings__nav-item--active, .ds-modal__body a[href], .ds-modal__body button:not([disabled]):not(.ds-modal__close), .ds-modal__body textarea, .ds-modal__body input, .ds-modal__body select'
       );
       (bodyFocusable ?? panelRef.value)?.focus({ preventScroll: true });
     } else {
-      document.removeEventListener('keydown', onKeydown, true);
-      lastFocused?.focus?.();
-      lastFocused = null;
+      releaseFocus();
     }
   },
+  { immediate: true },
 );
 
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown, true);
-});
+onBeforeUnmount(releaseFocus);
 </script>
 
 <template>

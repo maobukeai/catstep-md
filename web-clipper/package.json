@@ -11,7 +11,7 @@
     "build:chrome": "node scripts/build.mjs chrome",
     "build:firefox": "node scripts/build.mjs firefox",
     "sign:firefox": "pnpm build:firefox && npx --yes web-ext sign --channel=unlisted --source-dir=dist/firefox --artifacts-dir=web-ext-artifacts",
-    "package": "node scripts/build.mjs && node scripts/package.mjs",
+    "package": "node scripts/build.mjs",
     "smoke": "bash scripts/smoke-test.sh",
     "test:markdown": "node scripts/test-markdown.mjs",
     "typecheck": "tsc --noEmit",

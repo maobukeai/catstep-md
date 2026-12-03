@@ -35,6 +35,8 @@ export interface HeadingFoldOptions {
   /** Label for the placeholder that replaces a folded section, e.g.
    *  `(n) => \`⋯ ${n} lines\``. */
   placeholderLabel?: (lines: number) => string;
+  /** Accessible aria-label for the gutter chevron. */
+  foldAriaLabel?: (open: boolean) => string;
   /** Show the fold arrows in the gutter. Defaults to true. */
   gutter?: boolean;
 }
@@ -46,7 +48,22 @@ function headingsOf(state: EditorState) {
   const key = state.doc as unknown as object;
   let cached = headingCache.get(key);
   if (!cached) {
-    cached = scanHeadings(state.doc.toString());
+    let raw = scanHeadings(state.doc.toString());
+    if (state.doc.lines >= 2 && state.doc.line(1).text.trim() === '---') {
+      const limit = Math.min(state.doc.lines, 120);
+      let fmEnd0 = -1;
+      for (let i = 2; i <= limit; i += 1) {
+        const trimmed = state.doc.line(i).text.trim();
+        if (trimmed === '---' || trimmed === '...') {
+          fmEnd0 = i - 1;
+          break;
+        }
+      }
+      if (fmEnd0 > 0) {
+        raw = raw.filter((h) => h.line > fmEnd0);
+      }
+    }
+    cached = raw;
     headingCache.set(key, cached);
   }
   return cached;
@@ -54,11 +71,20 @@ function headingsOf(state: EditorState) {
 
 /** The range CodeMirror would fold for the heading on `line0` (0-based), or
  *  null when that heading has nothing under it. */
-function rangeForHeadingLine(state: EditorState, line0: number): FoldRange | null {
+function rangeForHeadingLine(
+  state: EditorState,
+  line0: number,
+  knownEndLine0?: number,
+): FoldRange | null {
   if (line0 < 0 || line0 >= state.doc.lines) return null;
   const line = state.doc.line(line0 + 1);
   const canonical = foldable(state, line.from, line.to);
   if (canonical) return canonical;
+  if (knownEndLine0 !== undefined) {
+    if (knownEndLine0 <= line0 || knownEndLine0 >= state.doc.lines) return null;
+    const to = state.doc.line(knownEndLine0 + 1).to;
+    return to > line.to ? { from: line.to, to } : null;
+  }
   // The syntax tree may not reach this far yet (CodeMirror parses lazily), so
   // fall back to the text scan rather than silently skipping the section.
   return foldRangeAtLine(state.doc.toString(), line0);
@@ -117,7 +143,7 @@ export function toggleHeadingFoldAtCursor(view: EditorView): boolean {
     .filter((h) => h.foldable && h.line <= cursorLine && cursorLine <= h.endLine)
     .pop();
   if (!enclosing) return false;
-  const range = rangeForHeadingLine(state, enclosing.line);
+  const range = rangeForHeadingLine(state, enclosing.line, enclosing.endLine);
   return range ? applyFolds(view, [range]) : false;
 }
 
@@ -126,7 +152,7 @@ export function foldAllHeadings(view: EditorView): boolean {
   forceParsing(view, view.state.doc.length, 300);
   const ranges = headingsOf(view.state)
     .filter((h) => h.foldable)
-    .map((h) => rangeForHeadingLine(view.state, h.line))
+    .map((h) => rangeForHeadingLine(view.state, h.line, h.endLine))
     .filter((r): r is FoldRange => !!r);
   return applyFolds(view, ranges);
 }
@@ -141,18 +167,28 @@ export function unfoldAllFolds(view: EditorView): boolean {
  * folded, shallower ones stay open. Level 1 collapses the whole outline.
  */
 export function foldHeadingsToLevel(view: EditorView, level: number): boolean {
-  unfoldAll(view);
   forceParsing(view, view.state.doc.length, 300);
+  const existing: FoldRange[] = [];
+  foldedRanges(view.state).between(0, view.state.doc.length, (from, to) => {
+    existing.push({ from, to });
+  });
   const ranges = headingsOf(view.state)
     .filter((h) => h.foldable && h.level >= level)
-    .map((h) => rangeForHeadingLine(view.state, h.line))
-    .filter((r): r is FoldRange => !!r);
-  return applyFolds(view, ranges);
+    .map((h) => rangeForHeadingLine(view.state, h.line, h.endLine))
+    .filter((r): r is FoldRange => !!r && r.to > r.from);
+  const effects = [
+    ...existing.map((r) => unfoldEffect.of(r)),
+    ...ranges.map((r) => foldEffect.of(r)),
+  ];
+  if (!effects.length) return false;
+  view.dispatch({ effects });
+  return true;
 }
 
 /** The fold state, gutter and default fold keymap. */
 export function headingFoldExtension(opts: HeadingFoldOptions = {}): Extension {
   const label = opts.placeholderLabel ?? ((n: number) => `⋯ ${n} lines`);
+  const ariaLabel = opts.foldAriaLabel ?? ((open: boolean) => (open ? 'Collapse section' : 'Expand section'));
   return [
     codeFolding({
       preparePlaceholder: (state, range) => ({
@@ -176,7 +212,7 @@ export function headingFoldExtension(opts: HeadingFoldOptions = {}): Extension {
             markerDOM: (open) => {
               const span = document.createElement('span');
               span.className = 'cm-fold-marker ' + (open ? 'cm-fold-marker--open' : 'cm-fold-marker--closed');
-              span.setAttribute('aria-label', open ? '折叠' : '展开');
+              span.setAttribute('aria-label', ariaLabel(open));
               span.innerHTML = open
                 ? '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>'
                 : '<svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/></svg>';

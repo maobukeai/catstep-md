@@ -4,6 +4,7 @@ import PaneTabBar from './PaneTabBar.vue';
 import PaneContent from './PaneContent.vue';
 import { useTabsStore } from '../stores/tabs';
 import { useTilesStore } from '../stores/tiles';
+import { useI18n } from '../i18n';
 import type { SplitDirection } from '../types';
 
 const props = defineProps<{
@@ -19,6 +20,7 @@ const emit = defineEmits<{
 
 const tabs = useTabsStore();
 const tiles = useTilesStore();
+const { t } = useI18n();
 
 const activeTab = computed(() => tabs.tabs.find((t) => t.id === props.activeTabId));
 const paneContentRef = ref<InstanceType<typeof PaneContent> | null>(null);
@@ -90,7 +92,7 @@ function onSelection(text: string) {
           <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
           <line x1="12" y1="3" x2="12" y2="21" />
         </svg>
-        <span>释放以向右分屏</span>
+        <span>{{ t('tabs.dropSplitRight') }}</span>
       </div>
     </div>
     <div class="drop-zone drop-zone--vertical" v-if="dropZone === 'vertical'">
@@ -99,7 +101,7 @@ function onSelection(text: string) {
           <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
           <line x1="3" y1="12" x2="21" y2="12" />
         </svg>
-        <span>释放以向下分屏</span>
+        <span>{{ t('tabs.dropSplitDown') }}</span>
       </div>
     </div>
   </div>
@@ -134,11 +136,9 @@ function onSelection(text: string) {
 @keyframes paneDepthIn {
   from {
     opacity: 0.92;
-    transform: scale(0.994);
   }
   to {
     opacity: 1;
-    transform: scale(1);
   }
 }
 

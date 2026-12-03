@@ -9,8 +9,7 @@
 //!
 //! `search_replace` is the destructive sibling: it re-walks the same
 //! candidate set, rewrites every file that contains a match through the
-//! shared detection + atomic-write pipeline (`read_text_detected` →
-//! `atomic_write_encoded`, so legacy-encoded notes keep their encoding and
+//! shared locked edit pipeline (`edit_note_text`, so legacy-encoded notes keep their encoding and
 //! BOM), and reports a files-changed / replacements summary.
 //!
 //! This module is intentionally self-contained: register the commands from
@@ -146,11 +145,7 @@ pub fn search_in_dir_scoped(
     // `max_results` matches and nothing left over stays `false`.
     let mut truncated = false;
 
-    // The candidate set is materialized up-front (path walk only — no file
-    // reads) so search and replace share one walker. The extra walk cost is
-    // milliseconds on a vault-sized tree, and search still stops early once
-    // `max_results` hits are in hand.
-    for path in collect_files(Path::new(&root), path_filter) {
+    for path in matching_files(Path::new(&root), path_filter) {
         if hits.len() >= max_results {
             truncated = true;
             break;
@@ -173,7 +168,7 @@ pub fn search_in_dir_scoped(
                 truncated = true;
                 break;
             }
-            if !matcher.find_spans(line).is_empty() {
+            if matcher.re.is_match(line) {
                 // Cap snippet length so a single giant line can't blow up the IPC payload.
                 let snippet: String = line.chars().take(200).collect();
                 hits.push(SearchHit {
@@ -238,33 +233,18 @@ pub fn search_replace_inner(
     let mut replacements = 0usize;
     let mut errors: Vec<String> = Vec::new();
 
-    for path in collect_files(Path::new(&root), path_filter) {
-        let det = match super::commands::read_text_detected(&path) {
-            Ok(d) => d,
-            Err(e) => {
-                errors.push(format!("{}: {e}", path.display()));
-                continue;
-            }
-        };
-        if det.had_errors {
-            // Lossy decode — persisting would enshrine mojibake. The
-            // contract on `DetectedText` says callers that PERSIST must
-            // refuse; record it and move on to the rest of the batch.
-            errors.push(format!("{}: undecodable bytes, skipped", path.display()));
-            continue;
-        }
-        let (next, n) = replace_preserving_eol(&det.content, &matcher, &replacement);
-        if n == 0 {
-            continue;
-        }
-        // Write back in the encoding the file was FOUND in (BOM included),
-        // through the same temp + fsync + rename overwrite as every other
-        // user-facing write.
-        match super::commands::atomic_write_encoded(&path, &next, &det.encoding, det.had_bom) {
-            Ok(()) => {
+    for path in matching_files(Path::new(&root), path_filter) {
+        let result = super::commands::edit_note_text(&path, |original| {
+            let (next, count) = replace_preserving_eol(original, &matcher, &replacement);
+            let changed = next != original;
+            Ok((next, (count, changed)))
+        });
+        match result {
+            Ok((_, (n, true))) => {
                 files_changed += 1;
                 replacements += n;
             }
+            Ok(_) => {}
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
     }
@@ -294,33 +274,41 @@ pub struct Matcher {
 
 impl Matcher {
     /// Byte-offset spans of every non-overlapping match in `text`.
+    #[allow(dead_code)]
     pub fn find_spans(&self, text: &str) -> Vec<(usize, usize)> {
         self.re.find_iter(text).map(|m| (m.start(), m.end())).collect()
     }
 
     /// Replace every match in `text`; returns the new text and how many
     /// replacements were made.
+    #[allow(dead_code)]
     pub fn replace_in_text(&self, text: &str, replacement: &str) -> (String, usize) {
-        let count = self.re.find_iter(text).count();
-        if count == 0 {
-            return (text.to_string(), 0);
-        }
+        let mut out = String::with_capacity(text.len());
+        let count = self.append_replaced(&mut out, text, replacement);
+        (out, count)
+    }
+
+    fn append_replaced(&self, out: &mut String, text: &str, replacement: &str) -> usize {
+        let mut last = 0;
+        let mut count = 0;
         if self.regex_mode {
-            let out = self.re.replace_all(text, replacement).into_owned();
-            (out, count)
-        } else {
-            // Manual splice: regex-lite's replace_all would expand `$` in a
-            // literal replacement — a note containing "$&" must survive.
-            let mut out = String::with_capacity(text.len());
-            let mut last = 0usize;
-            for (s, e) in self.find_spans(text) {
-                out.push_str(&text[last..s]);
-                out.push_str(replacement);
-                last = e;
+            for captures in self.re.captures_iter(text) {
+                let matched = captures.get(0).expect("capture zero is the whole match");
+                out.push_str(&text[last..matched.start()]);
+                captures.expand(replacement, out);
+                last = matched.end();
+                count += 1;
             }
-            out.push_str(&text[last..]);
-            (out, count)
+        } else {
+            for matched in self.re.find_iter(text) {
+                out.push_str(&text[last..matched.start()]);
+                out.push_str(replacement);
+                last = matched.end();
+                count += 1;
+            }
         }
+        out.push_str(&text[last..]);
+        count
     }
 }
 
@@ -377,9 +365,7 @@ fn replace_preserving_eol(content: &str, matcher: &Matcher, replacement: &str) -
             },
             None => (line_with, ""),
         };
-        let (new_body, n) = matcher.replace_in_text(body, replacement);
-        total += n;
-        out.push_str(&new_body);
+        total += matcher.append_replaced(&mut out, body, replacement);
         out.push_str(eol);
     }
     (out, total)
@@ -391,20 +377,23 @@ fn replace_preserving_eol(content: &str, matcher: &Matcher, replacement: &str) -
 
 /// Walk `root` once and return every allowed text file whose workspace-
 /// relative path passes `path_filter` (`None` / blank = everything).
-fn collect_files(root: &Path, path_filter: Option<&str>) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn matching_files<'a>(
+    root: &'a Path,
+    path_filter: Option<&str>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let path_matches = path_filter
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(compile_path_filter);
     let walker = WalkDir::new(root).follow_links(false).into_iter();
-    for entry in walker.filter_entry(|e| {
+    walker.filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
         // Skip dotfiles/dotdirs and the explicit deny-list.
-        !name.starts_with('.') && !SKIP_DIRS.iter().any(|d| name == *d)
-    }) {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
+        e.depth() == 0 || (!name.starts_with('.') && !SKIP_DIRS.iter().any(|d| name == *d))
+    }).filter_map(move |result| {
+        let entry = result.ok()?;
         if !entry.file_type().is_file() {
-            continue;
+            return None;
         }
         let path = entry.path();
         let ext = path
@@ -415,9 +404,9 @@ fn collect_files(root: &Path, path_filter: Option<&str>) -> Vec<PathBuf> {
             .map(|e| ALLOWED_EXT.contains(&e.as_str()))
             .unwrap_or(false)
         {
-            continue;
+            return None;
         }
-        if let Some(f) = path_filter {
+        if let Some(matches) = &path_matches {
             // Normalize to `/` so a filter typed as `docs/` matches on
             // Windows too, where walkdir hands back `\`.
             let rel = path
@@ -425,13 +414,12 @@ fn collect_files(root: &Path, path_filter: Option<&str>) -> Vec<PathBuf> {
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if !path_matches(&rel, f) {
-                continue;
+            if !matches(&rel) {
+                return None;
             }
         }
-        out.push(path.to_path_buf());
-    }
-    out
+        Some(entry.into_path())
+    })
 }
 
 /// Path-filter matching. A plain substring (`docs/`) matches case-
@@ -440,22 +428,18 @@ fn collect_files(root: &Path, path_filter: Option<&str>) -> Vec<PathBuf> {
 /// whole relative path, with `*` allowed to cross `/` (so `*.md` reaches
 /// nested folders). An unparseable glob matches nothing — better a silent
 /// empty result than a half-understood filter on a destructive pass.
-fn path_matches(rel: &str, filter: &str) -> bool {
-    let f = filter.trim();
-    if f.is_empty() {
-        return true;
-    }
+fn compile_path_filter(f: &str) -> Box<dyn Fn(&str) -> bool> {
     if f.contains('*') || f.contains('?') {
         let glob = GlobBuilder::new(f)
             .case_insensitive(true)
             .literal_separator(false)
-            .build();
-        return match glob {
-            Ok(g) => g.compile_matcher().is_match(rel),
-            Err(_) => false,
-        };
+            .build()
+            .ok()
+            .map(|g| g.compile_matcher());
+        return Box::new(move |rel| glob.as_ref().is_some_and(|g| g.is_match(rel)));
     }
-    rel.to_lowercase().contains(&f.to_lowercase())
+    let substring = f.to_lowercase();
+    Box::new(move |rel| rel.to_lowercase().contains(&substring))
 }
 
 #[cfg(test)]
@@ -572,6 +556,7 @@ mod matcher_tests {
 
     #[test]
     fn path_filter_substring_and_glob() {
+        let path_matches = |path: &str, filter: &str| compile_path_filter(filter)(path);
         assert!(path_matches("docs/notes/a.md", "docs/"));
         assert!(!path_matches("src/a.md", "docs/"));
         assert!(path_matches("docs/a.md", "*.MD"));

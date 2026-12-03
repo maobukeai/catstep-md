@@ -10,7 +10,8 @@
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useWorkspaceStore } from '../stores/workspace';
-import { useRecentEditsStore } from '../stores/recentEdits';
+import { scorePath, useRecentEditsStore } from '../stores/recentEdits';
+import { notePathKey } from '../lib/note-document';
 import { useTabsStore } from '../stores/tabs';
 import { useFiles } from '../composables/useFiles';
 import { useI18n } from '../i18n';
@@ -32,8 +33,16 @@ const TOP_N = 50;
 
 const openTabPaths = computed(() => tabs.tabs.map((tab) => tab.filePath).filter((p): p is string => !!p));
 
-const results = computed<string[]>(() => {
-  return recentEdits.topN(TOP_N, query.value, workspace.recentFiles, openTabPaths.value);
+const results = computed(() => {
+  if (!props.open) return [];
+  const q = query.value.trim();
+  const paths = recentEdits.topN(TOP_N, q, workspace.recentFiles, openTabPaths.value);
+  const files = paths.map((path) => ({ key: path, name: basename(path), path, tabId: '' }));
+  const drafts = tabs.tabs
+    .filter((tab) => !tab.filePath && scorePath(q, tab.fileName) !== null)
+    .map((tab) => ({ key: tab.id, name: tab.fileName, path: '', tabId: tab.id }));
+  // Reserve room for each draft even when the recent-file list is full.
+  return [...files.slice(0, Math.max(0, TOP_N - drafts.length)), ...drafts].slice(0, TOP_N);
 });
 
 function basename(path: string): string {
@@ -57,6 +66,7 @@ watch(
       inputRef.value?.select();
     }
   },
+  { immediate: true },
 );
 
 watch(results, () => {
@@ -114,18 +124,20 @@ watch(
 onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true));
 
 async function openIdx(i: number) {
-  const path = results.value[i];
-  if (!path) return;
+  const row = results.value[i];
+  if (!row) return;
   emit('close');
   // If the path matches an already-open tab, just activate it instead of
   // re-reading from disk (which would also push it to a new window when
   // the "open in new window" setting is on — wrong behavior for ⌘P).
-  const existing = tabs.tabs.find((tab) => tab.filePath === path);
+  const existing = tabs.tabs.find((tab) => row.tabId
+    ? tab.id === row.tabId
+    : tab.filePath && notePathKey(tab.filePath) === notePathKey(row.path));
   if (existing) {
-    tabs.activeId = existing.id;
+    tabs.activate(existing.id);
     return;
   }
-  await files.openPath(path, { bypassNewWindow: true });
+  if (row.path) await files.openPath(row.path, { bypassNewWindow: true });
 }
 </script>
 
@@ -159,8 +171,8 @@ async function openIdx(i: number) {
             class="quick-switcher__list"
           >
             <li
-              v-for="(path, i) in results"
-              :key="path"
+              v-for="(row, i) in results"
+              :key="row.key"
               class="quick-switcher__item"
               :class="{ 'quick-switcher__item--active': i === selectedIdx }"
               @click="openIdx(i)"
@@ -172,8 +184,8 @@ async function openIdx(i: number) {
                   <polyline points="9 2 9 6 13 6" />
                 </svg>
               </span>
-              <span class="quick-switcher__name">{{ basename(path) }}</span>
-              <span v-if="dirname(path)" class="quick-switcher__path">{{ dirname(path) }}</span>
+              <span class="quick-switcher__name">{{ row.name }}</span>
+              <span v-if="dirname(row.path)" class="quick-switcher__path">{{ dirname(row.path) }}</span>
             </li>
           </ul>
           <div class="quick-switcher__empty" v-else>

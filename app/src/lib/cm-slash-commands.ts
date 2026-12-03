@@ -159,6 +159,21 @@ function emptyHintFor(query: string): string {
   );
 }
 
+function localizedFilterBlocks(blocks: SlashBlock[], query: string): SlashBlock[] {
+  const base = filterBlocks(blocks, query);
+  if (!query) return base;
+  const q = query.toLowerCase();
+  const seen = new Set(base.map((b) => b.id));
+  const extra: SlashBlock[] = [];
+  for (const b of blocks) {
+    if (seen.has(b.id)) continue;
+    if (labelOf(b).toLowerCase().includes(q) || hintOf(b).toLowerCase().includes(q)) {
+      extra.push(b);
+    }
+  }
+  return [...base, ...extra];
+}
+
 function renderPopup(view: EditorView, initial: SlashState): TooltipView {
   const root = document.createElement('div');
   root.className = 'cm-slash-popup';
@@ -228,7 +243,7 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
         // selection — the "mouse hover updates selection" UX users
         // expect. (Same fix applied to CommandPalette.vue in f5f47a8.)
         const cur = view.state.field(slashStateField, false);
-        if (!cur) return;
+        if (!cur || cur.selectedIndex === i) return;
         view.dispatch({
           effects: setSlashState.of({ ...cur, selectedIndex: i }),
         });
@@ -254,7 +269,7 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
   };
 
   const repaint = (s: SlashState) => {
-    const filtered = filterBlocks(SLASH_BLOCKS, s.query);
+    const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
     const clamped = clampIndex(s.selectedIndex, filtered.length);
     const queryChanged = s.query !== lastQuery;
     const indexChanged = clamped !== lastSelectedIndex;
@@ -361,6 +376,8 @@ function makeUpdateListener(config: SlashCommandsConfig) {
   return EditorView.updateListener.of((u) => {
     if (!u.docChanged) return;
     if (!config.enabled()) return;
+    if (u.view.composing) return;
+    if (!u.transactions.some((tr) => tr.isUserEvent('input.type'))) return;
 
     const cur = u.state.field(slashStateField, false);
     if (cur) return; // already open — the StateField update path handles refinement
@@ -399,7 +416,7 @@ function makeUpdateListener(config: SlashCommandsConfig) {
 function navigate(view: EditorView, delta: number): boolean {
   const s = view.state.field(slashStateField, false);
   if (!s) return false;
-  const filtered = filterBlocks(SLASH_BLOCKS, s.query);
+  const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
   if (filtered.length === 0) return true; // swallow but no-op
   const next = (s.selectedIndex + delta + filtered.length) % filtered.length;
   view.dispatch({ effects: setSlashState.of({ ...s, selectedIndex: next }) });
@@ -416,8 +433,11 @@ function dismissPopup(view: EditorView): boolean {
 function commitSelected(view: EditorView): boolean {
   const s = view.state.field(slashStateField, false);
   if (!s) return false;
-  const filtered = filterBlocks(SLASH_BLOCKS, s.query);
-  if (filtered.length === 0) return true; // swallow Enter so we don't insert a newline
+  const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
+  if (filtered.length === 0) {
+    view.dispatch({ effects: setSlashState.of(null) });
+    return false;
+  }
   const block = filtered[clampIndex(s.selectedIndex, filtered.length)];
   insertBlock(view, s, block);
   return true;

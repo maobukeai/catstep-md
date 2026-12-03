@@ -385,7 +385,7 @@ interface GitHubReleaseJson {
 /** Fetch latest release info from GitHub official Releases API */
 async function fetchFromGitHubApi(): Promise<UpdateResult | null> {
   try {
-    const current = await getVersion().catch(() => '1.0.15');
+    const current = await getVersion().catch(() => '1.0.16');
     const res = await fetch(GITHUB_API_URL, {
       cache: 'no-store',
       signal: AbortSignal.timeout(3500),
@@ -431,7 +431,7 @@ async function fetchFromGitHubApi(): Promise<UpdateResult | null> {
 /** Fetch latest release by following GitHub's web release redirect (fallback) */
 async function fetchFromGitHubWebRedirect(): Promise<UpdateResult | null> {
   try {
-    const current = await getVersion().catch(() => '1.0.15');
+    const current = await getVersion().catch(() => '1.0.16');
     const res = await fetch(LATEST_RELEASE_PAGE, {
       cache: 'no-store',
       redirect: 'follow',
@@ -465,7 +465,7 @@ async function fetchFromGitHubWebRedirect(): Promise<UpdateResult | null> {
 }
 
 export async function checkForUpdate(): Promise<UpdateResult> {
-  const current = await getVersion().catch(() => '1.0.15');
+  const current = await getVersion().catch(() => '1.0.16');
   if (MAS_BUILD) {
     return { current, latest: null, hasUpdate: false, url: '', error: false };
   }
@@ -585,6 +585,12 @@ export function configureAutoInstall(policy: AutoInstallPolicy): () => void {
   };
 }
 
+/** Strip redundant `Error: ` wrapper from thrown Error/IPC strings for UI display. */
+export function formatUpdateError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  return raw.replace(/^Error:\s*/i, '').trim() || 'Unknown error';
+}
+
 /** Start one download, coalescing all modal/background requests until it settles. */
 export function startUpdateDownload(asset: ReleaseAsset, version: string, updateInfo?: UpdateResult): Promise<string> {
   if (downloadPromise) return downloadPromise;
@@ -629,7 +635,7 @@ export function startUpdateDownload(asset: ReleaseAsset, version: string, update
         sharedUpdaterState.error = null;
       } else {
         sharedUpdaterState.status = 'error';
-        sharedUpdaterState.error = String(e);
+        sharedUpdaterState.error = formatUpdateError(e);
       }
       throw e;
     } finally {
@@ -698,7 +704,7 @@ export function installUpdateAndRestart(
     } catch (error) {
       sharedUpdaterState.isInstalling = false;
       sharedUpdaterState.status = 'completed';
-      sharedUpdaterState.installError = String(error);
+      sharedUpdaterState.installError = formatUpdateError(error);
       throw error;
     } finally {
       installPromise = null;

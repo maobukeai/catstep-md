@@ -59,7 +59,39 @@ export function findHtmlBlockEnd(
  * scanners never match tags/marks inside `` `code` ``.
  */
 export function maskInlineCode(line: string): string {
-  return line.replace(/`+[^`]*`+/g, (m) => ' '.repeat(m.length));
+  const chars = line.split('');
+  const n = chars.length;
+  let i = 0;
+  while (i < n) {
+    if (chars[i] !== '`') {
+      i++;
+      continue;
+    }
+    let len = 1;
+    while (i + len < n && chars[i + len] === '`') len++;
+    let j = i + len;
+    let close = -1;
+    while (j < n) {
+      if (chars[j] === '`') {
+        let len2 = 1;
+        while (j + len2 < n && chars[j + len2] === '`') len2++;
+        if (len2 === len) {
+          close = j + len2;
+          break;
+        }
+        j += len2;
+      } else {
+        j++;
+      }
+    }
+    if (close >= 0) {
+      for (let k = i; k < close; k++) chars[k] = ' ';
+      i = close;
+    } else {
+      i += len;
+    }
+  }
+  return chars.join('');
 }
 
 export interface LiveMarkSpan {
@@ -76,6 +108,12 @@ export interface LiveMarkSpan {
 // edit hides the markers and styles the span the same way (#199).
 const MARK_SPAN_RE = /==([^\s=](?:[^=\n]*?[^\s=])?)==(?!=)/g;
 
+function isEscapedAt(line: string, index: number): boolean {
+  let bs = 0;
+  for (let i = index - 1; i >= 0 && line[i] === '\\'; i--) bs++;
+  return bs % 2 === 1;
+}
+
 /** Find `==highlight==` spans that begin and end on one line. */
 export function findMarkSpans(line: string): LiveMarkSpan[] {
   const spans: LiveMarkSpan[] = [];
@@ -84,6 +122,10 @@ export function findMarkSpans(line: string): LiveMarkSpan[] {
   while ((match = MARK_SPAN_RE.exec(line)) !== null) {
     const start = match.index;
     const end = start + match[0].length;
+    if (isEscapedAt(line, start) || isEscapedAt(line, end - 2)) continue;
+    // Skip `==` inside URLs / query strings (e.g. `https://x.com?a==1&b==2`)
+    const before = line.slice(Math.max(0, start - 64), start);
+    if (/https?:\/\/\S*$/i.test(before)) continue;
     spans.push({
       openFrom: start,
       openTo: start + 2,

@@ -42,6 +42,7 @@ struct ServerState {
     /// argument resolve to it (back-compat with single-workspace clients).
     workspaces: Vec<(String, PathBuf)>,
     allow_write: bool,
+    note_writer: tokio::sync::Mutex<()>,
 }
 
 impl SoloMdServer {
@@ -56,6 +57,7 @@ impl SoloMdServer {
             inner: Arc::new(ServerState {
                 workspaces,
                 allow_write,
+                note_writer: tokio::sync::Mutex::new(()),
             }),
             tool_router: Self::tool_router(),
         }
@@ -386,16 +388,14 @@ impl SoloMdServer {
             None => workspace.to_path_buf(),
         };
 
-        let mut metas: Vec<NoteMeta> = Vec::new();
-        for path in workspace::walk_markdown_files(&folder) {
-            match workspace::scan_meta(&path) {
-                Ok(m) => metas.push(m),
-                Err(e) => debug!("scan_meta failed for {}: {}", path.display(), e),
-            }
-            if metas.len() >= limit {
-                break;
-            }
-        }
+        let mut metas: Vec<NoteMeta> = workspace::walk_markdown_files(&folder)
+            .filter_map(|path| {
+                workspace::scan_meta(&path)
+                    .inspect_err(|e| debug!("scan_meta failed for {}: {}", path.display(), e))
+                    .ok()
+            })
+            .take(limit)
+            .collect();
         metas.sort_by_key(|m| std::cmp::Reverse(m.mtime));
         let json = serde_json::json!({ "notes": metas, "count": metas.len() });
         Ok(CallToolResult::success(vec![
@@ -440,7 +440,9 @@ impl SoloMdServer {
         let mode = args.0.mode.as_deref().unwrap_or("literal");
         let limit = args.0.limit.unwrap_or(200).min(1000) as usize;
         let regex = matches!(mode, "regex");
-        let hits = if has_rg().await {
+        let hits = if limit == 0 {
+            Ok(Vec::new())
+        } else if has_rg().await {
             search_with_rg(workspace, &args.0.query, regex, limit).await
         } else {
             search_native(workspace, &args.0.query, regex, limit)
@@ -474,20 +476,15 @@ impl SoloMdServer {
                 Ok(n) => n,
                 Err(_) => continue,
             };
-            for link in &note.wikilinks {
-                if link.target.to_lowercase() == needle {
-                    let from_name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    out.push(BacklinkRef {
-                        from_path: path.to_string_lossy().to_string(),
-                        from_name,
-                        line: link.line,
-                        context: workspace::read_context(&path, link.line),
-                    });
-                }
+            let mut lines = None;
+            for link in note.wikilinks.iter().filter(|link| link.target.to_lowercase() == needle) {
+                let lines = lines.get_or_insert_with(|| note.content.lines().collect::<Vec<_>>());
+                out.push(BacklinkRef {
+                    from_path: note.path.clone(),
+                    from_name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    line: link.line,
+                    context: workspace::line_context(lines, link.line),
+                });
             }
         }
         out.sort_by(|a, b| a.from_name.cmp(&b.from_name));
@@ -556,16 +553,17 @@ impl SoloMdServer {
         let want_done = args.0.done;
         let mut out: Vec<serde_json::Value> = Vec::new();
         for path in workspace::walk_markdown_files(workspace) {
-            let note = match workspace::read_full(&path) {
+            let note = match crate::encoding::read_text_detected(&path) {
                 Ok(n) => n,
                 Err(_) => continue,
             };
+            let path = safety::strip_unc_prefix(path);
             for task in workspace::extract_tasks(&note.content) {
                 if want_done.is_some_and(|w| w != task.done) {
                     continue;
                 }
                 out.push(serde_json::json!({
-                    "file": note.path,
+                    "file": path.to_string_lossy(),
                     "line": task.line,
                     "done": task.done,
                     "text": task.text,
@@ -598,8 +596,8 @@ impl SoloMdServer {
         let raw = crate::encoding::read_text_detected(&path)
             .map_err(|e| McpError::internal_error(e, None))?
             .content;
-        let (_fm, body) = workspace::split_front_matter(&raw);
-        let headings: Vec<HeadingRef> = workspace::extract_headings(body);
+        let (_fm, body, offset) = workspace::split_front_matter(&raw);
+        let headings: Vec<HeadingRef> = workspace::extract_headings(body, offset);
         Ok(CallToolResult::success(vec![
             Content::json(serde_json::json!({ "outline": headings }))
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?
@@ -627,18 +625,16 @@ impl SoloMdServer {
         let path = safety::resolve_in(workspace, &args.0.path, false)
             .map_err(|e| McpError::invalid_params(e, None))?;
         let allow_overwrite = args.0.allow_overwrite.unwrap_or(false);
-        if path.exists() && !allow_overwrite {
-            return Err(McpError::invalid_request(
-                format!(
-                    "{} already exists. Pass allow_overwrite=true to replace it.",
-                    path.display()
-                ),
-                None,
-            ));
-        }
         let bytes = args.0.content.len();
-        std::fs::write(&path, args.0.content)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let _writer = self.inner.note_writer.lock().await;
+        crate::encoding::atomic_write(&path, args.0.content.as_bytes(), allow_overwrite)
+            .map_err(|e| {
+                if !allow_overwrite && e.kind() == std::io::ErrorKind::AlreadyExists {
+                    McpError::invalid_request(format!("{} already exists. Pass allow_overwrite=true to replace it.", path.display()), None)
+                } else {
+                    McpError::internal_error(e.to_string(), None)
+                }
+            })?;
         let result = WriteResult {
             ok: true,
             bytes_written: bytes,
@@ -704,11 +700,10 @@ impl SoloMdServer {
     }
 
     /// Restore a note's content from a specific AutoGit commit. Gated by
-    /// `--allow-write`. Writes through the AutoGit repo so the rollback
-    /// itself becomes a new commit on top.
+    /// `--allow-write`. Restore the working copy without moving HEAD.
     #[tool(
         name = "autogit_rollback",
-        description = "Restore a note's content from a specific AutoGit commit by overwriting the working tree. Requires --allow-write. The rollback is itself a new save (and thus a new AutoGit commit), so the prior history is preserved. Pass `workspace` (alias or absolute path) to target a non-default workspace; omit it to use the first registered workspace."
+        description = "Restore a note's working copy from a specific AutoGit commit. Requires --allow-write. Existing commits are preserved. Pass `workspace` (alias or absolute path) to target a non-default workspace; omit it to use the first registered workspace."
     )]
     pub async fn autogit_rollback(
         &self,
@@ -728,7 +723,11 @@ impl SoloMdServer {
             .map_err(|e| McpError::invalid_params(e, None))?;
         let sha = args.0.sha.clone();
         let path_str = path.to_string_lossy().to_string();
-        let bytes = tokio::task::spawn_blocking(move || autogit_rollback_inner(&workspace, &path, &sha))
+        let state = self.inner.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            let _writer = state.note_writer.blocking_lock();
+            autogit_rollback_inner(&workspace, &path, &sha)
+        })
             .await
             .map_err(|e| McpError::internal_error(format!("join: {e}"), None))?
             .map_err(|e| McpError::internal_error(e, None))?;
@@ -768,7 +767,7 @@ impl SoloMdServer {
     /// workspace is linked to a public GitHub repo).
     #[tool(
         name = "share_url",
-        description = "Return the public share URL for a note. Only resolves to a real page if the workspace's linked repo is public; for private repos the URL exists but raw.githubusercontent.com will 404. Use sync_status first to check `private`. Pass `workspace` (alias or absolute path) to target a non-default workspace; omit it to use the first registered workspace."
+        description = "Return the GitHub file URL for a synced note. Viewers need access to the linked repository. Pass `workspace` (alias or absolute path) to target a non-default workspace; omit it to use the first registered workspace."
     )]
     pub async fn share_url(
         &self,
@@ -815,6 +814,7 @@ impl SoloMdServer {
         // of persisting the lossy rendering; characters the encoding cannot
         // represent fail in `atomic_write_encoded`. The write goes through
         // the same temp+fsync+rename as the desktop app.
+        let _writer = self.inner.note_writer.lock().await;
         let det = crate::encoding::read_text_detected(&path)
             .map_err(|e| McpError::internal_error(e, None))?;
         if det.had_errors {
@@ -828,11 +828,11 @@ impl SoloMdServer {
         }
         let mut existing = det.content;
         if !existing.ends_with('\n') && !existing.is_empty() {
-            existing.push('\n');
+            let separator = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+            existing.push_str(separator);
         }
         existing.push_str(&args.0.content);
-        let bytes = existing.len();
-        crate::encoding::atomic_write_encoded(&path, &existing, &det.encoding, det.had_bom)
+        let bytes = crate::encoding::atomic_write_encoded(&path, &existing, &det.encoding, det.had_bom)
             .map_err(|e| McpError::internal_error(e, None))?;
         let result = WriteResult {
             ok: true,
@@ -1060,6 +1060,8 @@ async fn search_with_rg(
         .arg("md:*.markdown")
         .arg("--type-add")
         .arg("md:*.mdown")
+        .arg("--type-add")
+        .arg("md:*.mkd")
         .arg("--type")
         .arg("md");
     if !regex {
@@ -1105,15 +1107,24 @@ async fn search_with_rg(
             .and_then(|n| n.as_u64())
             .unwrap_or(0) as u32
             + 1;
-        let snippet = workspace::read_context(std::path::Path::new(&path), line_no);
         hits.push(SearchHit {
             path,
             line: line_no,
             column,
-            snippet,
+            snippet: Vec::new(),
         });
         if hits.len() >= limit {
             break;
+        }
+    }
+    // rg groups matches by file. Decode and index each file only once,
+    // even if a common term produced hundreds of matching lines.
+    for group in hits.chunk_by_mut(|a, b| a.path == b.path) {
+        if let Ok(note) = crate::encoding::read_text_detected(Path::new(&group[0].path)) {
+            let lines: Vec<_> = note.content.lines().collect();
+            for hit in group {
+                hit.snippet = workspace::line_context(&lines, hit.line);
+            }
         }
     }
     Ok(hits)
@@ -1140,7 +1151,8 @@ fn search_native(
             Ok(d) if !d.had_errors => d.content,
             _ => continue,
         };
-        for (line_idx, line) in raw.lines().enumerate() {
+        let lines: Vec<_> = raw.lines().collect();
+        for (line_idx, line) in lines.iter().enumerate() {
             let col = if let Some(re) = &pattern {
                 re.find(line).map(|m| m.start() + 1)
             } else {
@@ -1151,7 +1163,7 @@ fn search_native(
                     path: path.to_string_lossy().to_string(),
                     line: (line_idx as u32) + 1,
                     column: column as u32,
-                    snippet: workspace::read_context(&path, (line_idx as u32) + 1),
+                    snippet: workspace::line_context(&lines, (line_idx as u32) + 1),
                 });
                 if hits.len() >= limit {
                     break 'outer;
@@ -1353,10 +1365,8 @@ fn autogit_rollback_inner(
     let blob = repo
         .find_blob(entry.id())
         .map_err(|e| format!("blob: {e}"))?;
-    let bytes = blob.content().to_vec();
-    let n = bytes.len();
-    std::fs::write(note_path, bytes).map_err(|e| format!("write: {e}"))?;
-    Ok(n)
+    crate::encoding::atomic_write(note_path, blob.content(), true).map_err(|e| format!("write: {e}"))?;
+    Ok(blob.content().len())
 }
 
 fn sync_status_inner(workspace: &std::path::Path) -> Result<serde_json::Value, String> {
@@ -1397,39 +1407,49 @@ fn share_url_inner(
     // Accept both https://github.com/<owner>/<repo>.git and the bare form.
     let owner_repo = parse_owner_repo(remote)
         .ok_or_else(|| format!("not a GitHub remote: {remote}"))?;
+    if cfg.get("encrypted").and_then(|value| value.as_bool()) == Some(true) {
+        return Err("encrypted workspaces do not publish readable note files".into());
+    }
     let branch = cfg
         .get("branch")
         .and_then(|v| v.as_str())
-        .unwrap_or("main")
-        .to_string();
+        .map(str::to_owned)
+        .or_else(|| {
+            let repo = git2::Repository::open(workspace).ok()?;
+            let head = repo.head().ok()?;
+            if head.is_branch() {
+                head.shorthand().map(str::to_owned)
+            } else {
+                head.target().map(|oid| oid.to_string())
+            }
+        })
+        .unwrap_or_else(|| "main".into());
     let rel = note_path
         .strip_prefix(workspace)
         .map_err(|_| "note is outside the workspace".to_string())?;
     let rel_str = rel.to_string_lossy().replace('\\', "/");
     let url = format!(
-        "https://github.com/maobukeai/catstep-md/share/?repo={}&path={}&branch={}",
+        "https://github.com/{}/blob/{}/{}",
         urlencode(&owner_repo),
-        urlencode(&rel_str),
         urlencode(&branch),
+        urlencode(&rel_str),
     );
     Ok(serde_json::json!({
         "url": url,
         "repo": owner_repo,
         "branch": branch,
         "path": rel_str,
-        "warning": "Public share only renders if the linked repo is public. Use sync_status if unsure.",
+        "warning": "The note must be pushed and the viewer must have access to the repository.",
     }))
 }
 
 fn parse_owner_repo(remote: &str) -> Option<String> {
     let trimmed = remote.trim().trim_end_matches('/').trim_end_matches(".git");
-    let after = trimmed.split("github.com").nth(1)?.trim_start_matches([':', '/']);
-    let parts: Vec<&str> = after.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 2 {
-        Some(format!("{}/{}", parts[0], parts[1]))
-    } else {
-        None
-    }
+    let repo = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/", "github.com/"]
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))?;
+    let (owner, name) = repo.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then(|| repo.to_owned())
 }
 
 fn urlencode(s: &str) -> String {
@@ -1512,6 +1532,45 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_appends_keep_each_entry_and_create_refuses_existing_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = SoloMdServer::new(vec![("test".into(), temp.path().to_owned())], true);
+        let path = temp.path().join("note.md");
+        fs::write(&path, "header\r\nbody").unwrap();
+        let result = server.write_note(Parameters(WriteNoteArgs {
+            path: "note.md".into(),
+            content: "replacement".into(),
+            allow_overwrite: None,
+            workspace: None,
+        })).await;
+        assert!(result.is_err());
+        let mut writers = tokio::task::JoinSet::new();
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        for i in 0..4 {
+            let server = server.clone();
+            let ready = barrier.clone();
+            writers.spawn(async move {
+                ready.wait().await;
+                server.append_to_note(Parameters(AppendArgs {
+                    path: "note.md".into(),
+                    content: format!("entry {i}"),
+                    workspace: None,
+                })).await.unwrap();
+            });
+        }
+        while let Some(result) = writers.join_next().await {
+            result.unwrap();
+        }
+        let text = fs::read_to_string(path).unwrap();
+        let mut entries: Vec<_> = text.strip_prefix("header\r\nbody\r\n")
+            .unwrap()
+            .split("\r\n")
+            .collect();
+        entries.sort_unstable();
+        assert_eq!(entries, ["entry 0", "entry 1", "entry 2", "entry 3"]);
+    }
 
     fn fresh_repo(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -1640,11 +1699,7 @@ mod tests {
 
         let v = share_url_inner(&repo, &note).unwrap();
         let url = v.get("url").unwrap().as_str().unwrap();
-        // The slash in feature/foo must survive — encodeURIComponent on the
-        // whole branch would turn it into %2F and 404 the share page.
-        assert!(url.contains("branch=feature/foo"), "url={url}");
-        assert!(url.contains("repo=owner/repo"));
-        assert!(url.contains("path=notes/a.md"));
+        assert_eq!(url, "https://github.com/owner/repo/blob/feature/foo/notes/a.md");
     }
 
     #[test]

@@ -50,9 +50,13 @@ const props = withDefaults(
      *    centered prose, larger type, book-like spacing).
      */
     skin?: 'default' | 'reading';
+    editableTables?: boolean;
   }>(),
-  { skin: 'default' },
+  { skin: 'default', editableTables: true },
 );
+const emit = defineEmits<{
+  (e: 'scroll-line', line: number): void;
+}>();
 const settings = useSettingsStore();
 const tabs = useTabsStore();
 const files = useFiles();
@@ -88,12 +92,18 @@ function onPreviewDblClick(e: MouseEvent) {
   e.preventDefault();
   e.stopPropagation();
   const rect = block.getBoundingClientRect();
+  const popWidth = Math.min(Math.max(rect.width, 300), 620);
+  const popHeight = 160;
+  const top = rect.bottom + 6 + popHeight > window.innerHeight - 12
+    ? Math.max(12, rect.top - popHeight - 6)
+    : Math.max(12, rect.bottom + 6);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 12));
   mathEdit.value = {
     fromLine: found.from,
     toLine: found.to,
-    top: rect.bottom + 6,
-    left: rect.left,
-    width: Math.min(Math.max(rect.width, 300), 620),
+    top,
+    left,
+    width: popWidth,
     wrap: found.wrap,
   };
   mathDraft.value = found.latex;
@@ -124,35 +134,63 @@ function onMathKeydown(e: KeyboardEvent) {
 }
 
 let mermaidIdSeq = 0;
+let renderGeneration = 0;
+let isUnmounted = false;
+const previewMermaidCache = new Map<string, string>();
+const PREVIEW_MERMAID_CACHE_MAX = 60;
+let pendingDetailsState: boolean[] | null = null;
+let pendingTableScrolls: number[] | null = null;
 
 requestMermaidTheme(settings.theme);
 
 const html = ref('');
 
-// Preview render throttle. markdown-it + the post-processing passes run on
-// the main thread, and the editor syncs content into the store every 350ms
-// while typing — the full-document render used to block inside the same
-// reactive tick that renders the editor itself, so large documents janked
-// typing in split view. A short trailing debounce coalesces bursts (rapid
-// typing, agent tool-writes hitting the file watcher) and moves the render
-// off the editor's update beat; switching tabs renders synchronously so a
-// stale document never flashes.
 const PREVIEW_RENDER_DEBOUNCE = 150;
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
 
-// C07 — the shared markdown renderer (lib/markdown.ts) always emits task
-// checkboxes with `disabled=""`. In an editable preview that attribute is
-// stripped so the checkbox can be clicked to toggle its source marker
-// (see onPreviewTaskClick); read-only skins (slideshow, export — no tabId)
-// keep the inert checkbox.
 const TASK_CHECKBOX_DISABLED_RE =
   /(<input class="task-list-item-checkbox[^"]*" type="checkbox"[^>]*?)\s+disabled=""/g;
 
-function renderPreviewNow(): void {
-  // #141 — the hard-breaks toggle needs re-render on flip (renderMarkdown
-  // reads the md singleton's option, which isn't reactive by itself); same
-  // for #216's numbered-headings and smart-quotes module flags. All three
-  // are in the watch source below.
+function captureDomPreservationState(): void {
+  if (!host.value) {
+    pendingDetailsState = null;
+    pendingTableScrolls = null;
+    return;
+  }
+  const detailsEls = host.value.querySelectorAll('details');
+  pendingDetailsState = detailsEls.length
+    ? Array.from(detailsEls).map((d) => (d as HTMLDetailsElement).open)
+    : null;
+  const scrollers = host.value.querySelectorAll('.md-table-scroll');
+  pendingTableScrolls = scrollers.length
+    ? Array.from(scrollers).map((s) => (s as HTMLElement).scrollLeft)
+    : null;
+}
+
+function restoreDomPreservationState(): void {
+  if (!host.value) return;
+  if (pendingDetailsState) {
+    const detailsEls = host.value.querySelectorAll('details');
+    for (let i = 0; i < Math.min(detailsEls.length, pendingDetailsState.length); i++) {
+      (detailsEls[i] as HTMLDetailsElement).open = pendingDetailsState[i];
+    }
+    pendingDetailsState = null;
+  }
+  if (pendingTableScrolls) {
+    const scrollers = host.value.querySelectorAll('.md-table-scroll');
+    for (let i = 0; i < Math.min(scrollers.length, pendingTableScrolls.length); i++) {
+      (scrollers[i] as HTMLElement).scrollLeft = pendingTableScrolls[i];
+    }
+    pendingTableScrolls = null;
+  }
+}
+
+function renderPreviewNow(preserveUiState = false): void {
+  if (preserveUiState) captureDomPreservationState();
+  else {
+    pendingDetailsState = null;
+    pendingTableScrolls = null;
+  }
   const source = props.source || '';
   const rendered = rewriteImageUrls(renderMarkdown(source), extractImageRoot(source), props.filePath);
   html.value = props.tabId
@@ -164,20 +202,20 @@ function schedulePreviewRender(): void {
   if (renderTimer) clearTimeout(renderTimer);
   renderTimer = setTimeout(() => {
     renderTimer = null;
-    renderPreviewNow();
+    renderPreviewNow(true);
   }, PREVIEW_RENDER_DEBOUNCE);
 }
 
 watch(
   () => [props.source, props.filePath, settings.markdownHardBreaks, settings.markdownAutoNumberHeadings, settings.smartQuotes],
   (_newVal, oldVal) => {
-    const switchedFile = oldVal !== undefined && oldVal[1] !== _newVal[1];
+    const switchedFile = oldVal === undefined || oldVal[1] !== _newVal[1];
     if (switchedFile) {
       if (renderTimer) {
         clearTimeout(renderTimer);
         renderTimer = null;
       }
-      renderPreviewNow();
+      renderPreviewNow(false);
     } else {
       schedulePreviewRender();
     }
@@ -185,10 +223,11 @@ watch(
   { immediate: true },
 );
 
-// v4.10 issue #163 — render ```plantuml fences through the configured
-// PlantUML server. Opt-in (`plantumlEnabled`); when off the fence stays a
-// plain code block. Display is an <img> (no fetch → no CORS); onerror keeps
-// the source visible with a hint instead of a broken image.
+function copySourceLineAttr(fromEl: HTMLElement, blockEl: Element, toEl: HTMLElement): void {
+  const line = blockEl.getAttribute('data-source-line') || fromEl.getAttribute('data-source-line');
+  if (line) toEl.setAttribute('data-source-line', line);
+}
+
 function processPlantuml() {
   if (!host.value) return;
   if (!settings.plantumlEnabled || !settings.plantumlServer) return;
@@ -198,9 +237,11 @@ function processPlantuml() {
   for (const block of Array.from(blocks)) {
     const pre = block.parentElement as HTMLElement | null;
     if (!pre || pre.dataset.rendered === '1') continue;
+    pre.dataset.rendered = '1';
     const code = (block.textContent || '').trim();
     const wrap = document.createElement('div');
     wrap.className = 'plantuml-block';
+    copySourceLineAttr(pre, block, wrap);
     const img = document.createElement('img');
     img.alt = 'PlantUML diagram';
     img.loading = 'lazy';
@@ -209,6 +250,7 @@ function processPlantuml() {
       const err = document.createElement('pre');
       err.className = 'plantuml-error';
       err.textContent = `PlantUML render failed (${settings.plantumlServer})\n\n${code}`;
+      copySourceLineAttr(wrap, block, err);
       wrap.replaceWith(err);
     });
     wrap.appendChild(img);
@@ -216,65 +258,89 @@ function processPlantuml() {
   }
 }
 
-async function processMermaid() {
-  if (!host.value) return;
+async function processMermaid(gen: number) {
+  if (!host.value || isUnmounted || gen !== renderGeneration) return;
   const blocks = host.value.querySelectorAll('pre > code.language-mermaid');
-  // Mermaid loads lazily; don't trigger the chunk fetch unless a diagram is present.
   if (blocks.length === 0) return;
-  const mermaid = await getMermaid();
+  const themeKey = isDarkTheme(settings.theme) ? 'dark' : 'light';
+  const uncached: Array<{ block: Element; pre: HTMLElement; code: string; cacheKey: string }> = [];
   for (const block of Array.from(blocks)) {
     const pre = block.parentElement as HTMLElement | null;
     if (!pre || pre.dataset.rendered === '1') continue;
+    pre.dataset.rendered = '1';
     const code = (block.textContent || '').trim();
+    const cacheKey = `${themeKey}\0${code}`;
+    const cached = previewMermaidCache.get(cacheKey);
+    if (cached) {
+      previewMermaidCache.delete(cacheKey);
+      previewMermaidCache.set(cacheKey, cached);
+      const wrap = document.createElement('div');
+      wrap.className = 'mermaid-block';
+      copySourceLineAttr(pre, block, wrap);
+      wrap.innerHTML = cached;
+      pre.replaceWith(wrap);
+    } else {
+      uncached.push({ block, pre, code, cacheKey });
+    }
+  }
+  if (uncached.length === 0) return;
+
+  const mermaid = await getMermaid();
+  if (isUnmounted || gen !== renderGeneration || !host.value) return;
+  for (const { block, pre, code, cacheKey } of uncached) {
+    if (isUnmounted || gen !== renderGeneration || !pre.isConnected) return;
     const id = `mmd-${++mermaidIdSeq}`;
     try {
       const { svg } = await mermaid.render(id, code);
+      if (isUnmounted || gen !== renderGeneration || !pre.isConnected) return;
+      previewMermaidCache.set(cacheKey, svg);
+      if (previewMermaidCache.size > PREVIEW_MERMAID_CACHE_MAX) {
+        previewMermaidCache.delete(previewMermaidCache.keys().next().value!);
+      }
       const wrap = document.createElement('div');
       wrap.className = 'mermaid-block';
+      copySourceLineAttr(pre, block, wrap);
       wrap.innerHTML = svg;
       pre.replaceWith(wrap);
     } catch (e) {
+      if (isUnmounted || gen !== renderGeneration || !pre.isConnected) return;
       const err = document.createElement('pre');
       err.className = 'mermaid-error';
+      copySourceLineAttr(pre, block, err);
       err.textContent = `Mermaid error: ${(e as Error).message}`;
       pre.replaceWith(err);
     }
   }
 }
 
-// v4.6 F7 — render ```tldraw fences as static board thumbnails in the preview.
-// The fence body is a TLStoreSnapshot; we ask the runtime adapter (dynamic
-// import) to export it to a printable SVG so non-editing surfaces stay light.
-// The board class survives markdown-it as `code.language-tldraw`.
-async function processWhiteboards() {
-  if (!host.value) return;
+async function processWhiteboards(gen: number) {
+  if (!host.value || isUnmounted || gen !== renderGeneration) return;
   const blocks = host.value.querySelectorAll('pre > code.language-tldraw');
   if (blocks.length === 0) return;
+  const sourceSnapshot = props.source || '';
+  const list = Array.from(blocks);
   const { boardToSvg } = await import('../lib/tldraw-runtime');
-  // Parse the source fences once so each preview block can recover its stable
-  // boardId/snapshot for the click-to-fullscreen affordance. markdown-it drops
-  // the fence attributes (id/height), so we match preview blocks to source
-  // fences positionally (same document order).
+  if (isUnmounted || gen !== renderGeneration || !host.value) return;
   const { findTldrawFences } = await import('../lib/tldraw-board');
-  const fences = findTldrawFences(props.source || '');
+  if (isUnmounted || gen !== renderGeneration || !host.value) return;
+  const fences = findTldrawFences(sourceSnapshot);
   const theme = {
     colorScheme: (isDarkTheme(settings.theme) ? 'dark' : 'light') as 'dark' | 'light',
     locale: settings.language || 'en',
   };
-  const list = Array.from(blocks);
   for (let idx = 0; idx < list.length; idx++) {
+    if (isUnmounted || gen !== renderGeneration) return;
     const block = list[idx];
     const pre = block.parentElement as HTMLElement | null;
-    if (!pre || pre.dataset.rendered === '1') continue;
+    if (!pre || !pre.isConnected || pre.dataset.rendered === '1') continue;
     pre.dataset.rendered = '1';
     const snapshot = (block.textContent || '').trim();
     const fence = fences[idx];
     const wrap = document.createElement('div');
     wrap.className = 'whiteboard-block';
+    copySourceLineAttr(pre, block, wrap);
     const makeEditable = (svg: string) => {
       wrap.innerHTML = svg;
-      // Only the editor preview can write back — read-only skins (slideshow,
-      // export) omit tabId, so the thumbnail stays a static image there.
       if (fence && props.tabId) {
         wrap.classList.add('whiteboard-block--clickable');
         wrap.setAttribute('role', 'button');
@@ -298,6 +364,7 @@ async function processWhiteboards() {
     };
     try {
       const svg = await boardToSvg(snapshot, theme);
+      if (isUnmounted || gen !== renderGeneration || !pre.isConnected) return;
       if (svg) {
         makeEditable(svg);
       } else {
@@ -306,6 +373,7 @@ async function processWhiteboards() {
       }
       pre.replaceWith(wrap);
     } catch {
+      if (isUnmounted || gen !== renderGeneration || !pre.isConnected) return;
       wrap.classList.add('whiteboard-block--empty');
       wrap.textContent = t('whiteboard.loadFailed');
       pre.replaceWith(wrap);
@@ -313,11 +381,31 @@ async function processWhiteboards() {
   }
 }
 
+async function runPostRender() {
+  const gen = ++renderGeneration;
+  await nextTick();
+  if (isUnmounted || gen !== renderGeneration || !host.value) return;
+  wrapScrollableTables(host.value, t('tableEditor.heading'));
+  restoreDomPreservationState();
+  processPlantuml();
+  await processMermaid(gen);
+  if (isUnmounted || gen !== renderGeneration) return;
+  await processWhiteboards(gen);
+  if (isUnmounted || gen !== renderGeneration) return;
+  attachImageOverlayHandlers();
+  attachCodeCopyButtons();
+}
+
 watch(
   () => settings.theme,
-  (t) => {
-    requestMermaidTheme(t);
-  }
+  (theme) => {
+    requestMermaidTheme(theme);
+    if (!host.value) return;
+    captureDomPreservationState();
+    cleanupScrollableTables(host.value);
+    host.value.innerHTML = html.value;
+    void runPostRender();
+  },
 );
 
 function overlayStrings(): OverlayStrings {
@@ -430,35 +518,20 @@ async function copyDiagramPng(svg: SVGElement) {
   }
 }
 
-watch(html, async () => {
+watch(html, () => {
   // A re-render (incl. our own math write-back) invalidates popup geometry.
   mathEdit.value = null;
-  await nextTick();
-  if (host.value) wrapScrollableTables(host.value, t('tableEditor.heading'));
-  processPlantuml();
-  await processMermaid();
-  await processWhiteboards();
-  attachImageOverlayHandlers();
-  attachCodeCopyButtons();
+  void runPostRender();
 });
 
-// Toggling PlantUML (or changing the server) must re-render: the markdown
-// HTML string itself is unchanged (PlantUML swaps happen post-render), so
-// v-html would not reset the DOM on its own. Rebuild from html and re-run
-// the processors.
 watch(
   () => [settings.plantumlEnabled, settings.plantumlServer],
-  async () => {
+  () => {
     if (!host.value) return;
+    captureDomPreservationState();
     cleanupScrollableTables(host.value);
     host.value.innerHTML = html.value;
-    await nextTick();
-    wrapScrollableTables(host.value, t('tableEditor.heading'));
-    processPlantuml();
-    await processMermaid();
-    await processWhiteboards();
-    attachImageOverlayHandlers();
-    attachCodeCopyButtons();
+    void runPostRender();
   },
 );
 
@@ -497,23 +570,59 @@ function onPreviewTaskClick(e: MouseEvent) {
  * system browser instead of navigating the Tauri webview (which would
  * replace the Catstep MD UI with the target page).
  */
+function scrollToHeadingFragment(rawFragment: string): boolean {
+  const article = host.value;
+  if (!article) return false;
+  const container = article.parentElement as HTMLElement | null;
+  let decoded = rawFragment;
+  try {
+    decoded = decodeURIComponent(rawFragment);
+  } catch {}
+  const candidates = Array.from(article.querySelectorAll<HTMLElement>('[id]'));
+  const norm = (s: string) => s.toLowerCase().trim();
+  const target =
+    candidates.find((el) => el.id === decoded || el.id === rawFragment) ??
+    candidates.find((el) => norm(el.id) === norm(decoded)) ??
+    candidates.find((el) => norm(el.textContent || '') === norm(decoded));
+  if (!target) return false;
+  if (container) {
+    const top = Math.max(0, container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 24);
+    container.scrollTo({ top, behavior: 'smooth' });
+  } else {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  return true;
+}
+
 function handleLinkClick(e: MouseEvent) {
   const anchor = (e.target as HTMLElement).closest('a');
   if (!anchor) return;
   // Wikilink (F1, v2.0): intercept and dispatch resolution to App.vue.
   if (anchor.classList.contains('md-wikilink')) {
     const target = anchor.getAttribute('data-wikilink-target') || '';
+    const heading = anchor.getAttribute('data-wikilink-heading') || '';
+    if (!target && heading) {
+      e.preventDefault();
+      e.stopPropagation();
+      scrollToHeadingFragment(heading);
+      return;
+    }
     if (target) {
       e.preventDefault();
       e.stopPropagation();
-      window.dispatchEvent(new CustomEvent('solomd:wiki-open', { detail: { target } }));
+      window.dispatchEvent(new CustomEvent('solomd:wiki-open', { detail: { target, heading: heading || undefined } }));
     }
     return;
   }
   const href = anchor.getAttribute('href');
   if (!href) return;
-  // Allow in-page anchor jumps (#heading)
-  if (href.startsWith('#')) return;
+  // In-page anchor jumps (#heading) scoped to this preview pane
+  if (href.startsWith('#')) {
+    e.preventDefault();
+    e.stopPropagation();
+    scrollToHeadingFragment(href.slice(1));
+    return;
+  }
   e.preventDefault();
   e.stopPropagation();
   // External URL: open in system browser
@@ -523,10 +632,6 @@ function handleLinkClick(e: MouseEvent) {
     });
     return;
   }
-  // Relative path: resolve against current file's directory. #163-followup —
-  // route through openLinkedFile so a link to a PDF / Office / etc. opens with
-  // the OS default app (when openLinkedFilesExternally is on) instead of being
-  // converted to Markdown; md / text / images still open in-app.
   if (props.filePath) {
     const resolved = resolveRelativePath(props.filePath, href);
     files.openLinkedFile(resolved, { bypassNewWindow: true }).catch((err) => {
@@ -535,13 +640,6 @@ function handleLinkClick(e: MouseEvent) {
   }
 }
 
-/**
- * #116 — resolve a relative markdown link against the current file's path.
- * Robust to (a) Windows back-slash separators, (b) percent-encoded hrefs
- * (CJK filenames / spaces are URL-encoded by the renderer), and (c) `../` /
- * `./` traversal. The result is emitted in the base path's separator style so
- * the Rust side opens it on every platform.
- */
 function resolveRelativePath(basePath: string, href: string): string {
   // Strip any #fragment / ?query the anchor may carry, then decode.
   let rel = href.replace(/[#?].*$/, '');
@@ -549,6 +647,9 @@ function resolveRelativePath(basePath: string, href: string): string {
     rel = decodeURIComponent(rel);
   } catch {
     /* malformed encoding — fall back to the raw href */
+  }
+  if (/^[a-zA-Z]:[\\/]/.test(rel) || rel.startsWith('/')) {
+    return rel;
   }
   const winStyle = basePath.includes('\\') && !basePath.includes('/');
   const sepCh = winStyle ? '\\' : '/';
@@ -593,7 +694,7 @@ const previewTableState = ref<{
 });
 
 function onPreviewTableClick(e: MouseEvent) {
-  if (!props.tabId) return;
+  if (!props.tabId || !props.editableTables) return;
   const target = e.target as HTMLElement;
   const table = target.closest('table');
   if (!table) {
@@ -611,8 +712,9 @@ function onPreviewTableClick(e: MouseEvent) {
   if (!span) return;
 
   const rect = table.getBoundingClientRect();
-  const top = rect.top - 42 > 45 ? rect.top - 42 : rect.bottom + 8;
-  const left = Math.max(12, rect.left + 10);
+  const rawTop = rect.top - 42 > 45 ? rect.top - 42 : rect.bottom + 8;
+  const top = Math.max(46, Math.min(rawTop, window.innerHeight - 48));
+  const left = Math.max(12, Math.min(rect.left + 10, window.innerWidth - 300));
 
   const cellEl = target.closest('th, td') as HTMLTableCellElement | null;
   const caretCol = cellEl ? cellEl.cellIndex : 0;
@@ -658,14 +760,22 @@ function onPreviewTableAction(action: TableActionType) {
 
 function onPreviewOpenFullTable() {
   if (!props.tabId) return;
-  const info = findTableAtCursor(props.source || '', previewTableState.value.offset);
+  const sourceAtOpen = props.source || '';
+  const info = findTableAtCursor(sourceAtOpen, previewTableState.value.offset);
   if (!info) return;
   previewTableState.value.visible = false;
   openTableEditor({
     source: info.source,
     apply: (markdown: string) => {
-      const next = (props.source || '').slice(0, info.from) + markdown + (props.source || '').slice(info.to);
-      tabs.setContent(props.tabId!, next);
+      const current = props.source || '';
+      if (current.slice(info.from, info.to) === info.source) {
+        tabs.setContent(props.tabId!, current.slice(0, info.from) + markdown + current.slice(info.to));
+      } else {
+        const refreshed = findTableAtCursor(current, Math.min(previewTableState.value.offset, current.length));
+        if (refreshed) {
+          tabs.setContent(props.tabId!, current.slice(0, refreshed.from) + markdown + current.slice(refreshed.to));
+        }
+      }
     },
   });
 }
@@ -676,20 +786,38 @@ watch(() => props.tabId, () => {
   searchOpen.value = false;
 });
 
+let scrollEmitRaf: number | null = null;
 function onPreviewScroll() {
   if (previewTableState.value.visible) {
     previewTableState.value.visible = false;
   }
+  if (mathEdit.value) {
+    mathEdit.value = null;
+  }
+  if (scrollEmitRaf == null) {
+    scrollEmitRaf = requestAnimationFrame(() => {
+      scrollEmitRaf = null;
+      const article = host.value;
+      const container = article?.parentElement as HTMLElement | null;
+      if (!article || !container) return;
+      const wrapTop = container.getBoundingClientRect().top + 12;
+      const nodes = article.querySelectorAll<HTMLElement>('[data-source-line]');
+      for (const el of Array.from(nodes)) {
+        if (el.closest('section.footnotes')) continue;
+        if ((el.tagName === 'UL' || el.tagName === 'OL' || el.tagName === 'BLOCKQUOTE') && el.querySelector('[data-source-line]')) continue;
+        if (el.getBoundingClientRect().bottom >= wrapTop) {
+          const line = Number(el.getAttribute('data-source-line') || 1);
+          if (line > 0) emit('scroll-line', line);
+          break;
+        }
+      }
+    });
+  }
 }
 
-onMounted(async () => {
-  await nextTick();
-  processPlantuml();
-  await processMermaid();
-  await processWhiteboards();
-  attachImageOverlayHandlers();
-  attachCodeCopyButtons();
-  if (host.value) wrapScrollableTables(host.value, t('tableEditor.heading'));
+onMounted(() => {
+  isUnmounted = false;
+  void runPostRender();
   host.value?.addEventListener('click', handleLinkClick);
   host.value?.addEventListener('click', onPreviewTaskClick);
   host.value?.addEventListener('click', onPreviewTableClick);
@@ -699,6 +827,12 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
+  renderGeneration++;
+  if (scrollEmitRaf != null) {
+    cancelAnimationFrame(scrollEmitRaf);
+    scrollEmitRaf = null;
+  }
   if (host.value) cleanupScrollableTables(host.value);
   host.value?.removeEventListener('click', handleLinkClick);
   host.value?.removeEventListener('click', onPreviewTaskClick);
@@ -718,12 +852,6 @@ function openSearch() {
   nextTick(() => searchRef.value?.focusInput());
 }
 
-/**
- * Scroll the preview pane so the element tagged with `data-source-line="N"`
- * (where N is the nearest line ≤ the requested line) is brought to the top.
- * Used by the outline when viewMode === 'preview' (the editor is unmounted
- * so its gotoLine is unavailable).
- */
 function scrollToLine(line: number, smooth = true) {
   const article = host.value;
   if (!article) return;
@@ -732,10 +860,11 @@ function scrollToLine(line: number, smooth = true) {
 
   const nodes = Array.from(
     article.querySelectorAll<HTMLElement>('[data-source-line]'),
-  );
+  )
+    .filter((el) => !el.closest('section.footnotes'))
+    .sort((a, b) => Number(a.getAttribute('data-source-line') || 0) - Number(b.getAttribute('data-source-line') || 0));
   if (nodes.length === 0) return;
 
-  // Find the last element whose source-line is ≤ target (binary search).
   let lo = 0;
   let hi = nodes.length - 1;
   let best = 0;
@@ -750,7 +879,9 @@ function scrollToLine(line: number, smooth = true) {
     }
   }
   const target = nodes[best];
-  const offset = Math.max(0, target.offsetTop - 32);
+  const targetTop = target.getBoundingClientRect().top;
+  const containerTop = container.getBoundingClientRect().top;
+  const offset = Math.max(0, container.scrollTop + (targetTop - containerTop) - 32);
   container.scrollTo({ top: offset, behavior: smooth ? 'smooth' : 'auto' });
 }
 

@@ -239,3 +239,16 @@ section {
   outline: 2px solid #fff;
   outline-offset: -4px;
 }
+
+@media (max-width: 720px) {
+  main :is(p, li, h1, h2, h3) {
+    overflow-wrap: anywhere;
+  }
+  main pre, main table {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  main table {
+    display: block;
+  }
+}

@@ -62,8 +62,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   if (!checkAuth(request, env.ADMIN_TOKEN)) return unauthorized();
 
   const url = new URL(request.url);
-  const rangeKey = url.searchParams.get('range') || '7d';
-  const rangeMs = RANGE_MS[rangeKey] ?? RANGE_MS['7d'];
+  const requested = url.searchParams.get('range') || '7d';
+  const rangeKey = Object.hasOwn(RANGE_MS, requested) ? requested : '7d';
+  const rangeMs = RANGE_MS[rangeKey];
   const until = Date.now();
   const since = until - rangeMs;
 

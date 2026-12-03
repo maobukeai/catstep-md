@@ -81,18 +81,9 @@ const lang = 'en' as const;
 
         <div class="sync-pillar">
           <span class="sync-pillar__icon">🌐</span>
-          <h2>Public read-only share</h2>
-          <p>
-            One command-palette entry copies a
-            <code>solomd.app/share/?repo=you/notes&amp;path=note.md</code>
-            link. Anyone with the URL gets a clean Markdown render — fetched
-            from <code>raw.githubusercontent.com</code>, sanitized via
-            DOMPurify, no Catstep MD server in the loop.
-          </p>
-          <p class="sync-pillar__sub">
-            Public repos only — for private notes, the page surfaces a clear
-            "may be private" message instead of silently 404-ing.
-          </p>
+          <h2>Share a note link</h2>
+          <p>Choose “Copy share link” in the command palette to copy the current note’s file URL in your remote repository.</p>
+          <p class="sync-pillar__sub">Anyone can open a public repository link. Recipients need repository access to view a private note.</p>
         </div>
       </div>
     </section>

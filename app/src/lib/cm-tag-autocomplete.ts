@@ -19,6 +19,7 @@ import type {
   CompletionResult,
   Completion,
 } from '@codemirror/autocomplete';
+import { syntaxTree } from '@codemirror/language';
 import type { Extension } from '@codemirror/state';
 import { useWorkspaceIndexStore } from '../stores/workspaceIndex';
 
@@ -65,15 +66,29 @@ function tagComplete(context: CompletionContext): CompletionResult | null {
   // `matchBefore` may return an empty match starting AT the cursor; ignore.
   if (match.from === match.to && !context.explicit) return null;
 
-  // Don't trigger on `##` (markdown heading) or if `#` is mid-word like `a#b`.
+  // Don't trigger on `##` (markdown heading), markdown `#anchor` link, or mid-word `a#b`.
   // matchBefore guarantees the `#` is at match.from. Look one char behind.
   if (match.from > 0) {
     const prev = context.state.doc.sliceString(match.from - 1, match.from);
-    if (prev === '#') return null; // `##` heading
+    if (prev === '#' || prev === '(') return null; // `##` heading or `[x](#anchor`
     if (TAG_CHAR.test(prev)) return null; // word boundary
   }
 
-  // Skip code blocks.
+  // Skip code blocks / inline code / URLs via syntaxTree with line fallback.
+  try {
+    const treeNode = syntaxTree(context.state).resolveInner(context.pos, -1);
+    for (let n: typeof treeNode | null = treeNode; n; n = n.parent) {
+      if (
+        n.name === 'FencedCode' ||
+        n.name === 'CodeBlock' ||
+        n.name === 'InlineCode' ||
+        n.name === 'CodeText' ||
+        n.name === 'URL'
+      ) {
+        return null;
+      }
+    }
+  } catch {}
   if (inCodeContext(context.state.doc as unknown as DocLike, context.pos)) {
     return null;
   }
@@ -81,8 +96,8 @@ function tagComplete(context: CompletionContext): CompletionResult | null {
   const partial = match.text.slice(1).toLowerCase();
   // Don't autoshow on a bare `#` (too noisy); user can hit Ctrl+Space.
   if (!context.explicit && partial.length === 0) return null;
-  // 6-char pure hex → likely a CSS colour code, not a tag.
-  if (/^[0-9a-f]{6}$/.test(partial)) return null;
+  // 3/4/6/8-char pure hex → likely a CSS colour code, not a tag.
+  if (/^(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(partial)) return null;
 
   let tags: { tag: string; count: number }[] = [];
   try {

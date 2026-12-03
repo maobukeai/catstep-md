@@ -74,7 +74,7 @@ pub struct TagCount {
 // Walk
 // ---------------------------------------------------------------------------
 
-/// Iterate every `.md` / `.markdown` / `.mdown` file under `root`.
+/// Iterate the Markdown file types registered by the desktop app.
 /// Skips `.git`, `node_modules`, `.solomd` and other hidden dirs.
 pub fn walk_markdown_files(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     WalkDir::new(root)
@@ -101,7 +101,7 @@ pub fn walk_markdown_files(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
                 .extension()
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_lowercase())
-                .map(|s| matches!(s.as_str(), "md" | "markdown" | "mdown"))
+                .map(|s| matches!(s.as_str(), "md" | "markdown" | "mdown" | "mkd"))
                 .unwrap_or(false);
             if ext_ok { Some(p) } else { None }
         })
@@ -131,12 +131,12 @@ pub fn scan_meta(path: &Path) -> Result<NoteMeta, String> {
     let n = read_prefix(path, &mut buf)?;
     let raw = crate::encoding::decode_text_detected(&buf[..n]).content;
 
-    let (frontmatter, body) = split_front_matter(&raw);
+    let (frontmatter, body, offset) = split_front_matter(&raw);
     let frontmatter_json: serde_json::Value = match frontmatter {
-        Some(fm) => serde_yaml::from_str::<serde_json::Value>(&fm).unwrap_or(serde_json::Value::Null),
+        Some(fm) => serde_yaml::from_str::<serde_json::Value>(fm).unwrap_or(serde_json::Value::Null),
         None => serde_json::Value::Null,
     };
-    let headings = extract_headings(body);
+    let headings = extract_headings(body, offset);
     let title = extract_title(&frontmatter_json, &headings);
     let summary = extract_summary(body);
     let name = path
@@ -192,13 +192,13 @@ pub fn read_full(path: &Path) -> Result<Note, String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
 
-    let (frontmatter, body) = split_front_matter(&raw);
+    let (frontmatter, body, offset) = split_front_matter(&raw);
     let frontmatter_json: serde_json::Value = match frontmatter {
-        Some(fm) => serde_yaml::from_str::<serde_json::Value>(&fm).unwrap_or(serde_json::Value::Null),
+        Some(fm) => serde_yaml::from_str::<serde_json::Value>(fm).unwrap_or(serde_json::Value::Null),
         None => serde_json::Value::Null,
     };
 
-    let wikilinks = extract_wikilinks(body);
+    let wikilinks = extract_wikilinks(body, offset);
     let mut tags = extract_body_tags(body);
     if let serde_json::Value::Object(map) = &frontmatter_json {
         if let Some(t) = map.get("tags") {
@@ -207,7 +207,7 @@ pub fn read_full(path: &Path) -> Result<Note, String> {
     }
     tags.sort();
     tags.dedup();
-    let headings = extract_headings(body);
+    let headings = extract_headings(body, offset);
 
     let clean_path = crate::safety::strip_unc_prefix(path.to_path_buf());
     Ok(Note {
@@ -225,26 +225,24 @@ pub fn read_full(path: &Path) -> Result<Note, String> {
 // Markdown parsing primitives (mirror of workspace_index.rs)
 // ---------------------------------------------------------------------------
 
-pub fn split_front_matter(raw: &str) -> (Option<String>, &str) {
-    let trimmed = raw.trim_start_matches('\u{feff}');
-    if !trimmed.starts_with("---") {
-        return (None, raw);
+/// Return YAML, body and the number of file lines preceding the body.
+pub fn split_front_matter(raw: &str) -> (Option<&str>, &str, u32) {
+    let raw = raw.trim_start_matches('\u{feff}');
+    if let Some((opening, rest)) = raw.split_once('\n') {
+        if opening.trim_end() == "---" {
+            let mut end = 0;
+            for (index, line) in rest.split_inclusive('\n').enumerate() {
+                if matches!(line.trim_end(), "---" | "...") {
+                    return (Some(&rest[..end]), &rest[end + line.len()..], index as u32 + 2);
+                }
+                end += line.len();
+            }
+        }
     }
-    let after_first = match trimmed.find('\n') {
-        Some(i) => &trimmed[i + 1..],
-        None => return (None, raw),
-    };
-    if let Some(end) = after_first.find("\n---") {
-        let yaml = &after_first[..end];
-        let rest_offset = end + "\n---".len();
-        let rest = &after_first[rest_offset..];
-        let rest = rest.strip_prefix('\n').unwrap_or(rest);
-        return (Some(yaml.to_string()), rest);
-    }
-    (None, raw)
+    (None, raw, 0)
 }
 
-pub fn extract_wikilinks(body: &str) -> Vec<WikilinkRef> {
+fn extract_wikilinks(body: &str, offset: u32) -> Vec<WikilinkRef> {
     static RE: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"\[\[([^\[\]\n]+?)\]\]").expect("wikilink regex"));
     let mut out = Vec::new();
@@ -266,7 +264,7 @@ pub fn extract_wikilinks(body: &str) -> Vec<WikilinkRef> {
                 target,
                 heading,
                 alias,
-                line: (line_idx as u32) + 1,
+                line: offset + (line_idx as u32) + 1,
             });
         }
     }
@@ -362,7 +360,7 @@ pub fn collect_yaml_tags(value: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-pub fn extract_headings(body: &str) -> Vec<HeadingRef> {
+pub fn extract_headings(body: &str, offset: u32) -> Vec<HeadingRef> {
     static RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(#{1,6})\s+(.+?)\s*$").expect("heading regex"));
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -380,7 +378,7 @@ pub fn extract_headings(body: &str) -> Vec<HeadingRef> {
                 out.push(HeadingRef {
                     level,
                     text: m.as_str().trim().to_string(),
-                    line: (line_idx as u32) + 1,
+                    line: offset + (line_idx as u32) + 1,
                 });
             }
         }
@@ -423,16 +421,8 @@ pub fn extract_summary(body: &str) -> String {
     String::new()
 }
 
-/// Read the line at `line_no` plus its neighbours (3-line window).
-///
-/// Detection read — snippets for search / backlinks must render GBK / Big5
-/// notes too; undecodable files yield the lossy rendering like anywhere else.
-pub fn read_context(path: &Path, line_no: u32) -> Vec<String> {
-    let raw = match crate::encoding::read_text_detected(path) {
-        Ok(d) => d.content,
-        Err(_) => return Vec::new(),
-    };
-    let lines: Vec<&str> = raw.lines().collect();
+/// Take a 3-line window from the same decoded snapshot as the match.
+pub fn line_context(lines: &[&str], line_no: u32) -> Vec<String> {
     let i = (line_no as usize).saturating_sub(1);
     let prev = if i > 0 { lines.get(i - 1) } else { None };
     let cur = lines.get(i);
@@ -468,19 +458,9 @@ pub fn extract_tasks(raw: &str) -> Vec<TaskRef> {
     });
     let mut out = Vec::new();
     let mut in_fence = false;
-    let mut in_front_matter = false;
-    for (idx, line) in raw.lines().enumerate() {
+    let (_, body, offset) = split_front_matter(raw);
+    for (idx, line) in body.lines().enumerate() {
         let trimmed = line.trim_start();
-        if idx == 0 && line.trim_end() == "---" {
-            in_front_matter = true;
-            continue;
-        }
-        if in_front_matter {
-            if line.trim_end() == "---" || line.trim_end() == "..." {
-                in_front_matter = false;
-            }
-            continue;
-        }
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
             continue;
@@ -494,7 +474,7 @@ pub fn extract_tasks(raw: &str) -> Vec<TaskRef> {
             if text.is_empty() {
                 continue;
             }
-            out.push(TaskRef { line: idx as u32 + 1, text, done });
+            out.push(TaskRef { line: offset + idx as u32 + 1, text, done });
         }
     }
     out
@@ -503,6 +483,24 @@ pub fn extract_tasks(raw: &str) -> Vec<TaskRef> {
 #[cfg(test)]
 mod task_tests {
     use super::extract_tasks;
+
+    #[test]
+    fn outline_and_backlinks_use_file_lines_with_front_matter() {
+        use super::{extract_headings, extract_wikilinks, line_context, split_front_matter};
+        for newline in ["\n", "\r\n"] {
+            for marker in ["---", "..."] {
+                let raw = ["---", "title: Draft", marker, "# 正文", "[[target]]", "after"].join(newline);
+                let (_, body, offset) = split_front_matter(&raw);
+                assert_eq!(extract_headings(body, offset)[0].line, 4);
+                let line = extract_wikilinks(body, offset)[0].line;
+                assert_eq!(line, 5);
+                assert_eq!(line_context(&raw.lines().collect::<Vec<_>>(), line), ["# 正文", "[[target]]", "after"]);
+            }
+        }
+        assert_eq!(split_front_matter("---\n---\nbody"), (Some(""), "body", 2));
+        assert_eq!(split_front_matter("---title\n---\nbody").2, 0);
+        assert_eq!(extract_tasks("---\n- [ ] visible")[0].line, 2);
+    }
 
     /// The three things the extractor has to get right, in one document:
     /// front matter is not scanned, fenced code is not scanned, and the line

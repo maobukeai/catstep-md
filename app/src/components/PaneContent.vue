@@ -68,11 +68,31 @@ function gotoLine(line?: number, from?: number, to?: number, original?: string, 
 let syncEditorScroll: (() => void) | null = null;
 let syncPreviewScroll: (() => void) | null = null;
 let syncGuard = false;
+let isPaneUnmounted = false;
+const pendingSyncTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function scheduleSyncTask(fn: () => void, delayMs: number): void {
+  const id = setTimeout(() => {
+    pendingSyncTimers.delete(id);
+    if (!isPaneUnmounted) fn();
+  }, delayMs);
+  pendingSyncTimers.add(id);
+}
 
 function getPreviewElementsByLine(preview: HTMLElement): Array<{ line: number; el: HTMLElement }> {
   const nodes = preview.querySelectorAll<HTMLElement>('[data-source-line]');
   const list: Array<{ line: number; el: HTMLElement }> = [];
   for (const el of Array.from(nodes)) {
+    if (el.closest('section.footnotes')) continue;
+    // Skip wrapper containers (<ul>, <ol>, <blockquote>) that contain nested
+    // [data-source-line] children so scrolling inside a long list/quote isn't
+    // trapped at the container's opening line.
+    if (
+      (el.tagName === 'UL' || el.tagName === 'OL' || el.tagName === 'BLOCKQUOTE') &&
+      el.querySelector('[data-source-line]')
+    ) {
+      continue;
+    }
     const n = Number(el.getAttribute('data-source-line') || '0');
     if (n > 0) list.push({ line: n, el });
   }
@@ -113,38 +133,30 @@ function bindScrollSync() {
   syncEditorScroll = null;
   syncPreviewScroll = null;
 
-  if (settings.viewMode !== 'split') return;
+  if (isPaneUnmounted || settings.viewMode !== 'split') return;
 
   const paneEl = document.querySelector(`[data-pane-id="${props.paneId}"]`);
   if (!paneEl) return;
-  // The editor's scroll container differs by platform: CodeMirror exposes
-  // `.cm-scroller`, but on Windows the live editor is the native-textarea plain
-  // editor (`usePlainWindowsEditor`, v4.7) which has no CodeMirror — it scrolls
-  // via `.plain-editor` (source/split) or `.plain-block-editor` (live). Matching
-  // only `.cm-scroller` silently dropped scroll-sync on Windows. The exposed
-  // `getViewLine()` / `scrollToLine()` already handle both editor paths.
   const editor = paneEl.querySelector(
     '.pane--editor .cm-scroller, .pane--editor .plain-block-editor, .pane--editor .plain-editor',
   ) as HTMLElement | null;
   const preview = paneEl.querySelector('.pane--preview .preview-host') as HTMLElement | null;
   if (!editor || !preview) return;
 
-  // Driver lock: only the pane the user is actively scrolling syncs to the
-  // other. The one-frame `syncGuard` alone is too short — a programmatic
-  // scroll spawns its own 'scroll' events a frame or two later, after the
-  // guard clears, so the two handlers echo each other. That's most visible
-  // at the bottom, where the line↔pixel mappings can't both be satisfied:
-  // the echoes never converge and the view scrolls forever / bounces. By
-  // tracking which pane the user actually drives (wheel / pointer / touch /
-  // key) and ignoring the passive pane's induced scrolls, the loop can't
-  // form. The window resets on each intent event so continuous scrolling and
-  // momentum keep the same driver.
+  let cachedPreviewLines: Array<{ line: number; el: HTMLElement }> | null = null;
+  const getCachedLines = () => {
+    if (!cachedPreviewLines) cachedPreviewLines = getPreviewElementsByLine(preview);
+    return cachedPreviewLines;
+  };
+  const anchorObserver = new MutationObserver(() => { cachedPreviewLines = null; });
+  anchorObserver.observe(preview, { childList: true, subtree: true });
+
   let activePane: 'editor' | 'preview' | null = null;
   let activeTimer: ReturnType<typeof setTimeout> | null = null;
   const markActive = (which: 'editor' | 'preview') => {
     activePane = which;
     if (activeTimer) clearTimeout(activeTimer);
-    activeTimer = setTimeout(() => { activePane = null; }, 250);
+    activeTimer = setTimeout(() => { activePane = null; }, 350);
   };
   const intentEvents = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
   const editorIntent = () => markActive('editor');
@@ -154,17 +166,20 @@ function bindScrollSync() {
     preview.addEventListener(ev, previewIntent, { passive: true });
   }
 
-  const onEditorScroll = () => {
+  let editorRaf: number | null = null;
+  let previewRaf: number | null = null;
+
+  const runEditorScroll = () => {
     if (syncGuard || activePane === 'preview') return;
+    if (activePane === 'editor') markActive('editor');
     const cmRef = editorRef.value as any;
-    // Fractional: 12.5 = halfway down source line 12 (soft wrap included).
     let currentLine: number | null = null;
     if (cmRef?.getViewLine) {
       currentLine = cmRef.getViewLine();
     }
     if (!currentLine) return;
 
-    const previewLines = getPreviewElementsByLine(preview);
+    const previewLines = getCachedLines();
     const idx = findAnchorIndex(previewLines, Math.floor(currentLine));
     if (idx < 0) {
       const emax = editor.scrollHeight - editor.clientHeight;
@@ -178,12 +193,8 @@ function bindScrollSync() {
     }
     const wrapRect = preview.getBoundingClientRect();
     const a = previewLines[idx];
-    const aTop = a.el.getBoundingClientRect().top;
-    // Interpolate toward the next anchor by the *pixel* fraction the editor
-    // has scrolled between the two anchors' lines. Pixel fractions (rather
-    // than source-line fractions) keep the panes level even when the blocks
-    // between anchors have very different heights in each pane (tall wrapped
-    // paragraphs, images).
+    const aRect = a.el.getBoundingClientRect();
+    const aTop = aRect.top;
     let target = aTop;
     const b = previewLines.find((e, i) => i > idx && e.line > a.line);
     if (b && currentLine > a.line) {
@@ -196,20 +207,30 @@ function bindScrollSync() {
         t = Math.min(1, (currentLine - a.line) / (b.line - a.line));
       }
       target = aTop + t * (b.el.getBoundingClientRect().top - aTop);
+    } else if (!b) {
+      const yA = cmRef?.lineTopY ? cmRef.lineTopY(a.line) : null;
+      const emax = Math.max(0, editor.scrollHeight - editor.clientHeight);
+      const pmax = Math.max(0, preview.scrollHeight - preview.clientHeight);
+      if (yA != null && emax > yA) {
+        const t = Math.max(0, Math.min(1, (editor.scrollTop - yA) / (emax - yA)));
+        const aDocTop = preview.scrollTop + (aTop - wrapRect.top) - 8;
+        syncGuard = true;
+        preview.scrollTop = aDocTop + t * Math.max(0, pmax - aDocTop);
+        requestAnimationFrame(() => { syncGuard = false; });
+        return;
+      }
     }
     syncGuard = true;
     preview.scrollTop += target - wrapRect.top - 8;
     requestAnimationFrame(() => { syncGuard = false; });
   };
 
-  const onPreviewScroll = () => {
+  const runPreviewScroll = () => {
     if (syncGuard || activePane === 'editor') return;
+    if (activePane === 'preview') markActive('preview');
     const cmRef = editorRef.value as any;
-    const previewLines = getPreviewElementsByLine(preview);
+    const previewLines = getCachedLines();
     const wrapTop = preview.getBoundingClientRect().top + 8;
-    // Bracket the viewport top between two anchors, take the pixel fraction
-    // scrolled between them, and scroll the editor to the same fraction
-    // between the anchors' source lines — the mirror of onEditorScroll.
     for (let i = 0; i < previewLines.length; i++) {
       const r = previewLines[i].el.getBoundingClientRect();
       if (r.bottom < wrapTop) continue;
@@ -217,12 +238,25 @@ function bindScrollSync() {
       let targetLine: number = a.line;
       let t = 0;
       let b: { line: number } | null = null;
-      if (r.top < wrapTop && i + 1 < previewLines.length) {
-        const next = previewLines[i + 1];
+      const next = previewLines.find((e, j) => j > i && e.line > a.line);
+      if (r.top < wrapTop && next) {
         const bTop = next.el.getBoundingClientRect().top;
         t = bTop > r.top ? Math.min(1, (wrapTop - r.top) / (bTop - r.top)) : 0;
         b = next;
         targetLine = a.line + t * (next.line - a.line);
+      } else if (r.top < wrapTop && !next) {
+        const totalLines = Math.max(a.line, (props.tab?.content || '').split('\n').length);
+        const spanPx = Math.max(1, r.bottom - r.top);
+        t = Math.max(0, Math.min(1, (wrapTop - r.top) / spanPx));
+        const yA = cmRef?.lineTopY ? cmRef.lineTopY(a.line) : null;
+        const emax = Math.max(0, editor.scrollHeight - editor.clientHeight);
+        if (yA != null && emax > yA) {
+          syncGuard = true;
+          editor.scrollTop = Math.max(0, yA + t * Math.max(0, emax - yA) - 8);
+          requestAnimationFrame(() => { syncGuard = false; });
+          break;
+        }
+        targetLine = a.line + t * Math.max(0, totalLines - a.line);
       }
       const yA = cmRef?.lineTopY ? cmRef.lineTopY(a.line) : null;
       const yB = b && cmRef?.lineTopY ? cmRef.lineTopY(b.line) : null;
@@ -237,13 +271,36 @@ function bindScrollSync() {
     }
   };
 
+  const onEditorScroll = () => {
+    if (syncGuard || activePane === 'preview') return;
+    if (editorRaf == null) {
+      editorRaf = requestAnimationFrame(() => {
+        editorRaf = null;
+        runEditorScroll();
+      });
+    }
+  };
+
+  const onPreviewScroll = () => {
+    if (syncGuard || activePane === 'editor') return;
+    if (previewRaf == null) {
+      previewRaf = requestAnimationFrame(() => {
+        previewRaf = null;
+        runPreviewScroll();
+      });
+    }
+  };
+
   editor.addEventListener('scroll', onEditorScroll, { passive: true });
   preview.addEventListener('scroll', onPreviewScroll, { passive: true });
   syncEditorScroll = () => {
+    if (editorRaf != null) cancelAnimationFrame(editorRaf);
     editor.removeEventListener('scroll', onEditorScroll);
     for (const ev of intentEvents) editor.removeEventListener(ev, editorIntent);
   };
   syncPreviewScroll = () => {
+    if (previewRaf != null) cancelAnimationFrame(previewRaf);
+    anchorObserver.disconnect();
     preview.removeEventListener('scroll', onPreviewScroll);
     for (const ev of intentEvents) preview.removeEventListener(ev, previewIntent);
     if (activeTimer) clearTimeout(activeTimer);
@@ -294,35 +351,32 @@ function restoreToLine(paneEl: Element, toMode: string, line: number) {
   } catch {}
 }
 
-watch(() => settings.viewMode, async (newMode, oldMode) => {
+watch(() => settings.viewMode, (newMode, oldMode) => {
   const isBothEditor =
     (oldMode === 'edit' || oldMode === 'liveEdit') &&
     (newMode === 'edit' || newMode === 'liveEdit');
   if (isBothEditor) {
-    // Both modes share the exact same Editor.vue instance which manages its own in-place
-    // extension reconfiguration. Never fire delayed restoreToLine across edit/liveEdit!
     bindScrollSync();
     return;
   }
-  // Snapshot the logical position from the OLD view while it's still mounted.
   const paneEl = document.querySelector(`[data-pane-id="${props.paneId}"]`);
   const savedLine = paneEl ? getCurrentTopLine(paneEl, oldMode) : null;
-  // 100ms matches the existing settle window before bindScrollSync.
-  await new Promise((r) => setTimeout(r, 100));
-  if (savedLine != null) {
-    const newPaneEl = document.querySelector(`[data-pane-id="${props.paneId}"]`);
-    if (newPaneEl) restoreToLine(newPaneEl, newMode, savedLine);
-  }
-  bindScrollSync();
+  scheduleSyncTask(() => {
+    if (savedLine != null) {
+      const newPaneEl = document.querySelector(`[data-pane-id="${props.paneId}"]`);
+      if (newPaneEl) restoreToLine(newPaneEl, newMode, savedLine);
+    }
+    bindScrollSync();
+  }, 100);
 });
 
-watch(() => props.tab?.id, async () => {
-  await new Promise((r) => setTimeout(r, 100));
-  bindScrollSync();
+watch(() => [props.tab?.id, editorImplementationKey.value], () => {
+  scheduleSyncTask(bindScrollSync, 100);
 });
 
 onMounted(() => {
-  setTimeout(bindScrollSync, 300);
+  isPaneUnmounted = false;
+  scheduleSyncTask(bindScrollSync, 300);
   window.addEventListener('solomd:outline-goto', onOutlineGotoEvent);
   window.addEventListener('solomd:insert-markdown', onInsertMarkdownEvent);
   window.addEventListener('solomd:insert-image-path', onInsertImagePathEvent);
@@ -337,6 +391,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isPaneUnmounted = true;
+  for (const id of pendingSyncTimers) clearTimeout(id);
+  pendingSyncTimers.clear();
   syncEditorScroll?.();
   syncPreviewScroll?.();
   window.removeEventListener('solomd:outline-goto', onOutlineGotoEvent);
@@ -390,12 +447,12 @@ function onUploadLocalImagesEvent(e: Event) {
 }
 
 function onEditorFindEvent(e: Event) {
-  const { paneId } = (e as CustomEvent).detail || {};
+  const { paneId, replace } = (e as CustomEvent).detail || {};
   // No paneId → the focused pane handles it.
   if (paneId && paneId !== props.paneId) return;
   if (!paneId && !isFocused.value) return;
-  const ed = editorRef.value as unknown as { openFind?: () => void } | null;
-  ed?.openFind?.();
+  const ed = editorRef.value as unknown as { openFind?: (opts?: { replace?: boolean }) => void } | null;
+  ed?.openFind?.({ replace: !!replace });
 }
 
 /** Formula editor — same focused-pane routing as find. */
@@ -443,6 +500,11 @@ function onFormatActionEvent(e: Event) {
   ed?.applyFormat?.(action, options);
 }
 
+function onPreviewScrollLine(line: number) {
+  if (settings.viewMode === 'preview' && isFocused.value) {
+    emit('cursor', line, 1);
+  }
+}
 function onPreviewSearchEvent(e: Event) {
   const { paneId } = (e as CustomEvent).detail;
   if (paneId !== props.paneId) return;
@@ -470,6 +532,7 @@ function onPreviewSearchEvent(e: Event) {
         :source="tab.content"
         :file-path="tab.filePath"
         :tab-id="tab.id"
+        @scroll-line="onPreviewScrollLine"
       />
     </div>
   </div>

@@ -61,6 +61,8 @@ export interface BoardHandle {
   loadSnapshot(snapshot: string): void;
   /** Current pretty-printed snapshot JSON (no trailing newline). */
   getSnapshotString(): string;
+  /** Commit any debounced user edits before saving or leaving this board. */
+  flushPending(): void;
   /** Re-theme an already-mounted board (settings.theme change). */
   setTheme(theme: BoardThemeTokens): void;
   /** Tear the board + React root down. MUST be called on widget unmount. */
@@ -193,16 +195,21 @@ export async function mountBoard(
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let suppressListen = false; // true during programmatic loadSnapshot
 
+  function flushPending() {
+    if (debounceTimer === null) return;
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+    const next = serialize();
+    if (next === savedSnapshotRef) return;
+    savedSnapshotRef = next;
+    opts.onSnapshotChange?.(next);
+  }
+
   const unlisten = store.listen(
     () => {
       if (suppressListen) return;
       if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        const next = serialize();
-        if (next === savedSnapshotRef) return; // no real change
-        savedSnapshotRef = next;
-        opts.onSnapshotChange?.(next);
-      }, debounceMs);
+      debounceTimer = setTimeout(flushPending, debounceMs);
     },
     // Only react to USER document edits — skip programmatic + camera moves.
     { source: 'user', scope: 'document' },
@@ -258,6 +265,7 @@ export async function mountBoard(
   }
 
   return {
+    flushPending,
     loadSnapshot(snapshot: string) {
       const next = (snapshot || '').trim() || '{}';
       if (next === savedSnapshotRef) return; // already showing this
@@ -287,7 +295,7 @@ export async function mountBoard(
       render();
     },
     destroy() {
-      if (debounceTimer) clearTimeout(debounceTimer);
+      flushPending();
       try {
         unlisten();
       } catch {

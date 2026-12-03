@@ -30,6 +30,7 @@ export interface EquationRef {
 }
 
 const LABEL_RE = /\\label\s*\{([^}]+)\}/;
+const LABEL_RE_G = /\\label\s*\{([^}]+)\}/g;
 const TAG_RE = /\\tag\s*\{([^}]*)\}/;
 
 /** Display-math spans (`$$ … $$`), skipping fenced code. */
@@ -70,7 +71,11 @@ function findMathBlocks(lines: string[]): MathBlock[] {
  * Returns the rewritten source plus the label → display map, which the editor
  * uses for autocomplete.
  */
-export function numberEquations(source: string): { text: string; refs: EquationRef[] } {
+export function numberEquations(source: string): {
+  text: string;
+  refs: EquationRef[];
+  lineMap?: number[];
+} {
   if (!source.includes('\\label') && !source.includes('\\eqref') && !source.includes('\\ref')) {
     return { text: source, refs: [] };
   }
@@ -82,17 +87,41 @@ export function numberEquations(source: string): { text: string; refs: EquationR
   let counter = 0;
   // Anchors are inserted before their block, so collect and apply afterwards
   // rather than shifting line indices mid-scan.
-  const anchors = new Map<number, string>();
+  const anchors = new Map<number, string[]>();
+  const droppedContinuation = new Set<number>();
+  const rewrittenBlocks = new Map<number, number>();
 
   for (const block of blocks) {
     const body = lines.slice(block.start, block.end + 1).join('\n');
-    const label = LABEL_RE.exec(body);
-    if (!label) continue;
-    const name = label[1].trim();
+    if (!LABEL_RE.test(body)) continue;
     const existingTag = TAG_RE.exec(body);
-    const display = existingTag ? existingTag[1].trim() : String(++counter);
+    const blockAnchors: string[] = [];
 
-    let rewritten = body.replace(LABEL_RE, existingTag ? '' : `\\tag{${display}}`);
+    let rewritten: string;
+    if (existingTag) {
+      const explicitDisplay = existingTag[1].trim();
+      rewritten = body.replace(LABEL_RE_G, (_m, rawName: string) => {
+        const name = rawName.trim();
+        blockAnchors.push(name);
+        if (!byLabel.has(name)) {
+          byLabel.set(name, explicitDisplay);
+          refs.push({ label: name, display: explicitDisplay });
+        }
+        return '';
+      });
+    } else {
+      rewritten = body.replace(LABEL_RE_G, (_m, rawName: string) => {
+        const name = rawName.trim();
+        const display = String(++counter);
+        blockAnchors.push(name);
+        if (!byLabel.has(name)) {
+          byLabel.set(name, display);
+          refs.push({ label: name, display });
+        }
+        return `\\tag{${display}}`;
+      });
+    }
+
     // `\label` sat on its own line often enough that removing it can leave a
     // blank line inside the math, which KaTeX renders as extra height.
     rewritten = rewritten
@@ -100,51 +129,123 @@ export function numberEquations(source: string): { text: string; refs: EquationR
       .filter((l, idx, arr) => !(l.trim() === '' && idx > 0 && idx < arr.length - 1))
       .join('\n');
 
-    for (let i = block.start; i <= block.end; i++) lines[i] = '';
-    lines[block.start] = rewritten;
-    anchors.set(block.start, name);
-
-    // Later duplicates of a label keep their own number; the first one wins
-    // for references, which is the only defensible reading of a duplicate.
-    if (!byLabel.has(name)) {
-      byLabel.set(name, display);
-      refs.push({ label: name, display });
+    for (let i = block.start + 1; i <= block.end; i++) {
+      lines[i] = '';
+      droppedContinuation.add(i);
     }
+    lines[block.start] = rewritten;
+    rewrittenBlocks.set(block.start, block.end);
+    anchors.set(block.start, blockAnchors);
   }
 
   const withAnchors: string[] = [];
+  const lineMap: number[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const anchor = anchors.get(i);
-    if (anchor) withAnchors.push(`<a id="eq-${anchor}"></a>`);
-    // Blocks collapse to one line above; drop the emptied continuation lines.
-    if (lines[i] === '' && anchors.has(i)) continue;
-    withAnchors.push(lines[i]);
+    if (droppedContinuation.has(i)) continue;
+    const anchorNames = anchors.get(i);
+    if (anchorNames && anchorNames.length > 0) {
+      withAnchors.push(anchorNames.map((n) => `<a id="eq-${n}"></a>`).join(''));
+      lineMap.push(i);
+    }
+    const blockEnd = rewrittenBlocks.get(i);
+    if (blockEnd !== undefined) {
+      const partLines = lines[i].split('\n');
+      for (let k = 0; k < partLines.length; k++) {
+        withAnchors.push(partLines[k]);
+        lineMap.push(Math.min(blockEnd, i + k));
+      }
+    } else {
+      withAnchors.push(lines[i]);
+      lineMap.push(i);
+    }
   }
 
   let text = withAnchors.join('\n');
   text = replaceReferences(text, byLabel);
-  return { text, refs };
+  return { text, refs, lineMap };
 }
 
-/** `\eqref{x}` → `[(n)](#eq-x)`, `\ref{x}` → `[n](#eq-x)`, outside code. */
+/** Replace `\eqref{x}` / `\ref{x}` in a single prose line, skipping inline code & inline math. */
+function replaceRefsInProseLine(line: string, byLabel: Map<string, string>): string {
+  if (!line.includes('\\eqref') && !line.includes('\\ref')) return line;
+  const replaceSegment = (seg: string) =>
+    seg.replace(/\\(eqref|ref)\s*\{([^}]+)\}/g, (whole, kind: string, name: string) => {
+      const trimmed = name.trim();
+      const display = byLabel.get(trimmed);
+      if (!display) return whole;
+      return kind === 'eqref' ? `[(${display})](#eq-${trimmed})` : `[${display}](#eq-${trimmed})`;
+    });
+
+  let out = '';
+  let segStart = 0;
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (line[i] === '`') {
+      let ticks = 0;
+      while (i + ticks < line.length && line[i + ticks] === '`') ticks++;
+      const close = findClosingBackticks(line, i + ticks, ticks);
+      if (close !== -1) {
+        out += replaceSegment(line.slice(segStart, i)) + line.slice(i, close + ticks);
+        i = close + ticks;
+        segStart = i;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+    if (line[i] === '$' && line[i + 1] !== '$' && line[i + 1] && !/\s/.test(line[i + 1])) {
+      let j = i + 1;
+      let close = -1;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === '$' && !/\s/.test(line[j - 1]) && line[j + 1] !== '$') {
+          close = j;
+          break;
+        }
+        j++;
+      }
+      if (close > i + 1) {
+        out += replaceSegment(line.slice(segStart, i)) + line.slice(i, close + 1);
+        i = close + 1;
+        segStart = i;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out + replaceSegment(line.slice(segStart));
+}
+
+function findClosingBackticks(text: string, start: number, count: number, stopAtBlankLine = false): number {
+  let i = start;
+  while (i < text.length) {
+    if (stopAtBlankLine && text[i] === '\n' && text[i + 1] === '\n') return -1;
+    if (text[i] === '`') {
+      let run = 0;
+      while (i + run < text.length && text[i + run] === '`') run++;
+      if (run === count) return i;
+      i += run;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
+/** `\eqref{x}` → `[(n)](#eq-x)`, `\ref{x}` → `[n](#eq-x)`, outside code & inline math. */
 function replaceReferences(text: string, byLabel: Map<string, string>): string {
   if (byLabel.size === 0) return text;
   const lines = text.split('\n');
   const codeLines = markdownCodeLines(text);
   return lines
-    .map((line, index) => {
-      if (codeLines.has(index)) return line;
-      return line.replace(
-        /\\(eqref|ref)\s*\{([^}]+)\}/g,
-        (whole, kind: string, name: string) => {
-          const display = byLabel.get(name.trim());
-          if (!display) return whole;
-          return kind === 'eqref'
-            ? `[(${display})](#eq-${name.trim()})`
-            : `[${display}](#eq-${name.trim()})`;
-        },
-      );
-    })
+    .map((line, index) => (codeLines.has(index) ? line : replaceRefsInProseLine(line, byLabel)))
     .join('\n');
 }
 
@@ -183,12 +284,8 @@ export function findMathSpanAt(text: string, offset: number): MathSpan | null {
   let fenceLen = 0;
 
   while (i < text.length) {
-    if (text[i] === '\\') {
-      i += 2;
-      continue;
-    }
-
-    // Track fenced code blocks (``` or ~~~ at start of line)
+    // Track fenced code blocks (``` or ~~~ at start of line) BEFORE escape skipping,
+    // so a trailing `\` inside a code block never eats the closing fence's `\n`.
     const isLineStart = i === 0 || text[i - 1] === '\n';
     if (isLineStart) {
       let k = i;
@@ -220,12 +317,16 @@ export function findMathSpanAt(text: string, offset: number): MathSpan | null {
       continue;
     }
 
-    // Track inline code (`...`) outside fenced blocks
+    if (text[i] === '\\') {
+      i += text[i + 1] === '\n' ? 1 : 2;
+      continue;
+    }
+
+    // Track inline code (`...`) outside fenced blocks using exact backtick-run length
     if (text[i] === '`') {
       let count = 0;
       while (i + count < text.length && text[i + count] === '`') count++;
-      const ticks = text.slice(i, i + count);
-      const closeTicks = text.indexOf(ticks, i + count);
+      const closeTicks = findClosingBackticks(text, i + count, count, true);
       if (closeTicks !== -1) {
         i = closeTicks + count;
         continue;
@@ -246,7 +347,7 @@ export function findMathSpanAt(text: string, offset: number): MathSpan | null {
       let close = -1;
       while (j < text.length) {
         if (text[j] === '\\') {
-          j += 2;
+          j += text[j + 1] === '\n' ? 1 : 2;
           continue;
         }
         if (text.startsWith('$$', j)) {
@@ -255,7 +356,11 @@ export function findMathSpanAt(text: string, offset: number): MathSpan | null {
         }
         j++;
       }
-      if (close < 0) break;
+      if (close < 0) {
+        // Unclosed `$$` must not blind all formulas below it.
+        i += 2;
+        continue;
+      }
       const end = close + 2;
       spans.push({
         from: start,
@@ -279,6 +384,7 @@ export function findMathSpanAt(text: string, offset: number): MathSpan | null {
       // Inline math cannot cross a newline
       while (j < text.length && text[j] !== '\n') {
         if (text[j] === '\\') {
+          if (text[j + 1] === '\n') break;
           j += 2;
           continue;
         }

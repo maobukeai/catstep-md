@@ -24,12 +24,15 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { useTabsStore } from '../stores/tabs';
 import { useTilesStore } from '../stores/tiles';
 import { useGlobalSearch, type SearchHit } from '../composables/useGlobalSearch';
+import { useDebouncedSearch } from '../composables/useDebouncedSearch';
+import { literalFindPattern } from '../lib/plain-find';
+import SearchSnippet from './SearchSnippet.vue';
 import { useI18n } from '../i18n';
 import { isMobile, isMacOS } from '../lib/platform';
 import { usePendingDeletes, isDeletePending, UNDO_WINDOW_MS } from '../composables/usePendingDeletes';
 import { isSafPath, fromSafPath, toSafPath, safList, safCreate, safDelete, safRename, safMove } from '../lib/saf-fs';
 import { pickFolder } from '../lib/user-pick';
-import { applyNoteRead, migratedNotePath, noteVersion } from '../lib/note-document';
+import { applyNoteRead, migratedNotePath, notePathKey, noteVersion } from '../lib/note-document';
 import { queueNotePaths } from '../lib/note-write-queue';
 import { purgeRecoverySnapshot } from '../composables/useRecovery';
 import { waitForNoteEditors } from '../lib/editor-flush';
@@ -110,10 +113,15 @@ const tiles = useTilesStore();
 const searchQuery = ref('');
 const searchMode = ref<'name' | 'content'>('name');
 const filterInputRef = ref<HTMLInputElement | null>(null);
-const hits = ref<SearchHit[]>([]);
-const searchLoading = ref(false);
+const { result, loading: searchLoading } = useDebouncedSearch(() => {
+  const q = searchQuery.value.trim();
+  const folder = workspace.currentFolder;
+  return searchMode.value === 'content' && folder && q ? () => search.search(q, folder) : null;
+});
+const hits = computed(() => result.value?.hits ?? []);
+const snippetPattern = computed(() => literalFindPattern(searchQuery.value.trim(), false));
 const selectedHitIdx = ref(0);
-let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+watch(result, () => { selectedHitIdx.value = 0; });
 const preSearchExpanded = ref<Set<string> | null>(null);
 
 function saveCurrentExpanded() {
@@ -205,30 +213,9 @@ watch(
       } else if (oldQ && oldQ.trim()) {
         restoreSavedExpanded();
       }
-    } else if (mode === 'content') {
-      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-      searchDebounceTimer = setTimeout(() => {
-        void doContentSearch();
-      }, 200);
     }
   },
-  { deep: true },
 );
-
-async function doContentSearch() {
-  const q = searchQuery.value.trim();
-  if (!q) {
-    hits.value = [];
-    return;
-  }
-  searchLoading.value = true;
-  try {
-    hits.value = (await search.search(q)).hits;
-    selectedHitIdx.value = 0;
-  } finally {
-    searchLoading.value = false;
-  }
-}
 
 const groupedContentHits = computed(() => {
   const map = new Map<string, SearchHit[]>();
@@ -242,14 +229,15 @@ const groupedContentHits = computed(() => {
 async function openSearchHit(hit: SearchHit) {
   try {
     window.dispatchEvent(new CustomEvent('solomd:close-drawer'));
-    await files.openPath(hit.file);
-    nextTick(() => {
+    await files.openPath(hit.file, { bypassNewWindow: true });
+    await nextTick();
+    if (tabs.activeTab?.filePath && notePathKey(tabs.activeTab.filePath) === notePathKey(hit.file)) {
       window.dispatchEvent(
         new CustomEvent('solomd:outline-goto', {
           detail: { line: hit.line, paneId: tiles.focusedPaneId },
         }),
       );
-    });
+    }
   } catch (e) {
     console.error('FileTree: openSearchHit failed', e);
   }
@@ -268,39 +256,18 @@ function shortFilePath(p: string) {
   return p.split(/[\\/]/).slice(-2).join('/');
 }
 
-function highlightSnippet(snippet: string): string {
-  const q = searchQuery.value.trim();
-  if (!q) return escapeHtml(snippet);
-  const re = new RegExp(`(${escapeRe(q)})`, 'gi');
-  return escapeHtml(snippet).replace(re, '<mark class="ftree__mark">$1</mark>');
-}
-
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c));
-}
-function escapeRe(s: string) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function clearSearch() {
   searchQuery.value = '';
   restoreSavedExpanded();
-  if (searchMode.value === 'content') {
-    hits.value = [];
-  }
 }
 
 function setSearchMode(mode: 'name' | 'content') {
   if (searchMode.value === mode) return;
   searchMode.value = mode;
-  if (mode === 'content' && searchQuery.value.trim()) {
-    void doContentSearch();
-  } else if (mode === 'name') {
-    hits.value = [];
-  }
 }
 
 function onSearchInputKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Escape') {
     e.preventDefault();
     clearSearch();
@@ -358,7 +325,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('solomd:focus-file-search', onFocusFileSearch);
   window.removeEventListener('solomd:reveal-in-file-tree', onRevealRequest);
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
   if (revealFlashTimer) clearTimeout(revealFlashTimer);
 });
 
@@ -1660,7 +1626,7 @@ watch(fileListRef, (el) => {
                 @click="openSearchHit(h)"
               >
                 <span class="ftree__search-line">行 {{ h.line }}</span>
-                <span class="ftree__search-snippet" v-html="highlightSnippet(h.snippet)"></span>
+                <SearchSnippet class="ftree__search-snippet" :text="h.snippet" :pattern="snippetPattern" mark-class="ftree__mark" />
               </li>
             </ul>
           </div>

@@ -39,7 +39,8 @@ export interface RagHit {
 interface State {
   status: RagStatus | null;
   indexing: boolean;
-  searching: boolean;
+  statusFolder: string | null;
+  statusRevision: number;
   lastError: string | null;
 }
 
@@ -47,65 +48,44 @@ export const useRagStore = defineStore('rag', {
   state: (): State => ({
     status: null,
     indexing: false,
-    searching: false,
+    statusFolder: null,
+    statusRevision: 0,
     lastError: null,
   }),
   actions: {
-    async refreshStatus(folder: string | null): Promise<void> {
-      if (!folder) {
-        this.status = null;
-        return;
-      }
-      try {
-        this.status = await ragIndexStatus<RagStatus>(folder);
-      } catch (e) {
-        this.lastError = String(e);
-      }
-    },
-
-    /** Toggle indexing on/off; triggers a scan when turning on. */
-    async setEnabled(folder: string | null, enabled: boolean): Promise<void> {
-      if (!folder) return;
-      this.indexing = enabled;
-      try {
-        this.status = await ragSetEnabled<RagStatus>(folder, enabled);
-      } catch (e) {
-        this.lastError = String(e);
-      } finally {
-        this.indexing = false;
-      }
-    },
-
-    async reindex(folder: string | null): Promise<void> {
-      if (!folder) return;
-      this.indexing = true;
+    async updateStatus(folder: string | null, indexing: boolean, request: (folder: string) => Promise<RagStatus>) {
+      const revision = ++this.statusRevision;
+      if (folder !== this.statusFolder) this.status = null;
+      this.statusFolder = folder;
+      this.indexing = !!folder && indexing;
       this.lastError = null;
+      if (!folder) return;
       try {
-        this.status = await ragReindex<RagStatus>(folder);
+        const status = await request(folder);
+        if (this.statusRevision === revision) this.status = status;
       } catch (e) {
-        this.lastError = String(e);
+        if (this.statusRevision === revision) this.lastError = String(e);
       } finally {
-        this.indexing = false;
+        if (this.statusRevision === revision) this.indexing = false;
       }
+    },
+
+    async refreshStatus(folder: string | null) {
+      if (this.indexing && folder === this.statusFolder) return;
+      await this.updateStatus(folder, false, ragIndexStatus<RagStatus>);
+    },
+
+    async setEnabled(folder: string | null, enabled: boolean) {
+      await this.updateStatus(folder, true, (root) => ragSetEnabled<RagStatus>(root, enabled));
+    },
+
+    async reindex(folder: string | null) {
+      await this.updateStatus(folder, true, ragReindex<RagStatus>);
     },
 
     async search(folder: string | null, query: string, limit = 20): Promise<RagHit[]> {
       if (!folder || !query.trim()) return [];
-      this.searching = true;
-      this.lastError = null;
-      try {
-        const hits = await ragSearch<RagHit[]>({
-          folder,
-          query,
-          limit,
-        });
-        return hits;
-      } catch (e) {
-        this.lastError = String(e);
-        return [];
-      } finally {
-        this.searching = false;
-      }
+      return ragSearch<RagHit[]>({ folder, query, limit });
     },
 
     /** Called by the workspace_index file watcher (single-file rescan). */

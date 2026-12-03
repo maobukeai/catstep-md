@@ -11,7 +11,10 @@
  * unmounts on close. ⌘⇧F toggles the parent's `searchOpen` ref.
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import { useGlobalSearch, type SearchHit, type SearchOutcome } from '../composables/useGlobalSearch';
+import { useGlobalSearch, type SearchHit } from '../composables/useGlobalSearch';
+import { useDebouncedSearch } from '../composables/useDebouncedSearch';
+import { notePathKey } from '../lib/note-document';
+import SearchSnippet from './SearchSnippet.vue';
 import { useFiles } from '../composables/useFiles';
 import { useToastsStore } from '../stores/toasts';
 import { useTabsStore } from '../stores/tabs';
@@ -37,9 +40,7 @@ const { t } = useI18n();
 
 const shortcutKey = computed(() => (isMacOS() ? '⌘⇧F' : 'Ctrl+Shift+F'));
 
-const query = ref('');
-const hits = ref<SearchHit[]>([]);
-const loading = ref(false);
+const query = ref(props.prefill ?? '');
 const selectedIdx = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
 const activeFilePath = computed(() => tabs.activeTab?.filePath ?? '');
@@ -53,7 +54,6 @@ const wholeWord = ref(false);
 const regex = ref(false);
 const pathFilter = ref('');
 const replacing = ref(false);
-const stats = ref<SearchOutcome | null>(null);
 // Per-file replace failures ("path: reason" lines from the backend), kept
 // visible in the panel until the next replace attempt (C10).
 const replaceErrors = ref<string[]>([]);
@@ -78,16 +78,20 @@ function matchOptions() {
   };
 }
 
-let debounceTimer: number | null = null;
+const { result: stats, loading, refresh } = useDebouncedSearch(() => {
+  const q = query.value.trim();
+  const folder = workspace.currentFolder;
+  const options = matchOptions();
+  const filter = pathFilter.value;
+  return q && folder ? () => search.search(q, folder, 200, options, filter) : null;
+});
+const hits = computed(() => stats.value?.hits ?? []);
+watch(stats, () => { selectedIdx.value = 0; });
 
 onMounted(async () => {
-  if (props.prefill !== undefined) {
-    query.value = props.prefill;
-  }
   await nextTick();
   inputRef.value?.focus();
   inputRef.value?.select();
-  if (query.value) doSearch();
 });
 
 watch(
@@ -100,35 +104,9 @@ watch(
       await nextTick();
       inputRef.value?.focus();
       inputRef.value?.select();
-      if (query.value) doSearch();
     }
   },
 );
-
-watch([query, caseSensitive, wholeWord, regex, pathFilter], () => {
-  if (debounceTimer != null) {
-    window.clearTimeout(debounceTimer);
-  }
-  debounceTimer = window.setTimeout(doSearch, 220);
-});
-
-async function doSearch() {
-  const q = query.value.trim();
-  if (!q) {
-    hits.value = [];
-    stats.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    const outcome = await search.search(q, undefined, 200, matchOptions(), pathFilter.value);
-    hits.value = outcome.hits;
-    stats.value = outcome;
-    selectedIdx.value = 0;
-  } finally {
-    loading.value = false;
-  }
-}
 
 /**
  * Cross-file replace (S12). Confirms first — this writes matching files to
@@ -142,7 +120,7 @@ async function doSearch() {
  */
 async function doReplace() {
   const q = query.value.trim();
-  if (!q || replacing.value) return;
+  if (!q || loading.value || !stats.value || replacing.value) return;
   if (!hits.value.length) {
     // The hit list is only ever capped from above — zero visible hits means
     // the replace pass has nothing to rewrite either.
@@ -180,18 +158,18 @@ async function doReplace() {
     toasts.success(
       t('search.replaceDone', { files: summary.filesChanged, count: summary.replacements }),
     );
-    await doSearch();
+    refresh();
   } finally {
     replacing.value = false;
   }
 }
 
 const grouped = computed(() => {
-  const map = new Map<string, SearchHit[]>();
-  for (const h of hits.value) {
-    if (!map.has(h.file)) map.set(h.file, []);
-    map.get(h.file)!.push(h);
-  }
+  const map = new Map<string, { hit: SearchHit; index: number }[]>();
+  hits.value.forEach((hit, index) => {
+    if (!map.has(hit.file)) map.set(hit.file, []);
+    map.get(hit.file)!.push({ hit, index });
+  });
   return Array.from(map.entries());
 });
 
@@ -205,45 +183,32 @@ function shortPath(p: string) {
 
 async function openHit(hit: SearchHit) {
   try {
-    await files.openPath(hit.file);
-    nextTick(() => {
+    await files.openPath(hit.file, { bypassNewWindow: true });
+    await nextTick();
+    if (tabs.activeTab?.filePath && notePathKey(tabs.activeTab.filePath) === notePathKey(hit.file)) {
       window.dispatchEvent(
         new CustomEvent('solomd:outline-goto', {
           detail: { line: hit.line, paneId: tiles.focusedPaneId },
         }),
       );
-    });
+    }
   } catch (e) {
     console.error('GlobalSearch: openPath failed', e);
   }
 }
 
-function highlight(snippet: string): string {
+const highlightPattern = computed(() => {
   const q = query.value.trim();
-  if (!q) return escapeHtml(snippet);
-  // Mirror the backend matcher construction (search.rs `build_matcher`): the
-  // literal path escapes, regex mode passes the pattern through, and whole
-  // word wraps a non-capturing group so `foo|bar` gets BOTH boundaries. The
-  // outer capture group keeps `<mark>$1</mark>` pointing at the whole match.
+  if (!q) return null;
   const body = regex.value ? q : escapeRe(q);
   const core = wholeWord.value ? `\\b(?:${body})\\b` : body;
-  let re: RegExp;
   try {
-    re = new RegExp(`(${core})`, caseSensitive.value ? 'g' : 'gi');
+    return new RegExp(core, caseSensitive.value ? 'gu' : 'giu');
   } catch {
-    // Invalid user regex — show the snippet plain instead of throwing.
-    return escapeHtml(snippet);
+    return null;
   }
-  return escapeHtml(snippet).replace(re, '<mark>$1</mark>');
-}
+});
 
-function escapeHtml(s: string) {
-  return s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c),
-  );
-}
 function escapeRe(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -360,7 +325,7 @@ function onKey(e: KeyboardEvent) {
               <line x1="12" y1="4" x2="4" y2="12" />
             </svg>
           </button>
-          <span v-else-if="loading" class="sp__loading">…</span>
+          <span v-if="loading" class="sp__loading">…</span>
         </div>
         <div class="sp__options-row">
           <button
@@ -405,7 +370,7 @@ function onKey(e: KeyboardEvent) {
           <button
             class="sp__replace-btn"
             type="button"
-            :disabled="!query.trim() || replacing"
+            :disabled="!hits.length || replacing"
             :title="t('find.replaceAll')"
             @click="doReplace"
           >{{ replacing ? '…' : t('find.replaceAll') }}</button>
@@ -436,15 +401,15 @@ function onKey(e: KeyboardEvent) {
             <span class="sp__file-name">{{ shortPath(file) }}</span>
           </div>
           <div
-            v-for="hit in fileHits"
+            v-for="{ hit, index } in fileHits"
             :key="hit.line"
             class="sp__hit"
-            :class="{ 'sp__hit--active': hits.indexOf(hit) === selectedIdx }"
+            :class="{ 'sp__hit--active': index === selectedIdx }"
             @click="openHit(hit)"
-            @mouseenter="selectedIdx = hits.indexOf(hit)"
+            @mouseenter="selectedIdx = index"
           >
             <span class="sp__lineno">L{{ hit.line }}</span>
-            <span class="sp__snippet" v-html="highlight(hit.snippet)"></span>
+            <SearchSnippet class="sp__snippet" :text="hit.snippet" :pattern="highlightPattern" />
           </div>
         </div>
       </div>

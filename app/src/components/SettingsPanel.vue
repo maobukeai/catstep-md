@@ -32,6 +32,16 @@ export type SettingsCategory =
   | 'advanced'
   | 'about';
 
+const categoryPanels = {
+  basics: GeneralSettingsTab,
+  writing: EditorSettingsTab,
+  sync: SyncSettingsTab,
+  integrations: AISettingsTab,
+  export: ExportSettingsTab,
+  keys: ShortcutsSettingsTab,
+  advanced: AdvancedSettingsTab,
+  about: AboutSettingsTab,
+};
 const activeCategory = ref<SettingsCategory>('basics');
 const mobileSubPage = ref<SettingsCategory | null>(null);
 const searchQuery = ref('');
@@ -394,17 +404,6 @@ watch(activeCategory, () => {
 const props = defineProps<{ open: boolean; initialSection?: string | null }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-const VALID_CATEGORIES = new Set<SettingsCategory>([
-  'basics',
-  'writing',
-  'sync',
-  'integrations',
-  'export',
-  'keys',
-  'advanced',
-  'about',
-]);
-
 watch(
   () => props.open,
   (isOpen) => {
@@ -413,7 +412,7 @@ watch(
       return;
     }
     const target = props.initialSection;
-    if (target && VALID_CATEGORIES.has(target as SettingsCategory)) {
+    if (target && Object.prototype.hasOwnProperty.call(categoryPanels, target)) {
       if (isNarrow.value && target === 'keys') {
         activeCategory.value = 'basics';
         mobileSubPage.value = 'basics';
@@ -447,7 +446,7 @@ onMounted(async () => {
     appVersion.value = await getVersion();
   } catch {
     // non-Tauri (web preview) — keep the same fallback as AboutSettings
-    appVersion.value = '1.0.15';
+    appVersion.value = '1.0.16';
   }
 });
 
@@ -532,9 +531,10 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-else class="settings-mobile-search-results__list">
-              <div
+              <button
                 v-for="item in searchResults"
                 :key="item.id"
+                type="button"
                 class="settings-mobile-search-item"
                 @click="openSetting(item)"
               >
@@ -543,7 +543,7 @@ onBeforeUnmount(() => {
                   <span class="settings-mobile-search-item__badge">{{ item.categoryName }}</span>
                 </div>
                 <p class="settings-mobile-search-item__desc">{{ item.desc }}</p>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -693,9 +693,10 @@ onBeforeUnmount(() => {
             >
               <div class="settings-mobile-group__title">{{ grp.title }}</div>
               <div class="settings-mobile-group__card">
-                <div
+                <button
                   v-for="cat in mobileCategories.filter(c => c.group === grp.id)"
                   :key="cat.id"
+                  type="button"
                   class="settings-mobile-entry"
                   @click="openCategory(cat.id)"
                 >
@@ -721,7 +722,7 @@ onBeforeUnmount(() => {
                       <polyline points="9 18 15 12 9 6"></polyline>
                     </svg>
                   </div>
-                </div>
+                </button>
               </div>
             </div>
 
@@ -775,14 +776,9 @@ onBeforeUnmount(() => {
           <main ref="mobileBodyEl" class="settings-mobile-subpage__body">
 
             <!-- Tab Panels Component Render -->
-            <GeneralSettingsTab v-show="activeCategory === 'basics'" />
-            <EditorSettingsTab v-show="activeCategory === 'writing'" />
-            <SyncSettingsTab v-show="activeCategory === 'sync'" />
-            <AISettingsTab v-show="activeCategory === 'integrations'" />
-            <ExportSettingsTab v-show="activeCategory === 'export'" />
-            <ShortcutsSettingsTab v-show="activeCategory === 'keys'" />
-            <AdvancedSettingsTab v-show="activeCategory === 'advanced'" />
-            <AboutSettingsTab v-show="activeCategory === 'about'" />
+            <KeepAlive>
+              <component :is="categoryPanels[activeCategory]" />
+            </KeepAlive>
 
             <!-- Subpage Bottom Return Button -->
             <div class="settings-mobile-subpage__footer-nav">
@@ -859,9 +855,10 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-else class="settings-desktop-search-results__list">
-        <div
+        <button
           v-for="item in searchResults"
           :key="item.id"
+          type="button"
           class="settings-desktop-search-item"
           @click="openSetting(item)"
         >
@@ -870,7 +867,7 @@ onBeforeUnmount(() => {
             <span class="settings-desktop-search-item__badge">{{ item.categoryName }}</span>
           </div>
           <p class="settings-desktop-search-item__desc">{{ item.desc }}</p>
-        </div>
+        </button>
       </div>
     </div>
 
@@ -899,14 +896,9 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Category Tab Panels -->
-        <GeneralSettingsTab v-show="activeCategory === 'basics'" />
-        <EditorSettingsTab v-show="activeCategory === 'writing'" />
-        <SyncSettingsTab v-show="activeCategory === 'sync'" />
-        <AISettingsTab v-show="activeCategory === 'integrations'" />
-        <ExportSettingsTab v-show="activeCategory === 'export'" />
-        <ShortcutsSettingsTab v-show="activeCategory === 'keys'" />
-        <AdvancedSettingsTab v-show="activeCategory === 'advanced'" />
-        <AboutSettingsTab v-show="activeCategory === 'about'" />
+        <KeepAlive>
+          <component :is="categoryPanels[activeCategory]" />
+        </KeepAlive>
       </div>
     </div>
   </DsModal>
@@ -1052,6 +1044,9 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .settings-desktop-search-item {
+  text-align: start;
+  font: inherit;
+  color: inherit;
   padding: 11px 14px;
   background: var(--bg-elev);
   border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
@@ -1408,6 +1403,10 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 .settings-mobile-search-item {
+  width: 100%;
+  text-align: start;
+  font: inherit;
+  color: inherit;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1549,6 +1548,12 @@ onBeforeUnmount(() => {
 
 /* Category Entry Item */
 .settings-mobile-entry {
+  width: 100%;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
   display: flex;
   align-items: center;
   padding: 12px 14px;

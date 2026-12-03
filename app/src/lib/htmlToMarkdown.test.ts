@@ -297,3 +297,21 @@ test('multiple <p> paragraphs are structured (plain innerText would lose them)',
 test('nested bare divs around one text node are not structured', () => {
   assert.equal(clipboardHtmlIsStructured('<div><div>line1\nline2</div></div>'), false);
 });
+
+test('wrapInline keeps surrounding whitespace outside formatting markers', () => {
+  assert.equal(htmlToMarkdown('<p>hello<b> world</b></p>'), 'hello **world**');
+});
+
+test('ordered list respects start attribute and task checkboxes convert cleanly', () => {
+  assert.equal(htmlToMarkdown('<ol start="5"><li>five</li><li>six</li></ol>'), '5. five\n6. six');
+  assert.equal(
+    htmlToMarkdown('<ul><li><input type="checkbox" checked>done</li><li><input type="checkbox">todo</li></ul>'),
+    '- [x] done\n- [ ] todo',
+  );
+});
+
+test('KaTeX HTML + MathML annotation deduplicates into $...$', () => {
+  const html =
+    '<p><span class="katex"><span class="katex-mathml"><math><semantics><annotation encoding="application/x-tex">E=mc^2</annotation></semantics></math></span><span class="katex-html">E=mc2</span></span></p>';
+  assert.equal(htmlToMarkdown(html), '$E=mc^2$');
+});

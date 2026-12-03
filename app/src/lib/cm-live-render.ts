@@ -88,10 +88,30 @@ const HIDDEN_MARK_NODES = new Set<string>([
   'StrikethroughMark', // `~~`
   'CodeMark',       // backticks for inline code AND fenced code
   'LinkMark',       // `[`, `]`, `(`, `)` around links
+  'LinkLabel',      // reference link `[ref]`
   'QuoteMark',      // `>` at start of blockquote lines
   'LinkTitle',      // optional title in `[label](url "title")`
   'CodeInfo',       // language tag after ``` — visually noisy off-line
 ]);
+
+function findFrontmatterEndLine(doc: { lines: number; line(n: number): { text: string } }): number {
+  if (doc.lines < 2) return 0;
+  if (doc.line(1).text.trim() !== '---') return 0;
+  const limit = Math.min(doc.lines, 120);
+  for (let i = 2; i <= limit; i += 1) {
+    const trimmed = doc.line(i).text.trim();
+    if (trimmed === '---' || trimmed === '...') return i;
+  }
+  return 0;
+}
+
+const CALLOUT_KINDS: Record<string, string> = {
+  NOTE: 'note',
+  TIP: 'tip',
+  IMPORTANT: 'important',
+  WARNING: 'warning',
+  CAUTION: 'caution',
+};
 
 // `URL` nodes are special: inside `[label](url)` we want to hide them so
 // only the label shows; inside an Autolink (`<https://x.com>`) the URL
@@ -130,6 +150,8 @@ function inlineHtmlMark(kind: LiveInlineHtmlKind): Decoration {
 // Block-level line decorations.
 const lineClass = (cls: string) => Decoration.line({ class: cls });
 const quoteLine = lineClass('cm-md-quote-line');
+const calloutLine = (kind: string) => lineClass(`cm-md-quote-line cm-md-callout cm-md-callout--${kind}`);
+const frontmatterLine = lineClass('cm-md-frontmatter-line');
 const fencedLine = lineClass('cm-md-fenced-line');
 const fencedStartLine = lineClass('cm-md-fenced-line cm-md-fenced-start');
 const fencedEndLine = lineClass('cm-md-fenced-line cm-md-fenced-end');
@@ -267,7 +289,10 @@ class InlineImageWidget extends WidgetType {
       span.textContent = `🖼 ${this.alt || this.src}`;
     };
     span.appendChild(img);
-    installSvgImageFallbacks(span);
+    installSvgImageFallbacks(span, () => {
+      span.classList.add('cm-md-inline-image--broken');
+      span.textContent = `🖼 ${this.alt || this.src}`;
+    });
     trackImageHeights(span);
     return span;
   }
@@ -278,16 +303,21 @@ class InlineImageWidget extends WidgetType {
 }
 
 class CodeCopyWidget extends WidgetType {
-  constructor(readonly code: string) {
+  readonly code: string;
+  readonly label: string;
+
+  constructor(code: string) {
     super();
+    this.code = code;
+    this.label = copyLabelGetter();
   }
 
   eq(other: CodeCopyWidget) {
-    return other.code === this.code;
+    return other.code === this.code && other.label === this.label;
   }
 
   toDOM() {
-    const label = copyLabelGetter();
+    const label = this.label;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'cm-md-code-copy';
@@ -444,8 +474,23 @@ function buildDecorations(view: EditorView): DecorationSet {
   const seenCopyBlocks = new Set<number>();
   const seenHeadingLines = new Set<number>();
   const seenInlineHtmlLines = new Set<number>();
+  const seenFrontmatterLines = new Set<number>();
+  const fmEndLine = findFrontmatterEndLine(view.state.doc);
 
   for (const { from, to } of view.visibleRanges) {
+    const firstVisLine = view.state.doc.lineAt(from).number;
+    const lastVisLine = view.state.doc.lineAt(Math.min(to, view.state.doc.length)).number;
+    if (fmEndLine > 0 && firstVisLine <= fmEndLine) {
+      const endFm = Math.min(lastVisLine, fmEndLine);
+      for (let ln = firstVisLine; ln <= endFm; ln += 1) {
+        const lineObj = view.state.doc.line(ln);
+        if (!seenFrontmatterLines.has(lineObj.from)) {
+          seenFrontmatterLines.add(lineObj.from);
+          ranges.push(frontmatterLine.range(lineObj.from));
+        }
+      }
+    }
+
     tree.iterate({
       from,
       to,
@@ -458,6 +503,7 @@ function buildDecorations(view: EditorView): DecorationSet {
         const lineEndAtNode = view.state.doc.lineAt(
           Math.min(nTo, view.state.doc.length),
         ).number;
+        if (fmEndLine > 0 && lineEndAtNode <= fmEndLine) return false;
         const caretTouchesLine = !isMultiLineSelection && (lineEndAtNode >= fromLine && lineAtNode <= toLine);
         const caretTouches = caretTouchesLine;
 
@@ -492,6 +538,25 @@ function buildDecorations(view: EditorView): DecorationSet {
           }
         }
 
+        // ---- Escape backslash (`\*` -> `*`) ----
+        if (name === 'Escape' && nTo > nFrom) {
+          const inlineContainer = getInlineContainer(node);
+          const touches = inlineContainer
+            ? caretTouchesInline(
+                inlineContainer.from,
+                inlineContainer.to,
+                sel.from,
+                sel.to,
+                lineObj.from,
+                lineObj.to,
+              )
+            : caretTouchesLine;
+          if (!touches) {
+            ranges.push(hideDeco.range(nFrom, Math.min(nFrom + 1, nTo)));
+          }
+          return;
+        }
+
         // ---- Marker hiding (inline-specific off-caret, block-specific off-line) ----
         if (HIDDEN_MARK_NODES.has(name)) {
           const inlineContainer = getInlineContainer(node);
@@ -499,7 +564,7 @@ function buildDecorations(view: EditorView): DecorationSet {
           // is placed directly at or touching the marker prefix itself, not when
           // the user is editing the heading title text (matches Typora WYSIWYG behavior).
           const touches = name === 'HeaderMark'
-            ? (sel.from <= nTo + 1 && sel.to >= lineObj.from)
+            ? (!isMultiLineSelection && sel.from <= nTo + 1 && sel.to >= lineObj.from)
             : (inlineContainer
                 ? caretTouchesInline(
                     inlineContainer.from,
@@ -536,9 +601,8 @@ function buildDecorations(view: EditorView): DecorationSet {
         //      `[label](url)` link. Autolinks (`<https://x.com>`) make
         //      the URL the visible text, so we leave it alone there. ----
         if (name === 'URL') {
-          const parent = node.node.parent;
-          const inLabeledLink = parent && (parent.name === 'Link' || parent.name === 'Image');
-          if (inLabeledLink && nTo > nFrom) {
+          const parent = getInlineContainer(node);
+          if (parent && nTo > nFrom) {
             const touches = caretTouchesInline(
               parent.from,
               parent.to,
@@ -596,17 +660,22 @@ function buildDecorations(view: EditorView): DecorationSet {
           return;
         }
 
-        // ---- Blockquote line styling ----
+        // ---- Blockquote + GitHub Callout line styling ----
         if (name === 'Blockquote') {
           const startLine = view.state.doc.lineAt(nFrom).number;
           const endLine = view.state.doc.lineAt(
             Math.min(nTo, view.state.doc.length),
           ).number;
-          for (let ln = startLine; ln <= endLine; ln++) {
+          const firstText = view.state.doc.line(startLine).text;
+          const calloutMatch = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(firstText);
+          const calloutKind = calloutMatch ? CALLOUT_KINDS[calloutMatch[1].toUpperCase()] : undefined;
+          const lo = Math.max(startLine, firstVisLine);
+          const hi = Math.min(endLine, lastVisLine);
+          for (let ln = lo; ln <= hi; ln++) {
             const lineObj = view.state.doc.line(ln);
             if (!seenQuoteLines.has(lineObj.from)) {
               seenQuoteLines.add(lineObj.from);
-              ranges.push(quoteLine.range(lineObj.from));
+              ranges.push((calloutKind ? calloutLine(calloutKind) : quoteLine).range(lineObj.from));
             }
           }
           return;
@@ -614,15 +683,21 @@ function buildDecorations(view: EditorView): DecorationSet {
 
         // ---- Fenced code block background + copy button ----
         if (name === 'FencedCode' || name === 'CodeBlock') {
-          if (view.state.facet(renderedCodeBlocks) &&
-              !view.state.selection.ranges.some((range) => range.from <= nTo && range.to >= nFrom)) {
-            return false;
-          }
           const startLine = view.state.doc.lineAt(nFrom).number;
           const endLine = view.state.doc.lineAt(
             Math.min(nTo, view.state.doc.length),
           ).number;
-          for (let ln = startLine; ln <= endLine; ln++) {
+          const lo = Math.max(startLine, firstVisLine);
+          const hi = Math.min(endLine, lastVisLine);
+          const collapsedByWidget = view.state.facet(renderedCodeBlocks) &&
+            !view.state.selection.ranges.some((range) => range.from <= nTo && range.to >= nFrom);
+          if (collapsedByWidget) {
+            for (let ln = lo; ln <= hi; ln++) {
+              seenFencedLines.add(view.state.doc.line(ln).from);
+            }
+            return false;
+          }
+          for (let ln = lo; ln <= hi; ln++) {
             const lineObj = view.state.doc.line(ln);
             if (!seenFencedLines.has(lineObj.from)) {
               seenFencedLines.add(lineObj.from);
@@ -774,7 +849,8 @@ const liveRenderPlugin = ViewPlugin.fromClass(
       // so Windows WebView2 doesn't lose pointer capture mid-selection.
       const dragEnded = u.transactions.some(isDragEndTransaction);
       const imeFlush = u.transactions.some(isImeSafeFlushTransaction);
-      if (u.docChanged || u.viewportChanged || dragEnded || imeFlush) {
+      const treeChanged = syntaxTree(u.startState) !== syntaxTree(u.state);
+      if (u.docChanged || u.viewportChanged || dragEnded || imeFlush || treeChanged) {
         this.decorations = buildDecorations(u.view);
         return;
       }
@@ -817,8 +893,35 @@ const liveRenderPlugin = ViewPlugin.fromClass(
             if (m) url = m[1];
           }
           if (url) {
+            url = url.trim().replace(/^<(.+)>$/, '$1');
             e.preventDefault();
             e.stopPropagation();
+            if (url.startsWith('#')) {
+              const targetAnchor = url.slice(1).trim().toLowerCase();
+              if (targetAnchor) {
+                const lines = view.state.doc.lines;
+                for (let ln = 1; ln <= lines; ln++) {
+                  const text = view.state.doc.line(ln).text;
+                  const hm = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(text);
+                  if (!hm) continue;
+                  const slug = hm[1].trim().toLowerCase().replace(/[^\p{L}\p{N}_\s-]/gu, '').replace(/\s+/g, '-');
+                  if (slug === targetAnchor || hm[1].trim().toLowerCase() === targetAnchor) {
+                    const lineStart = view.state.doc.line(ln).from;
+                    view.dispatch({
+                      selection: { anchor: lineStart },
+                      effects: EditorView.scrollIntoView(lineStart, { y: 'start', yMargin: 48 }),
+                    });
+                    return true;
+                  }
+                }
+              }
+              return true;
+            }
+            if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(url)) {
+              const target = url.replace(/^\.\//, '');
+              window.dispatchEvent(new CustomEvent('solomd:wiki-open', { detail: { target } }));
+              return true;
+            }
             void openExternalUrl(url);
             return true;
           }
@@ -979,6 +1082,32 @@ const liveEditTheme = EditorView.theme({
     color: 'var(--md-quote-text, var(--text-muted))',
     backgroundColor: 'var(--bg-elev, transparent)',
   },
+  '.cm-md-frontmatter-line': {
+    fontFamily: 'var(--font-mono)',
+    fontSize: '0.88em',
+    color: 'var(--text-faint, var(--text-muted))',
+    backgroundColor: 'var(--bg-elev, rgba(127, 127, 127, 0.05))',
+  },
+  '.cm-md-callout--note': {
+    borderLeftColor: 'var(--accent, #3b82f6)',
+    backgroundColor: 'color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent)',
+  },
+  '.cm-md-callout--tip': {
+    borderLeftColor: '#10b981',
+    backgroundColor: 'color-mix(in srgb, #10b981 6%, transparent)',
+  },
+  '.cm-md-callout--important': {
+    borderLeftColor: '#8b5cf6',
+    backgroundColor: 'color-mix(in srgb, #8b5cf6 6%, transparent)',
+  },
+  '.cm-md-callout--warning': {
+    borderLeftColor: '#f59e0b',
+    backgroundColor: 'color-mix(in srgb, #f59e0b 6%, transparent)',
+  },
+  '.cm-md-callout--caution': {
+    borderLeftColor: '#ef4444',
+    backgroundColor: 'color-mix(in srgb, #ef4444 6%, transparent)',
+  },
 
   '.cm-md-fenced-line': {
     backgroundColor: 'var(--md-code-bg)',
@@ -1001,7 +1130,7 @@ const liveEditTheme = EditorView.theme({
     borderBottom: '1px solid var(--border)',
     backgroundColor: 'var(--bg-elev) !important',
     minHeight: '28px',
-    marginTop: '1.2em',
+    paddingTop: '4px',
     paddingLeft: '54px !important',
     backgroundImage: 'radial-gradient(circle at 14px 14px, #ff5f56 0px, #ff5f56 4px, transparent 4px), radial-gradient(circle at 26px 14px, #ffbd2e 0px, #ffbd2e 4px, transparent 4px), radial-gradient(circle at 38px 14px, #27c93f 0px, #27c93f 4px, transparent 4px)',
     backgroundRepeat: 'no-repeat',
@@ -1011,7 +1140,7 @@ const liveEditTheme = EditorView.theme({
     borderBottom: '1px solid var(--border)',
     borderBottomLeftRadius: '8px',
     borderBottomRightRadius: '8px',
-    marginBottom: '1.2em',
+    paddingBottom: '4px',
     minHeight: '12px',
     boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
   },

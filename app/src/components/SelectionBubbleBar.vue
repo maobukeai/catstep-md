@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue';
+import { ref, watch, onMounted, onBeforeUnmount } from 'vue';
 import Icon from './Icons.vue';
 import { useI18n } from '../i18n';
 import { isMacOS } from '../lib/platform';
 
 const { t } = useI18n();
 const isMac = isMacOS();
+const modKey = isMac ? '⌘' : 'Ctrl+';
 
-defineProps<{
+const props = defineProps<{
   visible: boolean;
   top: number;
   left: number;
@@ -22,6 +23,13 @@ const emit = defineEmits<{
 }>();
 
 const aiMenuOpen = ref(false);
+
+watch(
+  () => props.visible,
+  (v) => {
+    if (!v) aiMenuOpen.value = false;
+  },
+);
 
 function toggleAiMenu() {
   aiMenuOpen.value = !aiMenuOpen.value;
@@ -38,6 +46,7 @@ function handleAiAction(actId: 'catstepPolish' | 'catstepExpand' | 'catstepFix' 
 }
 
 function onDocClick(e: MouseEvent) {
+  if (!props.visible) return;
   const target = e.target as HTMLElement | null;
   if (!target?.closest('.selection-bubble-bar')) {
     aiMenuOpen.value = false;
@@ -46,6 +55,7 @@ function onDocClick(e: MouseEvent) {
 }
 
 function onDocKeyDown(e: KeyboardEvent) {
+  if (!props.visible) return;
   if (e.key === 'Escape') {
     if (aiMenuOpen.value) {
       aiMenuOpen.value = false;
@@ -76,28 +86,28 @@ onBeforeUnmount(() => {
       @mousedown.prevent
     >
       <div class="bubble-actions">
-        <!-- Bold (Ctrl+B) -->
+        <!-- Bold -->
         <button
           class="bubble-btn bubble-btn--bold"
-          title="加粗 (Ctrl+B)"
+          :title="`${t('bubble.bold')} (${modKey}B)`"
           @click="handleAction('bold')"
         >
           <b>B</b>
         </button>
 
-        <!-- Italic (Ctrl+I) -->
+        <!-- Italic -->
         <button
           class="bubble-btn bubble-btn--italic"
-          title="斜体 (Ctrl+I)"
+          :title="`${t('bubble.italic')} (${modKey}I)`"
           @click="handleAction('italic')"
         >
           <i>I</i>
         </button>
 
-        <!-- Underline (Ctrl+U) -->
+        <!-- Underline -->
         <button
           class="bubble-btn bubble-btn--underline"
-          title="下划线 (Ctrl+U)"
+          :title="`${t('bubble.underline')} (${modKey}U)`"
           @click="handleAction('underline')"
         >
           <u>U</u>
@@ -106,7 +116,7 @@ onBeforeUnmount(() => {
         <!-- Strikethrough -->
         <button
           class="bubble-btn bubble-btn--strike"
-          title="删除线 (Alt+Shift+5 / Ctrl+Shift+X)"
+          :title="t('bubble.strikethrough')"
           @click="handleAction('strikethrough')"
         >
           <s>S</s>
@@ -115,16 +125,16 @@ onBeforeUnmount(() => {
         <!-- Inline Code -->
         <button
           class="bubble-btn bubble-btn--code"
-          title="行内代码 (`)"
+          :title="t('bubble.inlineCode')"
           @click="handleAction('inlineCode')"
         >
           &lt;/&gt;
         </button>
 
-        <!-- Insert Link (Ctrl+K) -->
+        <!-- Insert Link -->
         <button
           class="bubble-btn bubble-btn--link"
-          title="插入链接 (Ctrl+K)"
+          :title="`${t('bubble.link')} (${modKey}K)`"
           @click="handleAction('link')"
         >
           <Icon name="link" :size="13" />
@@ -133,8 +143,8 @@ onBeforeUnmount(() => {
         <!-- Comment / Annotation ({>> 批注 <<}) -->
         <button
           class="bubble-btn bubble-btn--comment"
-          :title="t('toolbar.comment') || 'Comment ({>> comment <<})'"
-          aria-label="Comment"
+          :title="t('bubble.comment')"
+          :aria-label="t('bubble.comment')"
           @click="handleAction('comment')"
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -150,7 +160,7 @@ onBeforeUnmount(() => {
             class="bubble-btn bubble-btn--ai"
             :class="{ 'is-open': aiMenuOpen }"
             @click="toggleAiMenu"
-            :title="`AI 润色与改写 (${isMac ? '⌘J' : 'Ctrl+J'})`"
+            :title="`${t('bubble.aiTitle')} (${modKey}J)`"
           >
             <svg class="ai-sparkle-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>
@@ -250,8 +260,8 @@ onBeforeUnmount(() => {
                 </svg>
               </div>
               <div class="ai-item-text">
-                <span class="ai-item-title">{{ t('ai.custom') || '自定义指令…' }}</span>
-                <span class="ai-item-desc">直接呼出改写浮窗 ({{ isMac ? '⌘J' : 'Ctrl+J' }})</span>
+                <span class="ai-item-title">{{ t('ai.custom') }}</span>
+                <span class="ai-item-desc">{{ t('bubble.customDesc', { chord: `${modKey}J` }) }}</span>
               </div>
             </button>
             </div>

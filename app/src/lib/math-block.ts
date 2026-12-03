@@ -46,9 +46,24 @@ export interface MathBlockInfo {
   wrap: MathBlockWrap;
 }
 
-/** A block-level opening fence: `$$` (optionally indented) at line start. */
+/** A block-level opening fence: `$$` (optionally indented or inside quote/list) at line start. */
 function isBlockOpenLine(line: string | undefined): boolean {
-  return !!line && /^\s*\$\$/.test(line);
+  return !!line && /^(?:\s*>\s*|\s*(?:[-*+]|\d+[.)])\s+|\s*)\$\$/.test(line);
+}
+
+/** True when `line` contains an unescaped `$$` outside a trailing LaTeX `%` comment. */
+function findUnescapedMathClose(line: string, fromIdx = 0): number {
+  let i = fromIdx;
+  while (i < line.length) {
+    if (line[i] === '\\') {
+      i += 2;
+      continue;
+    }
+    if (line[i] === '%') return -1;
+    if (line[i] === '$' && line[i + 1] === '$') return i;
+    i++;
+  }
+  return -1;
 }
 
 export function findMathBlock(
@@ -72,7 +87,7 @@ export function findMathBlock(
   const openPos = openLine.indexOf('$$');
   const afterOpen = openLine.slice(openPos + 2);
   // Single-line: $$ latex $$
-  const sameClose = afterOpen.indexOf('$$');
+  const sameClose = findUnescapedMathClose(afterOpen, 0);
   if (sameClose !== -1) {
     // Capture the line's non-LaTeX head/tail (spacing included) so a save can
     // reproduce the line byte-for-byte when the LaTeX is unchanged.
@@ -93,26 +108,24 @@ export function findMathBlock(
   }
   // Multi-line: find the closing $$
   let closeIdx = -1;
+  let closePos = -1;
   for (let k = openIdx + 1; k < lines.length; k++) {
-    if (lines[k].includes('$$')) {
+    const pos = findUnescapedMathClose(lines[k], 0);
+    if (pos !== -1) {
       closeIdx = k;
+      closePos = pos;
       break;
     }
   }
   if (closeIdx === -1) return null;
   const closeLine = lines[closeIdx];
-  const tail = closeLine.slice(0, closeLine.indexOf('$$'));
+  const tail = closeLine.slice(0, closePos);
   const rawBody = [afterOpen, ...lines.slice(openIdx + 1, closeIdx), tail].join('\n');
   const latex = rawBody.trim();
-  // Whitespace between the fences and the body. The rebuild template inserts
-  // one newline after the opening fence and one before the closing fence, so
-  // those two are subtracted back out; `closePrefix` (the tail's trailing
-  // whitespace) is always part of trailingRaw's tail, and the newline between
-  // the previous element and the tail belongs to the body unless the tail
-  // carries content of its own.
   const leadingRaw = rawBody.slice(0, rawBody.length - rawBody.trimStart().length);
   const trailingRaw = rawBody.slice(rawBody.trimEnd().length);
   const closePrefix = tail.slice(tail.trimEnd().length);
+  const leadingNl = leadingRaw.indexOf('\n');
   return {
     from: openIdx,
     to: closeIdx,
@@ -120,10 +133,10 @@ export function findMathBlock(
     wrap: {
       style: 'multi',
       openPrefix: openLine.slice(0, openPos + 2),
-      leading: leadingRaw.slice(leadingRaw.indexOf('\n') + 1),
+      leading: leadingNl >= 0 ? leadingRaw.slice(leadingNl + 1) : leadingRaw,
       trailing: trailingRaw.slice(
         0,
-        trailingRaw.length - closePrefix.length - (tail.trim() === '' ? 1 : 0),
+        Math.max(0, trailingRaw.length - closePrefix.length - (tail.trim() === '' ? 1 : 0)),
       ),
       closePrefix,
     },

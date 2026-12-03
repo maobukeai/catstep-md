@@ -61,7 +61,7 @@ import {
   type TableModel,
 } from './markdown-table';
 import { plantumlSvgUrl } from './plantuml';
-import { getMermaid, type MermaidApi } from './mermaid-lazy';
+import { getMermaid } from './mermaid-lazy';
 import 'katex/contrib/mhchem';
 import katex from 'katex';
 import {
@@ -97,28 +97,35 @@ function lruTouch<T>(map: Map<string, T>, key: string, max: number): void {
 
 const mermaidSvgCache = new Map<string, { svg: string | null; error: string | null }>();
 let mermaidIdSeq = 0;
-let mermaidPromise: Promise<MermaidApi> | null = null;
-async function ensureMermaidRendered(source: string): Promise<void> {
-  if (mermaidSvgCache.has(source)) {
-    lruTouch(mermaidSvgCache, source, MERMAID_CACHE_MAX);
+const liveBoardSnapshots = new Map<string, string>();
+let activeToolbarTableEl: HTMLElement | null = null;
+
+function mermaidCacheKey(source: string, theme: 'dark' | 'light'): string {
+  return `${theme}\0${source}`;
+}
+
+async function ensureMermaidRendered(source: string, theme: 'dark' | 'light'): Promise<void> {
+  const key = mermaidCacheKey(source, theme);
+  if (mermaidSvgCache.has(key)) {
+    lruTouch(mermaidSvgCache, key, MERMAID_CACHE_MAX);
     return;
   }
-  lruTouch(mermaidSvgCache, source, MERMAID_CACHE_MAX);
   // Reserve the slot first so concurrent calls don't double-render.
-  mermaidSvgCache.set(source, { svg: null, error: null });
+  mermaidSvgCache.set(key, { svg: null, error: null });
+  lruTouch(mermaidSvgCache, key, MERMAID_CACHE_MAX);
   try {
-    if (!mermaidPromise) mermaidPromise = getMermaid();
-    const mermaid = await mermaidPromise;
+    const mermaid = await getMermaid();
     const id = `cm-mmd-${++mermaidIdSeq}`;
     const { svg } = await mermaid.render(id, source);
-    mermaidSvgCache.set(source, { svg, error: null });
+    mermaidSvgCache.set(key, { svg, error: null });
+    lruTouch(mermaidSvgCache, key, MERMAID_CACHE_MAX);
   } catch (e) {
-    mermaidSvgCache.set(source, { svg: null, error: (e as Error).message });
+    mermaidSvgCache.set(key, { svg: null, error: (e as Error).message });
   }
 }
 
-// Whole-line image with optional title, bracketed path, and spaces in path.
-export const IMAGE_LINE_RE = /^\s*!\[([^\]]*)\]\(\s*<?([^>)]+?)>?(?:\s+["'][^"']*["'])?\s*\)\s*$/;
+// Whole-line image with optional title, bracketed path, spaces, and balanced parentheses in filename.
+export const IMAGE_LINE_RE = /^\s*!\[([^\]]*)\]\(\s*(?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+["'][^"']*["'])?\s*\)\s*$/;
 
 // Images report their real height only after they load, and CM6 does not
 // re-measure widget heights on its own — until something else triggers a
@@ -156,10 +163,13 @@ export function trackImageHeights(root: HTMLElement): void {
       }
       scheduleImageRelayout();
     };
+    if (img.complete && img.naturalWidth > 0) {
+      // Cache hit with valid size already loaded: record natural size without extra relayout churn.
+      imageNaturalSizes.set(img.src, { w: img.naturalWidth, h: img.naturalHeight });
+      lruTouch(imageNaturalSizes, img.src, IMAGE_SIZE_CACHE_MAX);
+      continue;
+    }
     if (img.complete) {
-      // Cache hit: `complete` is already true here, but the box gets its real
-      // height only after the (async) decode + this widget entering layout —
-      // both past CM's initial measure. Still needs a relayout pass.
       done();
       continue;
     }
@@ -190,16 +200,16 @@ class ImageWidget extends WidgetType {
     img.loading = 'lazy';
     img.draggable = false;
     if (this.localPath) img.dataset.solomdLocalSrc = this.localPath;
-    img.onerror = () => {
-      // Image failed to load — fall back to a small "broken image" caption
-      // rather than a giant empty box. The source text is one cursor-move
-      // away regardless.
-      if (this.localPath) return;
+    const showBroken = () => {
       wrap.classList.add('cm-live-block--broken');
       wrap.textContent = `🖼 ${this.alt || this.src}`;
     };
+    img.onerror = () => {
+      if (this.localPath) return;
+      showBroken();
+    };
     wrap.appendChild(img);
-    installSvgImageFallbacks(wrap);
+    installSvgImageFallbacks(wrap, showBroken);
     trackImageHeights(wrap);
     return wrap;
   }
@@ -352,6 +362,7 @@ class TableWidget extends WidgetType {
     current.announce = () => {
       const active = current.activeCell;
       if (!active || !resolveCurrent()) return;
+      activeToolbarTableEl = wrap;
       const rect = wrap.getBoundingClientRect();
       window.dispatchEvent(new CustomEvent('solomd:table-toolbar-show', {
         detail: {
@@ -651,8 +662,18 @@ class TableWidget extends WidgetType {
       el.style.textAlign = newModel.aligns[c] || 'left';
       const val = newModel.header[c] || '';
       el.dataset.raw = val;
-      if (el !== activeEl) el.innerHTML = renderInlineMarkdown(val) || '<br>';
-      else if (el.textContent !== val) el.textContent = val;
+      if (el !== activeEl) {
+        el.innerHTML = renderInlineMarkdown(val) || '<br>';
+        el.querySelectorAll('a').forEach((a) => {
+          const href = a.getAttribute('href') || '';
+          if (href) {
+            a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
+          }
+        });
+      } else if (el.textContent !== val) {
+        el.textContent = val;
+      }
     });
 
     // Body
@@ -664,11 +685,22 @@ class TableWidget extends WidgetType {
         el.style.textAlign = newModel.aligns[c] || 'left';
         const val = newModel.rows[r]?.[c] || '';
         el.dataset.raw = val;
-        if (el !== activeEl) el.innerHTML = renderInlineMarkdown(val) || '<br>';
-        else if (el.textContent !== val) el.textContent = val;
+        if (el !== activeEl) {
+          el.innerHTML = renderInlineMarkdown(val) || '<br>';
+          el.querySelectorAll('a').forEach((a) => {
+            const href = a.getAttribute('href') || '';
+            if (href) {
+              a.setAttribute('target', '_blank');
+              a.setAttribute('rel', 'noopener noreferrer');
+            }
+          });
+        } else if (el.textContent !== val) {
+          el.textContent = val;
+        }
       });
     });
 
+    installSvgImageFallbacks(wrap);
     current.announce();
     return true;
   }
@@ -676,7 +708,10 @@ class TableWidget extends WidgetType {
   destroy(dom: HTMLElement): void {
     tableScrollDisposers.get(dom)?.();
     tableScrollDisposers.delete(dom);
-    window.dispatchEvent(new CustomEvent('solomd:table-toolbar-hide'));
+    if (activeToolbarTableEl === dom) {
+      activeToolbarTableEl = null;
+      window.dispatchEvent(new CustomEvent('solomd:table-toolbar-hide'));
+    }
   }
 }
 
@@ -788,6 +823,12 @@ class InlineMathWidget extends WidgetType {
 //   - currency like `$5` / `$5 and $10`: an opening `$` can't be followed by
 //     whitespace, and a closing `$` followed by a digit is rejected.
 //   - empty or space-padded content (`$ $`, `$x $`) is rejected.
+function isEscapedDollar(text: string, idx: number): boolean {
+  let bs = 0;
+  for (let k = idx - 1; k >= 0 && text[k] === '\\'; k--) bs++;
+  return bs % 2 === 1;
+}
+
 function inlineMathSpans(text: string): Array<{ start: number; end: number; tex: string }> {
   const spans: Array<{ start: number; end: number; tex: string }> = [];
   const n = text.length;
@@ -814,44 +855,69 @@ function inlineMathSpans(text: string): Array<{ start: number; end: number; tex:
   let i = 0;
   while (i < n) {
     if (text[i] !== '$' || code[i]) { i++; continue; }
-    if (i > 0 && text[i - 1] === '\\') { i++; continue; }          // escaped \$
-    if (text[i + 1] === '$') { i += 2; continue; }                  // $$ block delimiter
+    if (isEscapedDollar(text, i)) { i++; continue; }          // escaped \$
+    if (text[i + 1] === '$') {
+      // Mid-line `$$...$$` inline display math
+      let j = i + 2;
+      let close = -1;
+      while (j < n - 1) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '$' && text[j + 1] === '$' && !code[j]) { close = j; break; }
+        j++;
+      }
+      if (close > i + 2) {
+        const content = text.slice(i + 2, close).trim();
+        if (content) {
+          spans.push({ start: i, end: close + 2, tex: content });
+          i = close + 2;
+          continue;
+        }
+      }
+      i += 2;
+      continue;
+    }
     if (i + 1 >= n || /\s/.test(text[i + 1])) { i++; continue; }    // opening must hug content
     let j = i + 1;
     let close = -1;
     while (j < n) {
       if (text[j] === '\\') { j += 2; continue; }
-      if (text[j] === '$' && !code[j]) { close = j; break; }
+      if (text[j] === '$' && !code[j] && text[j + 1] !== '$') { close = j; break; }
       j++;
     }
     if (close < 0) { i++; continue; }
     const content = text.slice(i + 1, close);
-    if (!content.trim() || /\s$/.test(content)) { i = close + 1; continue; }   // empty / space-padded
-    if (close + 1 < n && /\d/.test(text[close + 1])) { i = close + 1; continue; } // currency $5
+    // Advance from i + 1 on rejection so `$5 and $x$` still finds `$x$`.
+    if (!content.trim() || /\s$/.test(content)) { i += 1; continue; }
+    if (close + 1 < n && /\d/.test(text[close + 1])) { i += 1; continue; }
     spans.push({ start: i, end: close + 1, tex: content });
     i = close + 1;
   }
   return spans;
 }
 
-// v4.3.0 issue #57a — mermaid fenced blocks. Mermaid is async so we render
-// into a module-level cache; toDOM() pulls the SVG when available, falls
-// back to a "rendering…" placeholder, then dispatches `solomd:cm-relayout`
-// to ask the editor to rebuild decorations once the cache fills.
 class MermaidWidget extends WidgetType {
-  constructor(private readonly source: string) {
+  constructor(
+    private readonly source: string,
+    private readonly theme: 'dark' | 'light',
+    private readonly cacheState: string,
+  ) {
     super();
   }
 
   eq(other: MermaidWidget): boolean {
-    return other.source === this.source;
+    return (
+      other.source === this.source &&
+      other.theme === this.theme &&
+      other.cacheState === this.cacheState
+    );
   }
 
   toDOM(): HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'cm-live-block cm-live-block--mermaid';
-    const cached = mermaidSvgCache.get(this.source);
-    if (cached) lruTouch(mermaidSvgCache, this.source, MERMAID_CACHE_MAX);
+    const key = mermaidCacheKey(this.source, this.theme);
+    const cached = mermaidSvgCache.get(key);
+    if (cached) lruTouch(mermaidSvgCache, key, MERMAID_CACHE_MAX);
     if (cached?.svg) {
       wrap.innerHTML = cached.svg;
     } else if (cached?.error) {
@@ -859,11 +925,7 @@ class MermaidWidget extends WidgetType {
       wrap.textContent = `Mermaid: ${cached.error}`;
     } else {
       wrap.textContent = '⌛ Rendering Mermaid…';
-      ensureMermaidRendered(this.source).then(() => {
-        // Ask the field to recompute now that the SVG cache is filled. We
-        // can't hold an EditorView here (block decorations live in a state
-        // field, built without a view), so signal via a window event that
-        // the companion relayout plugin turns into a `relayoutEffect`.
+      ensureMermaidRendered(this.source, this.theme).then(() => {
         try {
           window.dispatchEvent(new CustomEvent('solomd:cm-relayout'));
         } catch {}
@@ -882,6 +944,17 @@ class MermaidWidget extends WidgetType {
 // model as mermaid/tables: cursor inside → source. The <img> reports its
 // final size only after load, so onload nudges the relayout plugin to make
 // CM re-measure the block height.
+let plantumlRelayoutTimer: ReturnType<typeof setTimeout> | null = null;
+function nudgePlantumlRelayout() {
+  if (plantumlRelayoutTimer) return;
+  plantumlRelayoutTimer = setTimeout(() => {
+    plantumlRelayoutTimer = null;
+    try {
+      window.dispatchEvent(new CustomEvent('solomd:cm-relayout'));
+    } catch {}
+  }, 50);
+}
+
 class PlantumlWidget extends WidgetType {
   constructor(
     readonly source: string,
@@ -900,18 +973,12 @@ class PlantumlWidget extends WidgetType {
     const img = document.createElement('img');
     img.alt = 'PlantUML diagram';
     img.src = this.url;
-    img.addEventListener('load', () => {
-      try {
-        window.dispatchEvent(new CustomEvent('solomd:cm-relayout'));
-      } catch {}
-    });
+    img.addEventListener('load', () => nudgePlantumlRelayout(), { once: true });
     img.addEventListener('error', () => {
       wrap.classList.add('cm-live-block--broken');
       wrap.textContent = 'PlantUML render failed — check the server setting';
-      try {
-        window.dispatchEvent(new CustomEvent('solomd:cm-relayout'));
-      } catch {}
-    });
+      nudgePlantumlRelayout();
+    }, { once: true });
     wrap.appendChild(img);
     return wrap;
   }
@@ -1023,15 +1090,14 @@ class TldrawWidget extends WidgetType {
     };
     const boardId = this.boardId;
     let destroyed = false;
+    let flushBoard: ((e: Event) => void) | undefined;
     void import('./tldraw-runtime')
       .then(({ mountBoard }) =>
         mountBoard(surface, {
           snapshot: this.snapshot,
           theme,
           onSnapshotChange: (snapshotJson) => {
-            // Splice the new snapshot back into the note's Markdown. We resolve
-            // the fence by board id at write time (positions drift as the doc
-            // is edited), keeping height/width attributes intact.
+            if (boardId) liveBoardSnapshots.set(boardId, snapshotJson);
             this.opts.onBoardEdit?.(boardId, snapshotJson);
           },
         }),
@@ -1041,6 +1107,11 @@ class TldrawWidget extends WidgetType {
           handle.destroy();
           return;
         }
+        flushBoard = (event) => {
+          const { tabId } = (event as CustomEvent<{ tabId?: string }>).detail;
+          if (!tabId || tabId === this.opts.getTabId?.()) handle.flushPending();
+        };
+        window.addEventListener('solomd:flush-content-sync', flushBoard);
         placeholder.remove();
         (wrap as unknown as { __boardHandle?: unknown }).__boardHandle = handle;
         // Expose the live board instance for the dev-bridge self-test.
@@ -1060,6 +1131,7 @@ class TldrawWidget extends WidgetType {
     // Stash a teardown hook the widget's destroy() path can call.
     (wrap as unknown as { __destroyBoard?: () => void }).__destroyBoard = () => {
       destroyed = true;
+      if (flushBoard) window.removeEventListener('solomd:flush-content-sync', flushBoard);
       const handle = (wrap as unknown as { __boardHandle?: { destroy(): void } })
         .__boardHandle;
       try {
@@ -1077,9 +1149,22 @@ class TldrawWidget extends WidgetType {
     return wrap;
   }
 
+  updateDOM(dom: HTMLElement): boolean {
+    if (
+      this.boardId &&
+      dom.getAttribute('data-board-id') === this.boardId &&
+      liveBoardSnapshots.get(this.boardId) === this.snapshot
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   destroy(dom: HTMLElement): void {
-    // CM calls destroy() when the widget DOM is removed (relayout / unmount).
-    // Tear down the tldraw React root so we don't leak an editor per relayout.
+    const bid = dom.getAttribute('data-board-id');
+    if (bid && liveBoardSnapshots.get(bid) === this.snapshot) {
+      liveBoardSnapshots.delete(bid);
+    }
     (dom as unknown as { __destroyBoard?: () => void }).__destroyBoard?.();
   }
 
@@ -1119,9 +1204,24 @@ interface BlockOptions {
 
 const blockStructures = new WeakMap<EditorState['doc'], {
   lines: string[];
+  fmEnd: number;
   code: Map<number, ReturnType<typeof markdownCodeBlocks>[number]>;
   tables: Map<number, ReturnType<typeof findMarkdownTables>[number]>;
+  parsedTables: Map<number, TableModel | null>;
+  htmlBlocks: Map<number, number>;
+  inlineMath: Map<number, Array<{ start: number; end: number; tex: string }>>;
 }>();
+
+function docFrontmatterEndLine(doc: EditorState['doc']): number {
+  if (doc.lines < 3 || doc.line(1).text.trim() !== '---') return 0;
+  let hasKey = false;
+  for (let ln = 2; ln <= doc.lines; ln++) {
+    const t = doc.line(ln).text.trim();
+    if (t === '---' || t === '...') return hasKey ? ln : 0;
+    if (/^[\w.-]+\s*:/.test(t)) hasKey = true;
+  }
+  return 0;
+}
 
 function buildBlockDecorations(state: EditorState, opts: BlockOptions): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
@@ -1130,41 +1230,59 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
         const cursorLineEnd = state.doc.lineAt(sel.to).number;
         const isMultiLineSelection = !sel.empty && cursorLine !== cursorLineEnd;
 
-        // Single pass over the whole doc — for each line, decide:
-        //   * is it a standalone image line we should replace? (1 line)
-        //   * is it the start of a table block we should collapse? (N lines)
-        // Tables are walked as ranges so we don't double-iterate. (We walk
-        // the full doc, not just the viewport: block decorations come from a
-        // state field, which has no viewport — and CM only renders the
-        // visible slice anyway, so this stays cheap.)
         const doc = state.doc;
         const lastLine = doc.lines;
-        // Cursor-only transactions reuse the immutable document's parse. A
-        // note with many tables must not reparse all blocks for every arrow.
         let structure = blockStructures.get(doc);
         if (!structure) {
           const source = doc.toString();
-          structure = {
-            lines: Array.from({ length: lastLine }, (_, index) => doc.line(index + 1).text),
-            code: new Map(markdownCodeBlocks(source).map((token) => [token.map![0] + 1, token])),
-            tables: new Map(findMarkdownTables(source).map((span) => [span.startLine + 1, span])),
-          };
+          const lines = Array.from({ length: lastLine }, (_, index) => doc.line(index + 1).text);
+          const fmEnd = docFrontmatterEndLine(doc);
+          const code = new Map(markdownCodeBlocks(source).map((token) => [token.map![0] + 1, token]));
+          const tables = new Map(findMarkdownTables(source).map((span) => [span.startLine + 1, span]));
+          const parsedTables = new Map<number, TableModel | null>();
+          for (const [startLn, span] of tables) {
+            const slice = lines.slice(span.startLine, span.endLine + 1).join('\n');
+            parsedTables.set(startLn, parseTable(slice));
+          }
+          const htmlBlocks = new Map<number, number>();
+          const inlineMath = new Map<number, Array<{ start: number; end: number; tex: string }>>();
+          for (let ln = fmEnd + 1; ln <= lastLine; ) {
+            const c = code.get(ln);
+            if (c) { ln = c.map![1] + 1; continue; }
+            const t = tables.get(ln);
+            if (t) { ln = t.endLine + 2; continue; }
+            const htmlEnd = findHtmlBlockEnd(lines, ln - 1);
+            if (htmlEnd !== null) {
+              htmlBlocks.set(ln, htmlEnd + 1);
+              ln = htmlEnd + 2;
+              continue;
+            }
+            if (lines[ln - 1].indexOf('$') !== -1) {
+              const spans = inlineMathSpans(lines[ln - 1]);
+              if (spans.length) inlineMath.set(ln, spans);
+            }
+            ln++;
+          }
+          structure = { lines, fmEnd, code, tables, parsedTables, htmlBlocks, inlineMath };
           blockStructures.set(doc, structure);
         }
-        const sourceLines = structure.lines;
+        const fmEnd = structure.fmEnd;
         const codeBlocks = structure.code;
         const tables = structure.tables;
-        let i = 1;
+        const parsedTables = structure.parsedTables;
+        const htmlBlocks = structure.htmlBlocks;
+        const inlineMath = structure.inlineMath;
+        const themeKey = opts.getBoardTheme?.()?.colorScheme ?? 'light';
+        let i = fmEnd + 1;
         while (i <= lastLine) {
           const line = doc.line(i);
           const code = codeBlocks.get(i);
           if (code) {
-            // Only explicitly supported diagram fences may replace code. All
-            // other code, including nested and unterminated fences, is inert.
+            const plantumlCfg = opts.getPlantuml?.();
             const specialized = code.type === 'fence' && (
               /^\s*(`{3,})\s*tldraw\b[^\n]*$/i.test(line.text) ||
-              /^\s*```\s*mermaid\s*$/i.test(line.text) ||
-              (opts.getPlantuml?.()?.enabled && /^\s*```\s*(plantuml|puml)\s*$/i.test(line.text))
+              /^\s*(`{3,}|~{3,})\s*mermaid\s*$/i.test(line.text) ||
+              (!!(plantumlCfg?.enabled && plantumlCfg.server) && /^\s*(`{3,}|~{3,})\s*(plantuml|puml)\s*$/i.test(line.text))
             );
             if (!specialized) {
               const endI = Math.min(lastLine, code.map![1]);
@@ -1186,13 +1304,8 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
             }
           }
 
-          // Raw block HTML (`<div>…</div>`, `<details>`, HTML tables, etc.).
-          // Preview.vue has always rendered this through markdown-it, but live
-          // edit previously left the tags visible. Collapse the complete block
-          // while the caret is outside; entering it reveals the source again.
-          const htmlEndIndex = findHtmlBlockEnd(sourceLines, i - 1);
-          if (htmlEndIndex !== null) {
-            const endI = htmlEndIndex + 1;
+          const endI = htmlBlocks.get(i);
+          if (endI !== undefined) {
             const cursorInside =
               !isMultiLineSelection &&
               ((cursorLine >= i && cursorLine <= endI) ||
@@ -1224,7 +1337,7 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
             const cursorInside = !isMultiLineSelection && (i >= cursorLine && i <= cursorLineEnd);
             if (!cursorInside) {
               const alt = imgMatch[1];
-              const rawSrc = imgMatch[2];
+              const rawSrc = imgMatch[2] ?? imgMatch[3];
               const root = opts.getImageRoot?.() ?? null;
               const filePath = opts.getFilePath?.();
               const src = resolveImageSrc(rawSrc, root, filePath);
@@ -1339,34 +1452,33 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
             }
           }
 
-          // v4.3.0 issue #57a — ```mermaid fenced block. Pre-render to SVG
-          // via the mermaid cache; the widget waits for the SVG and asks
-          // CM to rebuild decorations once ready.
-          if (/^\s*```\s*mermaid\s*$/i.test(line.text)) {
+          const mmdOpen = /^\s*(`{3,}|~{3,})\s*mermaid\s*$/i.exec(line.text);
+          if (mmdOpen) {
+            const fenceCh = mmdOpen[1][0];
+            const fenceLen = mmdOpen[1].length;
+            const closeRe = new RegExp(`^\\s*${fenceCh}{${fenceLen},}\\s*$`);
             let endI = i + 1;
-            while (endI <= lastLine) {
-              const next = doc.line(endI);
-              if (/^\s*```\s*$/.test(next.text)) break;
+            while (endI <= lastLine && !closeRe.test(doc.line(endI).text)) {
               endI += 1;
             }
             if (endI <= lastLine) {
               const cursorInside = !isMultiLineSelection && (cursorLine >= i && cursorLine <= endI);
               const cursorInsideEnd = !isMultiLineSelection && (cursorLineEnd >= i && cursorLineEnd <= endI);
               if (!cursorInside && !cursorInsideEnd) {
-                // Body is between the opening and closing fence.
                 let body = '';
                 for (let k = i + 1; k < endI; k++) {
                   body += (k > i + 1 ? '\n' : '') + doc.line(k).text;
                 }
                 const blockFrom = doc.line(i).from;
                 const blockTo = doc.line(endI).to;
-                // Kick off async render outside the build loop.
-                ensureMermaidRendered(body);
+                ensureMermaidRendered(body, themeKey);
+                const cached = mermaidSvgCache.get(mermaidCacheKey(body, themeKey));
+                const cacheState = cached?.svg ? 'svg' : cached?.error ? 'err' : 'pending';
                 builder.add(
                   blockFrom,
                   blockTo,
                   Decoration.replace({
-                    widget: new MermaidWidget(body),
+                    widget: new MermaidWidget(body, themeKey, cacheState),
                     block: true,
                   }),
                 );
@@ -1378,15 +1490,15 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
 
           // v4.10 issue #163 — ```plantuml / ```puml fence (opt-in).
           const plantumlCfg = opts.getPlantuml?.();
-          if (
-            plantumlCfg?.enabled &&
-            plantumlCfg.server &&
-            /^\s*```\s*(plantuml|puml)\s*$/i.test(line.text)
-          ) {
+          const pumlOpen = plantumlCfg?.enabled && plantumlCfg.server
+            ? /^\s*(`{3,}|~{3,})\s*(plantuml|puml)\s*$/i.exec(line.text)
+            : null;
+          if (pumlOpen && plantumlCfg?.server) {
+            const fenceCh = pumlOpen[1][0];
+            const fenceLen = pumlOpen[1].length;
+            const closeRe = new RegExp(`^\\s*${fenceCh}{${fenceLen},}\\s*$`);
             let endI = i + 1;
-            while (endI <= lastLine) {
-              const next = doc.line(endI);
-              if (/^\s*```\s*$/.test(next.text)) break;
+            while (endI <= lastLine && !closeRe.test(doc.line(endI).text)) {
               endI += 1;
             }
             if (endI <= lastLine) {
@@ -1420,10 +1532,10 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
             continue;
           }
 
-          // Ranges come from the renderer's block grammar and shared delimiter
-          // repair: optional outer pipes, empty tables and quote containers agree.
+          // Tables inside list items cannot be edited as standalone widgets (parseTable returns null);
+          // skip collapsing them so they remain directly editable as Markdown source.
           const tableSpan = tables.get(i);
-          if (tableSpan) {
+          if (tableSpan && parsedTables.get(i)) {
             const blockFrom = line.from;
             const blockTo = doc.line(tableSpan.endLine + 1).to;
             const source = doc.sliceString(blockFrom, blockTo);
@@ -1434,15 +1546,9 @@ function buildBlockDecorations(state: EditorState, opts: BlockOptions): Decorati
             continue;
           }
 
-          // v4.5.5 — inline math `$…$` on an otherwise-plain line. Render each
-          // span while the caret is off this line (same reveal model as the
-          // block widgets above: move the caret onto the line to edit source).
-          // Cheap pre-check: only the (rare) lines that actually contain a `$`
-          // pay for the inline-math regex + code-span mask. Plain prose lines
-          // — the overwhelming majority in a large doc — short-circuit here, so
-          // this whole-doc pass doesn't get measurably slower (#5 perf).
-          if (line.text.indexOf('$') !== -1) {
-            for (const span of inlineMathSpans(line.text)) {
+          const lineMathSpans = inlineMath.get(i);
+          if (lineMathSpans) {
+            for (const span of lineMathSpans) {
               const spanFrom = line.from + span.start;
               const spanTo = line.from + span.end;
               const caretInSpan = caretTouchesInline(
@@ -1534,16 +1640,27 @@ export function liveBlocksExtension(opts: BlockOptions = {}) {
     let handled = false;
     deco.between(0, doc.length, (from, to, d) => {
       if (!(d.spec as { block?: boolean }).block) return;
-      // tldraw boards never reveal their source (no cursor-inside gating in
-      // buildBlockDecorations), so parking the caret inside one just hides
-      // it — let the default motion hop over the fence instead.
-      if ((d.spec as { widget?: unknown }).widget instanceof TldrawWidget) return;
+      const widget = (d.spec as { widget?: unknown }).widget;
+      if (widget instanceof TldrawWidget) return;
       const a = doc.lineAt(from).number;
       const b = doc.lineAt(to).number;
       const jumpedOver = forward
         ? fromLine.number < a && toLineNo > b
         : fromLine.number > b && toLineNo < a;
       if (!jumpedOver) return;
+      if (widget instanceof TableWidget) {
+        const mounted = Array.from(view.dom?.querySelectorAll('.cm-live-block--table') ?? [])
+          .find((el) => (el as any).__tableWidget === widget || (el as any).__tableWidget?.blockFrom === from);
+        const rows = widget.parsedModel?.rows.length ?? 0;
+        const targetRow = forward ? -1 : (rows > 0 ? rows - 1 : -1);
+        const cell = mounted?.querySelector(`[data-row="${targetRow}"][data-col="0"]`) as HTMLElement | null;
+        if (cell) {
+          cell.focus();
+          handled = true;
+          return false;
+        }
+        return;
+      }
       const edge = doc.line(forward ? a : b);
       const col = Math.min(sel.head - fromLine.from, edge.length);
       view.dispatch({
@@ -1589,7 +1706,8 @@ export function liveBlocksExtension(opts: BlockOptions = {}) {
     let retarget: number | null = null;
     deco.between(0, doc.length, (from, to, d) => {
       if (!(d.spec as { block?: boolean }).block) return;
-      if ((d.spec as { widget?: unknown }).widget instanceof TldrawWidget) return;
+      const widget = (d.spec as { widget?: unknown }).widget;
+      if (widget instanceof TldrawWidget || widget instanceof TableWidget) return;
       const a = doc.lineAt(from).number;
       const b = doc.lineAt(to).number;
       const forwardHop = fromNo === a - 1 && toNo === b + 1;

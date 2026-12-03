@@ -42,6 +42,13 @@ watch(
   },
 );
 
+watch(
+  () => props.display,
+  (v) => {
+    isDisplay.value = v;
+  },
+);
+
 /** Rendered HTML, or the KaTeX error — an editor that goes blank on a typo is
  *  worse than one that says which brace is unbalanced. */
 const rendered = computed<{ html: string; error: string }>(() => {

@@ -152,15 +152,16 @@ function flattenVisible(
   return out;
 }
 
+const rootTree = computed(() => buildTree(items.value));
+
 const visibleItems = computed(() => {
-  const tree = buildTree(items.value);
   const q = searchQuery.value.trim().toLowerCase();
   const collapsed = new Set(collapsedLinesFor(activeMarkdownTab.value?.id));
   if (q) {
-    const filtered = filterTree(tree, q);
+    const filtered = filterTree(rootTree.value, q);
     return flattenVisible(filtered, collapsed, true);
   }
-  return flattenVisible(tree, collapsed, false);
+  return flattenVisible(rootTree.value, collapsed, false);
 });
 
 const matchCount = computed(() => {
@@ -181,10 +182,7 @@ function collectParentLines(nodes: OutlineNode[]): number[] {
   return lines;
 }
 
-const allParentLines = computed(() => {
-  const tree = buildTree(items.value);
-  return collectParentLines(tree);
-});
+const allParentLines = computed(() => collectParentLines(rootTree.value));
 
 const isAllCollapsed = computed(() => {
   const tabId = activeMarkdownTab.value?.id;
@@ -240,12 +238,20 @@ function clearSearch() {
   closeSearch();
 }
 
-const rootTree = computed(() => buildTree(items.value));
-
 const displayedTree = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
   if (!q) return rootTree.value;
   return filterTree(rootTree.value, q);
+});
+
+const labelMap = computed(() => {
+  const map = new Map<number, string>();
+  const list = visibleItems.value;
+  for (let i = 0; i < list.length; i++) {
+    const lbl = labelAt(i);
+    if (lbl) map.set(list[i].line, lbl);
+  }
+  return map;
 });
 
 const currentCollapsedSet = computed(() => new Set(collapsedLinesFor(activeMarkdownTab.value?.id)));
@@ -259,9 +265,7 @@ const activeLine = computed(() => {
 });
 
 function labelForLine(line: number): string {
-  const idx = visibleItems.value.findIndex((it) => it.line === line);
-  if (idx === -1) return '';
-  return labelAt(idx);
+  return labelMap.value.get(line) ?? '';
 }
 
 function onOutlineSearchEvent() {
@@ -441,6 +445,17 @@ function isTypingTarget(t: EventTarget | null): boolean {
   return tag === 'input' || tag === 'textarea' || tag === 'select';
 }
 
+const labelChord = ref('');
+let labelChordTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearLabelChord() {
+  labelChord.value = '';
+  if (labelChordTimer) {
+    clearTimeout(labelChordTimer);
+    labelChordTimer = null;
+  }
+}
+
 function jumpToLabel(label: string) {
   const items = visibleItems.value;
   for (let i = 0; i < items.length; i++) {
@@ -448,6 +463,15 @@ function jumpToLabel(label: string) {
       emit('goto', items[i].line);
       return true;
     }
+  }
+  return false;
+}
+
+function hasLabelPrefix(prefix: string): boolean {
+  const items = visibleItems.value;
+  for (let i = 0; i < items.length; i++) {
+    const lbl = labelAt(i);
+    if (lbl.length > prefix.length && lbl.startsWith(prefix)) return true;
   }
   return false;
 }
@@ -460,7 +484,11 @@ function commitLineJump() {
 }
 
 function onWindowKey(e: KeyboardEvent) {
+  if (props.collapsed || settings.outlineMarker === 'none') return;
   if (isTypingTarget(e.target)) return;
+  if (document.querySelector('.palette, .quick-switcher, .settings-modal, .modal, .ds-modal, .dialog-backdrop, [role="dialog"], [aria-modal="true"]')) {
+    return;
+  }
   // Don't intercept while the user holds a modifier — those are reserved
   // for the global ⌘/Ctrl shortcut palette.
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -476,28 +504,55 @@ function onWindowKey(e: KeyboardEvent) {
       commitLineJump();
       return;
     }
-    if (e.key === 'Escape' || e.key === 'Backspace') {
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      if (lineBuffer.value.length > 0) {
+        lineBuffer.value = lineBuffer.value.slice(0, -1);
+      } else {
+        jumpMode.value = 'idle';
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
       e.preventDefault();
       jumpMode.value = 'idle';
       lineBuffer.value = '';
       return;
     }
-    return; // swallow other keys silently
+    e.preventDefault();
+    return;
   }
 
   // Idle mode
   if (e.key === 'g') {
+    clearLabelChord();
     e.preventDefault();
     jumpMode.value = 'line-jump';
     lineBuffer.value = '';
     return;
   }
   if (e.key === 'Escape') {
+    clearLabelChord();
     return; // let other components close their UIs
   }
-  // Single label letter or digit
+  // Single or multi-char label jump (supports `aa..zz` and multi-digit `10+`)
   if (e.key.length === 1 && /[a-z0-9]/.test(e.key)) {
-    if (jumpToLabel(e.key)) e.preventDefault();
+    const candidate = labelChord.value + e.key;
+    if (hasLabelPrefix(candidate)) {
+      labelChord.value = candidate;
+      if (labelChordTimer) clearTimeout(labelChordTimer);
+      labelChordTimer = setTimeout(() => {
+        const pending = labelChord.value;
+        clearLabelChord();
+        if (pending) jumpToLabel(pending);
+      }, 600);
+      e.preventDefault();
+      return;
+    }
+    clearLabelChord();
+    if (jumpToLabel(candidate) || (candidate !== e.key && jumpToLabel(e.key))) {
+      e.preventDefault();
+    }
   }
 }
 
@@ -513,6 +568,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKey);
   window.removeEventListener('solomd:outline-toggle-search', onOutlineSearchEvent);
   if (outlineDotTimer) clearTimeout(outlineDotTimer);
+  clearLabelChord();
   outlineResizeObserver?.disconnect();
 });
 </script>
@@ -520,7 +576,15 @@ onBeforeUnmount(() => {
 <template>
   <aside class="outline">
     <div class="outline__header">
-      <div class="rs-pane-title-group" :title="collapsed ? '展开面板' : '折叠面板'">
+      <div
+        class="rs-pane-title-group"
+        role="button"
+        tabindex="0"
+        :title="collapsed ? t('outline.expandPanel') : t('outline.collapsePanel')"
+        @click="emit('toggle-collapse')"
+        @keydown.enter.prevent="emit('toggle-collapse')"
+        @keydown.space.prevent="emit('toggle-collapse')"
+      >
         <span class="rs-pane-chevron" :class="{ 'is-collapsed': collapsed }">
           <svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <polyline points="4 6 8 10 12 6" />
@@ -627,8 +691,9 @@ onBeforeUnmount(() => {
       <ul
         ref="listRef"
         id="outline-content"
-        class="outline__list outline-content no-collapse-outline"
+        class="outline__list outline-content"
         :class="{
+          'no-collapse-outline': allParentLines.length === 0,
           'ty-on-outline-filter': isSearchActive || searchQuery.trim(),
           'outline__list--sliding': outlineSlider.visible,
         }"

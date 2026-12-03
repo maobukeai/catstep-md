@@ -285,7 +285,7 @@ export function useShortcuts(hooks: Hooks = {}) {
 
     const isInsideEditor = !!target?.closest(
       '.plain-host, .pane--editor, .cm-editor, .plain-block__textarea, .plain-editor'
-    );
+    ) && !target?.closest('.cm-search, .plain-find');
     const isFormInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || (target as HTMLElement).isContentEditable);
     const isInsideModal = !!target?.closest(
       '.palette, .quick-switcher, .settings-modal, .modal, .ds-modal, .recipes__modal, .fx, .wiz, [role="dialog"], [aria-modal="true"]'

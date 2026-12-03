@@ -286,6 +286,11 @@ function openSettingsAt(section: string | null = null) {
   settingsOpen.value = true;
 }
 const helpOpen = ref(false);
+// Delay these async component trees until first use, then retain their dialog state.
+const settingsOpened = computed<boolean>((opened) => opened || settingsOpen.value);
+const helpOpened = computed<boolean>((opened) => opened || helpOpen.value);
+const paletteOpened = computed<boolean>((opened) => opened || paletteOpen.value);
+const quickSwitcherOpened = computed<boolean>((opened) => opened || quickSwitcherOpen.value);
 const searchOpen = ref(false);
 // v4.0.2 — search is now a sidebar pane (PR #50 by @beihai23). Tag clicks
 // from TagsPanel prefill `#tag` into the search box; the watcher in
@@ -924,24 +929,19 @@ watchEffect(() => {
 // (`rag_set_enabled` already wraps run_indexer). When the folder
 // changes we refresh the status line so the panel shows the right
 // counters.
-let ragLastFolder: string | null = null;
-let ragLastEnabled = false;
-watchEffect(() => {
-  const folder = workspace.currentFolder;
-  const enabled = settings.ragEnabled;
-  if (folder === ragLastFolder && enabled === ragLastEnabled) return;
-  ragLastFolder = folder;
-  ragLastEnabled = enabled;
-  if (!folder) {
-    rag.refreshStatus(null);
-    return;
-  }
-  if (enabled) {
-    rag.setEnabled(folder, true).catch(() => {});
+watch([() => workspace.currentFolder, () => settings.ragEnabled], async ([folder, enabled], previous, onCleanup) => {
+  const toggled = previous[1] !== undefined && previous[1] !== enabled;
+  if (folder && (enabled || toggled)) {
+    let current = true;
+    onCleanup(() => { current = false; });
+    await rag.setEnabled(folder, enabled);
+    if (current && toggled && rag.lastError) {
+      toasts.error(t('toast.moduleError', { module: 'RAG', error: rag.lastError }));
+    }
   } else {
-    rag.refreshStatus(folder).catch(() => {});
+    await rag.refreshStatus(folder);
   }
-});
+}, { immediate: true });
 
 // v2.6: a successful GitHub pull touched files on disk under us. Refresh
 // the workspace index so the file tree + backlinks pick up renames /
@@ -1806,12 +1806,10 @@ onMounted(async () => {
   if (isTauri() && !isIOS()) {
     try {
       const {
-        checkForUpdateOnStartup,
-        startUpdateDownload,
         initUpdaterEventListener,
-        resolveMatchedAsset,
         registerUpdateInstallPreparation,
         configureAutoInstall,
+        formatUpdateError,
       } = await import('./lib/check-update');
       const mainWindow = getCurrentWindow().label === 'main';
       if (!isMobile()) {
@@ -1820,52 +1818,13 @@ onMounted(async () => {
           enabled: () => mainWindow && settings.autoInstallUpdate,
           onStarting: () => { toasts.info(t('settings.updateInstalling')); },
           onError: (error) => {
-            toasts.error(t('settings.installUpdateFailed', { error: String(error) }), 8000,
+            updateModalOpen.value = true;
+            toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(error) }), 8000,
               () => { updateModalOpen.value = true; });
           },
         });
       }
       await initUpdaterEventListener();
-      // Auxiliary windows keep manual update controls, but do not each start
-      // their own background download and installation.
-      const result = settings.autoCheckUpdate && mainWindow ? await checkForUpdateOnStartup(true) : null;
-      if (result && result.hasUpdate) {
-        startupUpdateResult.value = result;
-        const toastsStore = (await import('./stores/toasts')).useToastsStore();
-        const { useI18n } = await import('./i18n');
-        const { t: tr } = useI18n();
-
-        const asset = result.matchedAsset || resolveMatchedAsset(result);
-        if (settings.autoDownloadUpdate && asset && !isMobile()) {
-          // Notify user that background download is starting
-          toastsStore.info(
-            tr('settings.updateDownloadingBackground'),
-            5000,
-            () => { updateModalOpen.value = true; },
-          );
-          void startUpdateDownload(asset, result.latest || '', result).then(() => {
-            // The shared scheduler owns automatic installation and its cancel
-            // action. A notification only opens that same stateful modal.
-            toastsStore.success(tr('settings.downloadComplete'), 16000,
-              () => { updateModalOpen.value = true; });
-          }).catch((err) => {
-            if (/download cancelled by user/i.test(String(err))) return;
-            console.warn('Background auto-update download failed:', err);
-            toastsStore.error(
-              tr('settings.downloadFailed'),
-              8000,
-              () => { updateModalOpen.value = true; },
-            );
-          });
-        } else {
-          // Normal mode: toast notification opens in-app UpdateModal
-          toastsStore.success(
-            tr('settings.updateAvailable', { version: result.latest || '' }),
-            12000,
-            () => { updateModalOpen.value = true; },
-          );
-        }
-      }
     } catch { /* silent */ }
   }
 
@@ -1905,6 +1864,63 @@ onMounted(async () => {
     await win.show();
     await win.setFocus();
   } catch {}
+
+  // Check for updates in the background after the window is visible and focused
+  // so startup rendering is never blocked and any auto-opened UpdateModal appears reliably.
+  // Auxiliary windows keep manual update controls, but do not each start
+  // their own background download and installation.
+  if (isTauri() && !isIOS() && settings.autoCheckUpdate) {
+    void (async () => {
+      try {
+        if (getCurrentWindow().label !== 'main') return;
+        const {
+          checkForUpdateOnStartup,
+          startUpdateDownload,
+          resolveMatchedAsset,
+        } = await import('./lib/check-update');
+        const result = await checkForUpdateOnStartup(true);
+        if (result && result.hasUpdate) {
+          startupUpdateResult.value = result;
+          const toastsStore = (await import('./stores/toasts')).useToastsStore();
+          const { useI18n } = await import('./i18n');
+          const { t: tr } = useI18n();
+
+          const asset = result.matchedAsset || resolveMatchedAsset(result);
+          if (settings.autoDownloadUpdate && asset && !isMobile()) {
+            // Notify user that background download is starting
+            toastsStore.info(
+              tr('settings.updateDownloadingBackground'),
+              5000,
+              () => { updateModalOpen.value = true; },
+            );
+            void startUpdateDownload(asset, result.latest || '', result).then(() => {
+              // The shared scheduler owns automatic installation and its cancel
+              // action. Open the modal so the user sees the ready state / countdown.
+              updateModalOpen.value = true;
+              toastsStore.success(tr('settings.downloadComplete'), 16000,
+                () => { updateModalOpen.value = true; });
+            }).catch((err) => {
+              if (/download cancelled by user/i.test(String(err))) return;
+              console.warn('Background auto-update download failed:', err);
+              toastsStore.error(
+                tr('settings.downloadFailed'),
+                8000,
+                () => { updateModalOpen.value = true; },
+              );
+            });
+          } else {
+            // Normal mode: auto-open in-app UpdateModal and keep toast shortcut
+            updateModalOpen.value = true;
+            toastsStore.success(
+              tr('settings.updateAvailable', { version: result.latest || '' }),
+              12000,
+              () => { updateModalOpen.value = true; },
+            );
+          }
+        }
+      } catch { /* silent */ }
+    })();
+  }
 });
 
 function onAIRewriteAccept(e: Event) {
@@ -1922,10 +1938,10 @@ function onAIRewriteAccept(e: Event) {
 function onAIRewriteCancel() {
   // No-op for now; AIRewriteOverlay self-closes.
 }
-function onOpenBases() { basesOpen.value = true; viewOpen.value = false; typeLensOpen.value = false; }
-function onCloseBases() { basesOpen.value = false; }
-function onOpenInbox() { inboxViewOpen.value = true; typeLensOpen.value = false; }
-function onCloseInbox() { inboxViewOpen.value = false; }
+function onOpenBases() { workspaceView.value = 'bases'; }
+function onCloseBases() { if (workspaceView.value === 'bases') workspaceView.value = null; }
+function onOpenInbox() { workspaceView.value = 'inbox'; }
+function onCloseInbox() { if (workspaceView.value === 'inbox') workspaceView.value = null; }
 // v4.6.1 F2 — type lens content swap. Mutually exclusive with the other
 // center-pane overlays (mirrors basesOpen / inboxViewOpen). The open event
 // carries which type to focus; we pass it down as a prop so the view is
@@ -1934,15 +1950,12 @@ function onOpenTypeLens(e: Event) {
   const name = (e as CustomEvent).detail?.typeName;
   if (typeof name !== 'string' || !name) return;
   typeLensName.value = name;
-  typeLensOpen.value = true;
-  basesOpen.value = false;
-  inboxViewOpen.value = false;
-  viewOpen.value = false;
+  workspaceView.value = 'type';
 }
-function onCloseTypeLens() { typeLensOpen.value = false; }
+function onCloseTypeLens() { if (workspaceView.value === 'type') workspaceView.value = null; }
 // v4.6 F5 — saved-view content swap.
-function onOpenView() { viewOpen.value = true; basesOpen.value = false; typeLensOpen.value = false; }
-function onCloseView() { viewOpen.value = false; }
+function onOpenView() { workspaceView.value = 'saved'; }
+function onCloseView() { if (workspaceView.value === 'saved') workspaceView.value = null; }
 
 async function onWikiOpen(e: Event) {
   const detail = (e as CustomEvent).detail || {};
@@ -2159,6 +2172,8 @@ const { isNarrow, isTablet, isCompactTablet } = useViewport();
 const mobileAgentOpen = ref(false);
 const mobileOutlineOpen = ref(false);
 const mobileFindOpen = ref(false);
+const mobileFindSeed = ref('');
+watch([() => tabs.activeId, () => settings.viewMode], () => { mobileFindOpen.value = false; });
 const isMobileEditorFocused = ref(false);
 
 async function onOpenMobileDaily() {
@@ -2217,6 +2232,12 @@ function onOpenMobileFind() {
   }
   mobileOutlineOpen.value = false;
   mobileAgentOpen.value = false;
+  if (settings.viewMode === 'reading' || (settings.viewMode === 'preview' && tabs.activeTab?.language === 'markdown')) {
+    window.dispatchEvent(new CustomEvent('solomd:preview-search', { detail: { paneId: tiles.focusedPaneId } }));
+    return;
+  }
+  const text = selectionText.value;
+  mobileFindSeed.value = text && !text.includes('\n') && text.length <= 60 ? text : '';
   mobileFindOpen.value = true;
 }
 
@@ -2522,14 +2543,8 @@ function onTyporaSidebarResize(ev: MouseEvent) {
   document.addEventListener('mousemove', onMove);
   document.addEventListener('mouseup', onUp);
 }
-const basesOpen = ref(false);
-const inboxViewOpen = ref(false);
-// v4.6.1 F2 — type lens (full-pane filtered list of one type's members).
-const typeLensOpen = ref(false);
+const workspaceView = ref<'bases' | 'inbox' | 'type' | 'saved' | null>(null);
 const typeLensName = ref('');
-// v4.6 F5 — when a saved view is opened from the sidebar, the content area
-// swaps to ViewNoteList (mirrors the basesOpen pattern).
-const viewOpen = ref(false);
 /**
  * #245 — only let a saved view displace the editor while there is actually a
  * view to show.
@@ -2546,7 +2561,7 @@ const viewOpen = ref(false);
  * though it is not Android-specific.
  */
 const savedViewsStore = useSavedViewsStore();
-const viewPaneVisible = computed(() => viewOpen.value && !!savedViewsStore.activeView);
+const viewPaneVisible = computed(() => workspaceView.value === 'saved' && !!savedViewsStore.activeView);
 const aiHasKey = ref(false);
 /**
  * The AI configuration every rewrite request authenticates against. Read from
@@ -2660,7 +2675,7 @@ onBeforeUnmount(() => {
     <Transition name="find-slide">
       <MobileFindBar
         v-if="isNarrow && mobileFindOpen"
-        :initial-query="selectionText && !selectionText.includes('\n') && selectionText.length <= 60 ? selectionText : ''"
+        :initial-query="mobileFindSeed"
         @close="mobileFindOpen = false"
       />
     </Transition>
@@ -2872,16 +2887,16 @@ onBeforeUnmount(() => {
         <div class="content" :class="{ 'has-custom-bg': hasActiveBackground }">
           <!-- Prose Writing Area -->
           <div class="catstep-prose-wrap">
+            <BasesView v-if="workspaceView === 'bases'" />
+            <InboxView v-else-if="workspaceView === 'inbox'" />
+            <TypeLensView v-else-if="workspaceView === 'type'" :type-name="typeLensName" />
+            <ViewNoteList v-else-if="viewPaneVisible" />
             <ReadingView
-              v-if="settings.viewMode === 'reading'"
+              v-else-if="settings.viewMode === 'reading'"
               :cursor-line="cursorLine"
               @cursor="onCursor"
               @goto="onOutlineGoto"
             />
-            <BasesView v-else-if="basesOpen" />
-            <InboxView v-else-if="inboxViewOpen" />
-            <TypeLensView v-else-if="typeLensOpen" :type-name="typeLensName" />
-            <ViewNoteList v-else-if="viewPaneVisible" />
             <TileRoot v-else :node="tiles.root" @cursor="onCursor" @selection="onSelection" />
           </div>
           <StatusBar v-if="!isNarrow" :line="cursorLine" :col="cursorCol" :selection-text="selectionText" />
@@ -3100,20 +3115,21 @@ onBeforeUnmount(() => {
       :prompt-overrides="settings.agentPromptOverrides"
       @open-settings="(section?: string) => openSettingsAt(section ?? 'integrations')"
     />
-    <CommandPalette :open="paletteOpen" @close="paletteOpen = false" />
-    <QuickSwitcher :open="quickSwitcherOpen" @close="quickSwitcherOpen = false" />
+    <CommandPalette v-if="paletteOpened" :open="paletteOpen" @close="paletteOpen = false" />
+    <QuickSwitcher v-if="quickSwitcherOpened" :open="quickSwitcherOpen" @close="quickSwitcherOpen = false" />
     <SettingsPanel
+      v-if="settingsOpened"
       :open="settingsOpen"
       :initial-section="settingsInitialSection"
       @close="settingsOpen = false; settingsInitialSection = null; refreshAiHasKey()"
     />
-    <MarkdownHelp :open="helpOpen" @close="helpOpen = false" />
+    <MarkdownHelp v-if="helpOpened" :open="helpOpen" @close="helpOpen = false" />
     <RagSearch
       :open="ragSearchOpen"
       :prefill="ragSearchPrefill"
       @close="ragSearchOpen = false; ragSearchPrefill = undefined"
       @switch-to-global="onSwitchToGlobal"
-      @open-settings="(section?: string) => { ragSearchOpen = false; openSettingsAt(section ?? 'writing'); }"
+      @open-settings="() => { ragSearchOpen = false; openSettingsAt('integrations'); }"
     />
     <CjkProofread :open="cjkProofreadOpen" @close="cjkProofreadOpen = false" />
     <AboutDialog

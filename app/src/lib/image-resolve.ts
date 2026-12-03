@@ -184,21 +184,20 @@ export function resolveImageSrcWithMeta(
   }
 }
 
-/** Rewrite all `<img src=…>` URLs in the rendered markdown HTML. */
+/** Rewrite local `<img src>`, `<img srcset>`, `<source src/srcset>`, `<video src/poster>`, and `<audio src>` URLs. */
 export function rewriteImageUrls(
   rawHtml: string,
   imageRoot: string | null,
   filePath?: string,
 ): string {
-  return rawHtml.replace(
-    /(<img[^>]*\bsrc=)(["'])([^"']*)\2/gi,
+  const rewriteSingleUrl = (src: string): string => {
+    if (!src || /^(https?|data|blob|asset|tauri):/i.test(src)) return src;
+    return resolveImageSrcWithMeta(src, imageRoot, filePath).src;
+  };
+
+  let out = rawHtml.replace(
+    /(<img\b[^>]*?\bsrc=)(["'])([^"']*)\2/gi,
     (_match, prefix: string, q: string, src: string) => {
-      // markdown-it percent-encodes non-ASCII in image URLs (`感` → `%E6%84%9F`).
-      // Passing that straight to convertFileSrc encodes the `%` again, yielding
-      // `%25E6…` — a double-encoded path that 404s, so images under a Chinese
-      // (or space-containing) folder never load (顾河 report, Typora `./images/
-      // <笔记名>/` paths). Decode the local path first so it's encoded exactly
-      // once — mirroring rewriteLinkUrls. Remote/data/asset URLs are left alone.
       if (!src || /^(https?|data|blob|asset|tauri):/i.test(src)) {
         return `${prefix}${q}${src}${q}`;
       }
@@ -209,6 +208,31 @@ export function rewriteImageUrls(
       return `${nextPrefix}${q}${resolved.src}${q}`;
     },
   );
+
+  out = out.replace(
+    /(<(?:video|audio|source)\b[^>]*?\b(?:src|poster)=)(["'])([^"']*)\2/gi,
+    (_match, prefix: string, q: string, src: string) => `${prefix}${q}${rewriteSingleUrl(src)}${q}`,
+  );
+
+  out = out.replace(
+    /(<(?:img|source)\b[^>]*?\bsrcset=)(["'])([^"']*)\2/gi,
+    (_match, prefix: string, q: string, srcset: string) => {
+      const rewritten = srcset
+        .split(',')
+        .map((part) => {
+          const trimmed = part.trim();
+          if (!trimmed) return '';
+          const ws = trimmed.search(/\s/);
+          if (ws < 0) return rewriteSingleUrl(trimmed);
+          return `${rewriteSingleUrl(trimmed.slice(0, ws))}${trimmed.slice(ws)}`;
+        })
+        .filter(Boolean)
+        .join(', ');
+      return `${prefix}${q}${rewritten}${q}`;
+    },
+  );
+
+  return out;
 }
 
 async function loadLocalSvgDataUrl(path: string): Promise<string | null> {
@@ -222,7 +246,7 @@ async function loadLocalSvgDataUrl(path: string): Promise<string | null> {
   }
 }
 
-export function installSvgImageFallbacks(root: ParentNode): void {
+export function installSvgImageFallbacks(root: ParentNode, onMissing?: (img: HTMLImageElement) => void): void {
   const images = root.querySelectorAll<HTMLImageElement>('img[data-solomd-local-src]');
   for (const img of Array.from(images)) {
     if (img.dataset.solomdSvgFallbackBound === '1') continue;
@@ -230,9 +254,13 @@ export function installSvgImageFallbacks(root: ParentNode): void {
     if (!isLocalSvgPath(path)) continue;
     img.dataset.solomdSvgFallbackBound = '1';
     const fallback = async () => {
-      if (img.src.startsWith('data:image/svg+xml')) return;
+      if (!img.isConnected || img.src.startsWith('data:image/svg+xml')) return;
       const dataUrl = await loadLocalSvgDataUrl(path);
-      if (dataUrl) img.src = dataUrl;
+      if (dataUrl && img.isConnected) {
+        img.src = dataUrl;
+      } else if (img.isConnected) {
+        onMissing?.(img);
+      }
     };
     img.addEventListener('error', fallback, { once: true });
     if (img.complete && img.naturalWidth === 0) {
@@ -254,7 +282,7 @@ export function installSvgImageFallbacks(root: ParentNode): void {
  */
 export function rewriteLinkUrls(
   rawHtml: string,
-  imageRoot: string | null,
+  _imageRoot: string | null,
   filePath?: string,
 ): string {
   return rawHtml.replace(
@@ -269,7 +297,7 @@ export function rewriteLinkUrls(
       // Decode the path so `%20` etc. don't go through resolution twice.
       let decoded: string;
       try { decoded = decodeURI(href); } catch { decoded = href; }
-      const resolved = resolveImagePath(decoded, imageRoot, filePath);
+      const resolved = resolveImagePath(decoded, null, filePath);
       const isAbs = resolved.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(resolved);
       if (!isAbs) return `${prefix}${q}${href}${q}`;
       // Build a `file://` URL — encodeURI keeps the path readable while

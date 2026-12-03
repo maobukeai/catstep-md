@@ -20,14 +20,15 @@ import {
   ViewUpdate,
   WidgetType,
 } from '@codemirror/view';
-import { frozenDuringComposition } from './cm-ime-guard';
+import { frozenDuringComposition, isImeSafeFlushTransaction } from './cm-ime-guard';
+import { syntaxTree } from '@codemirror/language';
 import type { DecorationSet } from '@codemirror/view';
 import type {
   CompletionContext,
   CompletionResult,
   Completion,
 } from '@codemirror/autocomplete';
-import type { Extension } from '@codemirror/state';
+import type { EditorState, Extension } from '@codemirror/state';
 import { useWorkspaceIndexStore } from '../stores/workspaceIndex';
 
 const WIKILINK_RE = /\[\[([^\[\]\n]+?)\]\]/g;
@@ -49,32 +50,42 @@ function parseInner(inner: string): { target: string; alias?: string; heading?: 
   return { target, alias, heading };
 }
 
+let cachedEntriesRef: unknown = null;
+let cachedResolvedKeys = new Set<string>();
+
+function getResolvedKeySet(idx: ReturnType<typeof useWorkspaceIndexStore>): Set<string> {
+  if (cachedEntriesRef === idx.entries) return cachedResolvedKeys;
+  const next = new Set<string>();
+  for (const e of idx.entries) {
+    if (e.stem) next.add(e.stem.toLowerCase());
+    if (e.title) next.add(e.title.toLowerCase());
+    const fm = e.frontmatter as Record<string, unknown> | null;
+    if (fm) {
+      const raw = fm['aliases'] ?? fm['alias'];
+      if (typeof raw === 'string' && raw.trim()) next.add(raw.trim().toLowerCase());
+      else if (Array.isArray(raw)) {
+        for (const v of raw) {
+          if (typeof v === 'string' && v.trim()) next.add(v.trim().toLowerCase());
+        }
+      }
+    }
+    const p = e.path.replace(/\\/g, '/').toLowerCase();
+    next.add(p);
+  }
+  cachedEntriesRef = idx.entries;
+  cachedResolvedKeys = next;
+  return next;
+}
+
 function isResolved(target: string): boolean {
   const t = target.trim().toLowerCase();
   if (!t) return false;
   try {
     const idx = useWorkspaceIndexStore();
     if (!idx.ready || idx.entries.length === 0) return true; // assume valid until index ready
-    // 1. stem exact — mirrors Rust workspace_index_resolve step 1
     if (idx.byStem.has(t)) return true;
-    // 2. title exact
-    for (const e of idx.entries) {
-      if (e.title && e.title.toLowerCase() === t) return true;
-    }
-    // 3. alias (frontmatter aliases / alias)
-    for (const e of idx.entries) {
-      const fm = e.frontmatter as Record<string, unknown> | null;
-      if (!fm) continue;
-      const raw = (fm as Record<string, unknown>)['aliases'] ?? (fm as Record<string, unknown>)['alias'];
-      if (typeof raw === 'string' && raw.trim().toLowerCase() === t) return true;
-      if (Array.isArray(raw)) {
-        for (const v of raw) {
-          if (typeof v === 'string' && v.trim().toLowerCase() === t) return true;
-        }
-      }
-    }
-    // 4. path-suffix — handles Obsidian-style [[folder/note]] including Thai, e.g.
-    //    [[02_drafts/20260515_ep02_โรงหล่อวิจิตรบันลือ]] → path ends with /02_drafts/...md
+    const keys = getResolvedKeySet(idx);
+    if (keys.has(t)) return true;
     const norm = t.replace(/\\/g, '/');
     const noExt = norm.endsWith('.md') ? norm.slice(0, -3) : norm;
     for (const e of idx.entries) {
@@ -85,6 +96,34 @@ function isResolved(target: string): boolean {
   } catch {
     return true;
   }
+}
+
+function isWikilinkSuppressedAt(state: EditorState, pos: number): boolean {
+  const doc = state.doc;
+  if (doc.lines >= 2 && doc.line(1).text.trim() === '---') {
+    const lineNo = doc.lineAt(pos).number;
+    const limit = Math.min(doc.lines, 120);
+    for (let i = 2; i <= limit; i += 1) {
+      const trimmed = doc.line(i).text.trim();
+      if (trimmed === '---' || trimmed === '...') {
+        if (lineNo <= i) return true;
+        break;
+      }
+    }
+  }
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  for (let n: typeof node | null = node; n; n = n.parent) {
+    if (
+      n.name === 'FencedCode' ||
+      n.name === 'CodeBlock' ||
+      n.name === 'InlineCode' ||
+      n.name === 'CodeText' ||
+      n.name === 'CodeMark'
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 class WikilinkWidget extends WidgetType {
@@ -124,7 +163,8 @@ class WikilinkWidget extends WidgetType {
 
 const wikilinkMatcher = new MatchDecorator({
   regexp: WIKILINK_RE,
-  decoration: (m) => {
+  decoration: (m, view, pos) => {
+    if (isWikilinkSuppressedAt(view.state, pos)) return null;
     const inner = m[1] || '';
     const parsed = parseInner(inner);
     const display = parsed.alias || (parsed.heading ? `${parsed.target}#${parsed.heading}` : parsed.target);
@@ -137,7 +177,11 @@ const wikilinkMatcher = new MatchDecorator({
 
 class WikilinkPluginValue {
   decorations: DecorationSet;
+  lastEntriesRef: unknown = null;
   constructor(view: EditorView) {
+    try {
+      this.lastEntriesRef = useWorkspaceIndexStore().entries;
+    } catch {}
     this.decorations = wikilinkMatcher.createDeco(view);
   }
   update(update: ViewUpdate) {
@@ -145,6 +189,18 @@ class WikilinkPluginValue {
     const frozen = frozenDuringComposition(update, this.decorations);
     if (frozen) {
       this.decorations = frozen;
+      return;
+    }
+    let currentEntries: unknown = this.lastEntriesRef;
+    try {
+      currentEntries = useWorkspaceIndexStore().entries;
+    } catch {}
+    if (
+      currentEntries !== this.lastEntriesRef ||
+      update.transactions.some(isImeSafeFlushTransaction)
+    ) {
+      this.lastEntriesRef = currentEntries;
+      this.decorations = wikilinkMatcher.createDeco(update.view);
       return;
     }
     this.decorations = wikilinkMatcher.updateDeco(update, this.decorations);
@@ -247,11 +303,13 @@ function wikilinkComplete(context: CompletionContext): CompletionResult | null {
     label: e.stem,
     detail: e.title && e.title !== e.stem ? e.title : undefined,
     apply: (view: EditorView, _completion: Completion, from: number, to: number) => {
-      // Insert `stem]]` and place cursor *after* the closing brackets.
-      const insertText = `${e.stem}]]`;
+      // Avoid duplicate `]]]]` if auto-closing brackets already placed `]]` after cursor.
+      const after = view.state.doc.sliceString(to, Math.min(to + 2, view.state.doc.length));
+      const insertText = after === ']]' ? e.stem : `${e.stem}]]`;
+      const cursorTarget = from + e.stem.length + 2;
       view.dispatch({
         changes: { from, to, insert: insertText },
-        selection: { anchor: from + insertText.length },
+        selection: { anchor: Math.min(cursorTarget, from + insertText.length + (after === ']]' ? 2 : 0)) },
       });
     },
   }));

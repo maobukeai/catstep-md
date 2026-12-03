@@ -26,6 +26,7 @@ import { useGitHistoryStore } from '../stores/gitHistory';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useGithubSyncStore } from '../stores/githubSync';
 import { useGithubSync } from './useGithubSync';
+import { repositoryNoteUrl } from '../lib/repository-url';
 import { IS_APP_STORE_BUILD } from '../lib/app-build';
 import { hasGitBackend } from '../lib/platform';
 import { useI18n } from '../i18n';
@@ -88,25 +89,9 @@ export function useCommands(): Command[] {
   function activeGitUrl(): string | null {
     const folder = ws.currentFolder;
     const tab = tabs.activeTab;
-    if (!folder || !tab?.filePath) return null;
-    const remote = ghSync.status?.remote_url ?? '';
-    // host + owner/repo from either git@host:owner/repo.git or https://host/owner/repo(.git)
-    const m = remote.match(/(?:@|:\/\/)([^/:]+)[:/]([^/]+)\/(.+?)(?:\.git)?$/i);
-    if (!m) return null;
-    const [, host, owner, repo] = m;
-    const branch = 'main';
-    const sep = tab.filePath.includes('\\') ? '\\' : '/';
-    const folderNorm = folder.endsWith(sep) ? folder : folder + sep;
-    if (!tab.filePath.startsWith(folderNorm)) return null;
-    const rel = tab.filePath
-      .slice(folderNorm.length)
-      .split('\\')
-      .join('/')
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/');
-    const blobSeg = /gitlab/i.test(host) ? '/-/blob/' : '/blob/';
-    return `https://${host}/${owner}/${repo}${blobSeg}${branch}/${rel}`;
+    if (!folder || !tab?.filePath || ghSync.folder !== folder || ghSync.status?.encrypted) return null;
+    const branch = ghSync.status?.branch ?? (gh.folder === folder ? gh.status?.branch : null) ?? 'main';
+    return repositoryNoteUrl(ghSync.status?.remote_url ?? '', branch, folder, tab.filePath);
   }
 
   /** Replace the active editor's content (used for the Chinese conversion commands). */
@@ -655,7 +640,7 @@ export function useCommands(): Command[] {
         const url = activeShareUrl();
         if (!url) {
           toasts.warning(
-            t('toast.ghPushNoWorkspace'),
+            t(ghSync.status?.encrypted ? 'toast.ghEncryptedLink' : 'toast.gitNoWorkspace'),
           );
           return;
         }
@@ -670,7 +655,7 @@ export function useCommands(): Command[] {
       run: async () => {
         const url = activeGitUrl();
         if (!url) {
-          toasts.warning(t('toast.gitNoWorkspace'));
+          toasts.warning(t(ghSync.status?.encrypted ? 'toast.ghEncryptedLink' : 'toast.gitNoWorkspace'));
           return;
         }
         await writeText(url);
@@ -714,6 +699,7 @@ export function useCommands(): Command[] {
             'solomd:slideshow:title',
             tab.fileName || 'Untitled',
           );
+          localStorage.setItem('solomd:slideshow:filePath', tab.filePath || '');
         } catch {}
 
         const openFallback = () => {

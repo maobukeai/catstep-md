@@ -15,7 +15,7 @@
           <div class="hero-header__meta">
             <div class="hero-header__title-row">
               <h1 class="hero-header__title" data-i18n="clipper.options.title">猫步 MD 网页剪藏 · 设置</h1>
-              <span class="hero-header__badge">v2.4.0</span>
+              <span class="hero-header__badge" id="extension-version"></span>
             </div>
             <p class="hero-header__desc" data-i18n="clipper.options.subtitle">
               将网页内容极速保存至本地猫步 MD 知识库。100% 隐私安全，纯本地回环运行。
@@ -36,9 +36,14 @@
         </div>
         <div class="guide-banner__steps">
           <span class="guide-step" data-i18n="clipper.options.step1">1. 打开「猫步 MD」桌面客户端。</span>
-          <span class="guide-step" data-i18n="clipper.options.step2">2. 进入「设置 → 集成」，开启「HTTP 捕获端点」。</span>
+          <span class="guide-step" data-i18n="clipper.options.step2">2. 进入「设置 → AI 与扩展」，开启「HTTP 捕获端点」。</span>
           <span class="guide-step" data-i18n="clipper.options.step3">3. 复制显示的专属令牌，并粘贴到下方输入框中。</span>
         </div>
+      </aside>
+
+      <aside class="guide-banner guide-banner--ok hidden" id="paired-banner">
+        <div class="guide-banner__header"><span id="paired-title"></span></div>
+        <div class="guide-banner__steps"><span id="paired-workspace"></span></div>
       </aside>
 
       <!-- Main Form -->
@@ -72,7 +77,7 @@
               <span class="form-label__text" data-i18n="clipper.options.token">专属令牌 (Bearer Token)</span>
             </label>
             <div class="input-wrapper input-wrapper--actions">
-              <input id="token" type="password" placeholder="从猫步 MD「设置 → 集成」粘贴令牌" spellcheck="false" />
+              <input id="token" type="password" placeholder="从猫步 MD「设置 → AI 与扩展」粘贴令牌" spellcheck="false" />
               <div class="input-actions">
                 <button class="input-action-btn" id="btn-toggle-token" type="button" title="切换明文显示">
                   <svg id="eye-icon-show" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -92,7 +97,7 @@
               </div>
             </div>
             <p class="form-hint" data-i18n="clipper.options.tokenHint">
-              从 猫步 MD 桌面端「设置 → 集成」中复制粘贴。
+              从 猫步 MD 桌面端「设置 → AI 与扩展」中复制粘贴。
             </p>
           </div>
         </section>
@@ -198,7 +203,7 @@
         </div>
 
         <!-- Dynamic Status Message Toast -->
-        <div class="status-banner hidden" id="status-banner">
+        <div class="status-banner hidden" id="status-banner" role="status">
           <svg class="status-banner__icon" id="status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="10"/>
             <polyline points="12 6 12 12 14 14"/>
@@ -208,35 +213,7 @@
       </form>
     </div>
 
-    <script>
-      // Standalone preview fallback shim
-      if (typeof window !== 'undefined') {
-        window.chrome = window.chrome || {};
-        window.chrome.runtime = window.chrome.runtime || {};
-        if (!window.chrome.runtime.id) window.chrome.runtime.id = 'catstep-preview';
-        if (!window.chrome.storage || !window.chrome.storage.local) {
-          const _mockStore = {
-            'solomd-clipper-settings': { accentColor: 'blue', locale: 'zh', endpoint: 'http://127.0.0.1:7777', token: '', subfolder: '', notifyOnSuccess: true }
-          };
-          const mockArea = {
-            get: (keys, cb) => {
-              const res = {};
-              (Array.isArray(keys) ? keys : typeof keys === 'string' ? [keys] : Object.keys(keys || {})).forEach(k => {
-                res[k] = k in _mockStore ? _mockStore[k] : (keys && typeof keys === 'object' && !Array.isArray(keys) ? keys[k] : undefined);
-              });
-              if (cb) cb(res);
-              return Promise.resolve(res);
-            },
-            set: (items, cb) => {
-              Object.assign(_mockStore, items);
-              if (cb) cb();
-              return Promise.resolve();
-            }
-          };
-          window.chrome.storage = { local: mockArea, sync: mockArea };
-        }
-      }
-    </script>
+    <script src="preview.js" defer></script>
     <script src="options.js" defer></script>
   </body>
 </html>

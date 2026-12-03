@@ -1,12 +1,17 @@
 /**
  * Options page — pair the clipper with a running Catstep MD desktop instance.
  */
-import { getHealth } from './lib/capture.js';
+import browser from 'webextension-polyfill';
+import { getHealth, type HealthResponse } from './lib/capture.js';
 import { initI18n, t } from './lib/i18n.js';
 import { loadSettings, patchSettings } from './lib/storage.js';
 
 async function applyI18n(): Promise<void> {
-  await initI18n();
+  document.documentElement.lang = await initI18n();
+  $('subfolder').placeholder = t('clipper.options.subfolderPlaceholder');
+  $('token').placeholder = t('clipper.options.tokenHint');
+  $('btn-toggle-token').title = t('clipper.options.tokenVisibility');
+  $('btn-paste-token').title = t('clipper.options.paste');
   document.title = t('clipper.options.title');
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n]'))) {
     const key = el.dataset.i18n;
@@ -57,29 +62,19 @@ function setStatus(text: string, kind: 'idle' | 'ok' | 'err'): void {
   }
 }
 
-function updateGuideBanner(connected: boolean, workspace?: string, version?: string): void {
-  const banner = document.getElementById('guide-banner');
-  if (!banner) return;
-
-  if (connected) {
-    banner.className = 'guide-banner guide-banner--ok';
-    const wsText = workspace ? ` · ${t('clipper.options.testOkPrefix')}${workspace}` : '';
-    banner.innerHTML = `
-      <div class="guide-banner__header">
-        <svg class="guide-banner__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-          <polyline points="22 4 12 14.01 9 11.01"/>
-        </svg>
-        <span class="guide-banner__title">${t('clipper.popup.paired')} (v${version ?? '2.4.1'})</span>
-      </div>
-      <div class="guide-banner__steps">
-        <span class="guide-step">${wsText || '已就绪，可随时通过快捷键或图标进行网页剪藏。'}</span>
-      </div>
-    `;
+function updateGuideBanner(health?: HealthResponse): void {
+  const connected = Boolean(health?.workspace_open);
+  document.getElementById('guide-banner')!.classList.toggle('hidden', connected);
+  document.getElementById('paired-banner')!.classList.toggle('hidden', !connected);
+  if (connected && health) {
+    document.getElementById('paired-title')!.textContent = `${t('clipper.popup.paired')} · v${health.version}`;
+    document.getElementById('paired-workspace')!.textContent = health.workspace;
   }
 }
 
-async function readForm() {
+let healthCheck = 0;
+
+function readForm() {
   const localeSel = $('locale') as unknown as HTMLSelectElement;
   const accentVal = $('accent-color').value || 'blue';
   return {
@@ -101,18 +96,14 @@ async function onTest(): Promise<void> {
   if (testBtn) testBtn.disabled = true;
 
   setStatus(t('clipper.options.testRunning'), 'idle');
-  const form = await readForm();
-
+  const request = ++healthCheck;
   try {
-    const res = await getHealth({
-      ...(await loadSettings()),
-      endpoint: form.endpoint,
-      token: form.token,
-    });
+    const res = await getHealth(readForm());
+    if (request !== healthCheck) return;
+    updateGuideBanner(res.ok ? res.data : undefined);
     if (res.ok) {
       if (res.data.workspace_open) {
         setStatus(`${t('clipper.options.testOkPrefix')}${res.data.workspace}`, 'ok');
-        updateGuideBanner(true, res.data.workspace, res.data.version);
       } else {
         setStatus(t('clipper.options.testNoWorkspace'), 'err');
       }
@@ -131,17 +122,16 @@ async function onSave(e: Event): Promise<void> {
   const saveBtn = document.getElementById('save-btn') as HTMLButtonElement | null;
   if (saveBtn) saveBtn.disabled = true;
 
+  const request = ++healthCheck;
   try {
-    const form = await readForm();
+    const form = readForm();
     await patchSettings(form);
     await applyI18n();
     setStatus(t('clipper.options.saved'), 'ok');
 
     // Also run a quiet background test
     const res = await getHealth(form);
-    if (res.ok && res.data.workspace_open) {
-      updateGuideBanner(true, res.data.workspace, res.data.version);
-    }
+    if (request === healthCheck) updateGuideBanner(res.ok ? res.data : undefined);
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }
@@ -194,6 +184,8 @@ function bindExtraControls(): void {
 
 (async () => {
   await applyI18n();
+  const version = browser.runtime.getManifest?.().version;
+  if (version) document.getElementById('extension-version')!.textContent = `v${version}`;
   await loadIntoForm();
   bindExtraControls();
 
@@ -203,10 +195,9 @@ function bindExtraControls(): void {
   // Initial passive test if settings exist
   const current = await loadSettings();
   if (current.endpoint && current.token) {
+    const request = healthCheck;
     void getHealth(current).then((res) => {
-      if (res.ok && res.data.workspace_open) {
-        updateGuideBanner(true, res.data.workspace, res.data.version);
-      }
+      if (request === healthCheck) updateGuideBanner(res.ok ? res.data : undefined);
     });
   }
 })();

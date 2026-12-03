@@ -11,6 +11,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { ragSetEmbedder, type RagEmbedderConfig } from '../lib/commands';
 import { useRagStore, type RagHit } from '../stores/rag';
 import { useFiles } from '../composables/useFiles';
+import { useDebouncedSearch } from '../composables/useDebouncedSearch';
+import { notePathKey } from '../lib/note-document';
+import { indexedCharacterLine } from '../lib/indexed-character-line';
+import { useTabsStore } from '../stores/tabs';
+import { useTilesStore } from '../stores/tiles';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useSettingsStore } from '../stores/settings';
 import { useToastsStore } from '../stores/toasts';
@@ -29,54 +34,41 @@ const rag = useRagStore();
 const toasts = useToastsStore();
 const files = useFiles();
 const workspace = useWorkspaceStore();
+const tabs = useTabsStore();
+const tiles = useTilesStore();
 const settings = useSettingsStore();
 
 const shortcutKey = computed(() => (isMacOS() ? '⌘⇧F' : 'Ctrl+Shift+F'));
 
 const query = ref('');
-const hits = ref<RagHit[]>([]);
 const selectedIdx = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
-let debounceTimer: number | null = null;
 
 watch(
-  () => props.open,
-  async (v) => {
-    if (v) {
-      if (props.prefill !== undefined) {
-        query.value = props.prefill;
-      }
-      await nextTick();
-      inputRef.value?.focus();
-      inputRef.value?.select();
-      // Refresh status when opened so the "X of Y indexed" line is fresh.
-      await rag.refreshStatus(workspace.currentFolder);
-      if (query.value) doSearch();
-    }
-  }
+  [() => props.open, () => props.prefill],
+  async ([open, prefill]) => {
+    if (!open) return;
+    if (prefill !== undefined) query.value = prefill;
+    await nextTick();
+    inputRef.value?.focus();
+    inputRef.value?.select();
+  },
+  { immediate: true },
 );
 
-watch(
-  () => props.prefill,
-  async (newPrefill) => {
-    if (newPrefill !== undefined) {
-      if (newPrefill !== query.value) {
-        query.value = newPrefill;
-      }
-      if (props.open) {
-        await nextTick();
-        inputRef.value?.focus();
-        inputRef.value?.select();
-        if (query.value) doSearch();
-      }
-    }
-  }
-);
+watch([() => props.open, () => workspace.currentFolder], ([open, folder]) => {
+  if (open) void rag.refreshStatus(folder);
+}, { immediate: true });
 
-watch(query, () => {
-  if (debounceTimer != null) window.clearTimeout(debounceTimer);
-  debounceTimer = window.setTimeout(doSearch, 220);
+const { result, loading, error, refresh } = useDebouncedSearch(() => {
+  const folder = workspace.currentFolder;
+  const q = query.value.trim();
+  return props.open && settings.ragEnabled && rag.statusFolder === folder && rag.status?.ready && folder && q
+    ? () => rag.search(folder, q, 20)
+    : null;
 });
+const hits = computed(() => result.value ?? []);
+watch(result, () => { selectedIdx.value = 0; });
 
 // #92 — keep the keyboard-selected hit scrolled into view, matching the
 // CommandPalette / QuickSwitcher behaviour (arrow-down past the fold was
@@ -86,16 +78,6 @@ watch(selectedIdx, async () => {
   const item = document.querySelectorAll<HTMLElement>('.rag__results .rag__hit')[selectedIdx.value];
   item?.scrollIntoView({ block: 'nearest' });
 });
-
-async function doSearch() {
-  const q = query.value.trim();
-  if (!q) {
-    hits.value = [];
-    return;
-  }
-  hits.value = await rag.search(workspace.currentFolder, q, 20);
-  selectedIdx.value = 0;
-}
 
 function shortPath(p: string) {
   const folder = workspace.currentFolder;
@@ -107,14 +89,14 @@ function shortPath(p: string) {
 
 async function openHit(hit: RagHit) {
   emit('close');
-  await files.openPath(hit.path);
-  // Best-effort: scroll to the chunk's char offset. PaneContent listens
-  // for this event and seeks the editor cursor.
-  window.dispatchEvent(
-    new CustomEvent('solomd:rag-goto', {
-      detail: { path: hit.path, charStart: hit.char_start, charEnd: hit.char_end },
-    })
-  );
+  await files.openPath(hit.path, { bypassNewWindow: true });
+  await nextTick();
+  const tab = tabs.activeTab;
+  if (!tab?.filePath || notePathKey(tab.filePath) !== notePathKey(hit.path)) return;
+  const line = indexedCharacterLine(tab.content, hit.char_start, tab.lineEnding);
+  window.dispatchEvent(new CustomEvent('solomd:outline-goto', {
+    detail: { line, paneId: tiles.focusedPaneId },
+  }));
 }
 
 async function onReindex() {
@@ -124,7 +106,7 @@ async function onReindex() {
     return;
   }
   toasts.success(t('rag.reindexed', { n: rag.status?.indexed_files ?? 0 }));
-  if (query.value) doSearch();
+  refresh();
 }
 
 // --- Embedding backend switch ------------------------------------------------
@@ -162,7 +144,7 @@ async function applyEmbedder() {
         : { kind: 'ollama', model: embedderModel.value.trim(), base_url: null };
     await ragSetEmbedder(workspace.currentFolder, config);
     await rag.refreshStatus(workspace.currentFolder);
-    if (query.value) doSearch();
+    refresh();
   } catch (e) {
     embedderError.value = String(e);
   } finally {
@@ -218,12 +200,6 @@ watch(
 );
 onBeforeUnmount(() => document.removeEventListener('keydown', onDocKeydown, true));
 
-function escapeHtml(s: string) {
-  return s.replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] ?? c)
-  );
-}
-
 const indexLine = computed(() => {
   const st = rag.status;
   if (!st) return '';
@@ -256,7 +232,7 @@ const scoreColor = (score: number) => {
           :placeholder="t('rag.placeholder')"
           spellcheck="false"
         />
-        <span v-if="rag.searching" class="rag__loading">…</span>
+        <span v-if="loading" class="rag__loading">…</span>
         <div
           v-jelly-glider="'pill'"
           class="search-mode-segmented"
@@ -313,7 +289,8 @@ const scoreColor = (score: number) => {
         <p>{{ t('rag.tryQueries') }}</p>
         <p class="rag__status">{{ indexLine }}</p>
       </div>
-      <div v-else-if="!hits.length && !rag.searching" class="rag__empty">
+      <div v-else-if="error" class="rag__empty" role="alert">{{ t('toast.searchFailed', { error }) }}</div>
+      <div v-else-if="!hits.length && !loading" class="rag__empty">
         {{ t('rag.noResults') }}
       </div>
       <div
@@ -346,7 +323,7 @@ const scoreColor = (score: number) => {
             <span class="rag__hit-name">{{ hit.name }}</span>
             <span class="rag__hit-path">{{ shortPath(hit.path) }}</span>
           </div>
-          <div class="rag__hit-snippet" v-html="escapeHtml(hit.snippet)"></div>
+          <div class="rag__hit-snippet">{{ hit.snippet }}</div>
         </div>
       </div>
 

@@ -14,7 +14,7 @@
  */
 
 import { syntaxTree, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
-import { RangeSetBuilder } from '@codemirror/state';
+import type { Range } from '@codemirror/state';
 import {
   Decoration,
   DecorationSet,
@@ -60,7 +60,8 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
       // cm-drag-aware.ts for the Windows WebView2 pointer-capture reason.
       const dragEnded = update.transactions.some(isDragEndTransaction);
       const imeFlush = update.transactions.some(isImeSafeFlushTransaction);
-      if (update.docChanged || update.viewportChanged || dragEnded || imeFlush) {
+      const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
+      if (update.docChanged || update.viewportChanged || dragEnded || imeFlush || treeChanged) {
         this.decorations = this.build(update.view);
         return;
       }
@@ -70,11 +71,23 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
     }
 
     build(view: EditorView): DecorationSet {
-      const builder = new RangeSetBuilder<Decoration>();
+      const ranges: Range<Decoration>[] = [];
       const sel = view.state.selection.main;
       const fromLine = view.state.doc.lineAt(sel.from).number;
       const toLine = view.state.doc.lineAt(sel.to).number;
       const tree = syntaxTree(view.state);
+
+      let fmEndLine = 0;
+      if (view.state.doc.lines >= 2 && view.state.doc.line(1).text.trim() === '---') {
+        const limit = Math.min(view.state.doc.lines, 120);
+        for (let i = 2; i <= limit; i += 1) {
+          const trimmed = view.state.doc.line(i).text.trim();
+          if (trimmed === '---' || trimmed === '...') {
+            fmEndLine = i;
+            break;
+          }
+        }
+      }
 
       for (const { from, to } of view.visibleRanges) {
         tree.iterate({
@@ -84,6 +97,7 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
             const name = node.name;
             const lineObj = view.state.doc.lineAt(node.from);
             const line = lineObj.number;
+            if (fmEndLine > 0 && line <= fmEndLine) return false;
             // Keep everything raw on the line(s) the cursor / selection touches.
             const onCaretLine = line >= fromLine && line <= toLine;
 
@@ -113,7 +127,7 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
                   if (after === ' ') to_ = node.to + 1;
                 }
               }
-              builder.add(node.from, to_, hideDeco);
+              ranges.push(hideDeco.range(node.from, to_));
               return;
             }
 
@@ -131,21 +145,21 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
                   node.to,
                   Math.min(node.to + 1, view.state.doc.length),
                 );
-                builder.add(node.from, after === ' ' ? node.to + 1 : node.to, hideDeco);
+                ranges.push(hideDeco.range(node.from, after === ' ' ? node.to + 1 : node.to));
               } else {
-                builder.add(node.from, node.to, bulletDeco);
+                ranges.push(bulletDeco.range(node.from, node.to));
               }
               return;
             }
             if (name === 'HorizontalRule') {
               if (onCaretLine || node.to <= node.from) return;
-              builder.add(node.from, node.to, hrDeco);
+              ranges.push(hrDeco.range(node.from, node.to));
               return;
             }
           },
         });
       }
-      return builder.finish();
+      return Decoration.set(ranges, true);
     }
   },
   { decorations: (v) => v.decorations }
@@ -155,8 +169,8 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
 // scale with the user's font-size setting. Heading colors gradient from
 // stronger (h1) to softer (h6) for visual hierarchy.
 export const markdownRichStyle = HighlightStyle.define([
-  { tag: t.heading1, fontSize: '1.7em', fontWeight: '700', lineHeight: '1.25', color: 'var(--md-h1)' },
-  { tag: t.heading2, fontSize: '1.4em', fontWeight: '700', lineHeight: '1.3', color: 'var(--md-h2)' },
+  { tag: t.heading1, fontSize: '1.7em', fontWeight: '700', color: 'var(--md-h1)' },
+  { tag: t.heading2, fontSize: '1.4em', fontWeight: '700', color: 'var(--md-h2)' },
   { tag: t.heading3, fontSize: '1.22em', fontWeight: '700', color: 'var(--md-h3)' },
   { tag: t.heading4, fontSize: '1.1em', fontWeight: '700', color: 'var(--md-h4)' },
   { tag: t.heading5, fontWeight: '700', color: 'var(--md-h5)' },
@@ -196,13 +210,14 @@ const liveTheme = EditorView.theme({
   '.cm-line': {
     fontVariantLigatures: 'none',
   },
-  '.tok-meta, .cm-formatting, .ͼe': {
+  '.tok-meta, .cm-formatting': {
     color: 'var(--text-faint)',
   },
   // CM6's `layer` extension writes inline `style="z-index: -2"` on
   // `.cm-selectionLayer`, parking selection beneath the per-char
   // backgrounds painted by `t.monospace`. Need `!important` to beat
   // the inline style; 45% alpha keeps glyphs readable underneath.
+  '.cm-selectionLayer': { zIndex: '2 !important', pointerEvents: 'none !important' },
   '.cm-selectionBackground': {
     backgroundColor: 'var(--selection-bg, rgba(56, 139, 253, 0.24)) !important',
     pointerEvents: 'none !important',

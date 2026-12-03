@@ -492,7 +492,7 @@ pub fn authorize(path: &str) -> Result<(), String> {
 //     flush API at all, so the common denominator is to skip it. Worst case
 //     under a power cut is that the rename itself is lost — i.e. the user
 //     keeps the *previous* file intact — never a truncated note.
-//   * The temp name is unique per process (`.{filename}.{pid}-{seq}.tmp`) so
+//   * The temp name is unique and created exclusively, so
 //     two concurrent saves of the same note (or of sibling notes) can never
 //     interleave their temp files. Files that fail mid-flight are removed
 //     best-effort so the vault does not accumulate litter; a leftover temp is
@@ -566,67 +566,93 @@ fn note_path_changes() -> &'static std::sync::RwLock<()> {
     CHANGES.get_or_init(|| std::sync::RwLock::new(()))
 }
 
-fn atomic_write_unlocked(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Returns false when another creator already owns the name. Publish only
+/// after all bytes have reached the temp file, even on a competing request.
+pub(crate) fn create_note_if_absent(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    with_note_write_lock(path, || create_note_unlocked(path, bytes))
+}
+
+fn create_note_unlocked(path: &Path, bytes: &[u8]) -> Result<bool, String> {
+    if path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
+    let tmp = prepare_note_temp(path, bytes)?;
+    match tmp.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.error.to_string()),
+    }
+}
+
+fn prepare_note_temp(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let original_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(path) {
+            Ok(meta) => Some(meta.permissions().mode() & 0o777),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("read file permissions: {e}")),
+        };
+        builder.permissions(fs::Permissions::from_mode(mode.unwrap_or(0o666)));
+        mode
+    };
+    let mut tmp = builder
+        .prefix(".catstep-")
+        .suffix(".tmp")
+        .tempfile_in(dir)
+        .map_err(|e| format!("create temp: {e}"))?;
+    tmp.write_all(bytes)
+        .map_err(|e| format!("write temp: {e}"))?;
+    #[cfg(unix)]
+    if let Some(mode) = original_mode {
+        // Preserve private notes and executable documents across replacement.
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("set file permissions: {e}"))?;
+    }
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("flush temp: {e}"))?;
+    Ok(tmp)
+}
+
+fn resolved_write_target(path: &Path) -> Result<std::borrow::Cow<'_, Path>, String> {
     // Atomic replacement must update the linked file, not replace the symlink
     // node with a disconnected regular file.
-    let resolved = fs::symlink_metadata(path).ok()
-        .filter(|metadata| metadata.file_type().is_symlink())
-        .map(|_| path.canonicalize().map_err(|error| format!("resolve symlink failed: {error}")))
-        .transpose()?;
-    let path = resolved.as_deref().unwrap_or(path);
-
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".to_string());
-    let tmp = path.with_file_name(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        seq
-    ));
-
-    let write_tmp = || -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        // fsync BEFORE rename — see the platform notes above.
-        f.sync_all()?;
-        Ok(())
-        // `f` drops here, releasing the handle before the rename.
-    };
-    if let Err(e) = write_tmp() {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("atomic write failed (temp): {e}"));
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        return path.canonicalize().map(std::borrow::Cow::Owned)
+            .map_err(|error| format!("resolve symlink failed: {error}"));
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("atomic write failed (rename): {e}"));
-    }
+    Ok(std::borrow::Cow::Borrowed(path))
+}
+
+fn atomic_write_unlocked(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let path = resolved_write_target(path)?;
+    prepare_note_temp(&path, bytes)?
+        .persist(&path)
+        .map_err(|e| format!("atomic write failed: {}", e.error))?;
     Ok(())
 }
 
-/// Overwrite `path` with `content` re-encoded to `encoding_label`, keeping
-/// the BOM the original file carried. Companion to `read_text_detected`:
-/// callers that read with detection (frontmatter editor, agent patch) must
-/// write back in the SAME encoding — writing plain UTF-8 here used to
-/// silently transcode a GBK / Big5 archive note the moment one property
-/// changed. Goes through `atomic_write` (temp + fsync + rename) like every
-/// other user-facing overwrite.
-///
-/// Fails loudly when `content` holds characters the target encoding cannot
-/// represent — the caller surfaces that instead of writing U+FFFD litter
-/// into a legacy file.
-pub(crate) fn atomic_write_encoded(
+/// Allow an in-process writer to snapshot and transform the same bytes under
+/// the editor's path lock. A failed snapshot or transform leaves the note intact.
+pub(crate) fn edit_note_bytes<T>(
     path: &Path,
-    content: &str,
-    encoding_label: &str,
-    had_bom: bool,
-) -> Result<(), String> {
-    let bytes = encode_note_text(content, encoding_label, had_bom)?;
-    atomic_write(path, &bytes)
+    edit: impl FnOnce(&[u8]) -> Result<(Vec<u8>, T), String>,
+) -> Result<T, String> {
+    with_note_write_lock(path, || {
+        let original = fs::read(path).map_err(|e| format!("read: {e}"))?;
+        let (bytes, result) = edit(&original)?;
+        atomic_write_unlocked(path, &bytes)?;
+        Ok(result)
+    })
 }
 
 /// encoding_rs deliberately encodes UTF-16 as UTF-8. UTF-16 therefore needs
@@ -767,8 +793,8 @@ pub struct DetectedText {
     /// editor, agent patch) must refuse rather than enshrine mojibake.
     pub content: String,
     /// Encoding label as reported by `encoding_rs` (`"UTF-8"`, `"GBK"`,
-    /// `"Big5"`, `"UTF-16LE"`, ...). Feed it to `atomic_write_encoded` (or
-    /// `Encoding::for_label`) to re-encode in the same encoding.
+    /// `"Big5"`, `"UTF-16LE"`, ...). Feed it to `encode_note_text` to
+    /// re-encode in the same encoding.
     pub encoding: String,
     /// The file carried a BOM; it is stripped from `content`.
     pub had_bom: bool,
@@ -986,42 +1012,45 @@ pub fn write_file_checked_inner(
     expected_content: Option<String>,
     expect_missing: bool,
 ) -> Result<(), String> {
-    with_note_write_lock(Path::new(&path), || {
-    if expect_missing || expected_content.is_some() {
-        match fs::read(&path) {
-            Ok(bytes) => {
-                if expect_missing {
-                    return Err("NOTE_CONFLICT: target was created by another writer".into());
-                }
-                let disk = decode_text_detected(&bytes);
-                if disk.had_errors || Some(disk.content.replace("\r\n", "\n").replace('\r', "\n")) != expected_content {
-                    return Err("NOTE_CONFLICT: file changed after it was read".into());
-                }
+    let file_path = Path::new(&path);
+    with_note_write_lock(file_path, || {
+        if expect_missing {
+            if file_path.try_exists().map_err(|e| format!("read before save failed: {e}"))? {
+                return Err("NOTE_CONFLICT: target was created by another writer".into());
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if !expect_missing {
-                    return Err("NOTE_CONFLICT: target was deleted or moved".into());
-                }
+        } else if let Some(expected) = expected_content {
+            let bytes = fs::read(file_path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => "NOTE_CONFLICT: target was deleted or moved".to_string(),
+                _ => format!("read before save failed: {error}"),
+            })?;
+            let disk = decode_text_detected(&bytes);
+            if disk.had_errors || disk.content.replace("\r\n", "\n").replace('\r', "\n") != expected {
+                return Err("NOTE_CONFLICT: file changed after it was read".into());
             }
-            Err(error) => return Err(format!("read before save failed: {error}")),
         }
-    }
-    let had_bom = had_bom.unwrap_or_else(|| {
-        use std::io::Read;
-        match fs::File::open(&path) {
-            Ok(mut file) => {
-                let mut prefix = [0u8; 3];
-                let count = file.read(&mut prefix).unwrap_or(0);
-                sniff_bom(&prefix[..count]).is_some()
+
+        let had_bom = had_bom.unwrap_or_else(|| {
+            use std::io::Read;
+            match fs::File::open(file_path) {
+                Ok(mut file) => {
+                    let mut prefix = [0u8; 3];
+                    let count = file.read(&mut prefix).unwrap_or(0);
+                    sniff_bom(&prefix[..count]).is_some()
+                }
+                Err(_) => Encoding::for_label(encoding.as_bytes())
+                    .is_some_and(|enc| enc.name().starts_with("UTF-16")),
             }
-            Err(_) => Encoding::for_label(encoding.as_bytes())
-                .is_some_and(|enc| enc.name().starts_with("UTF-16")),
+        });
+        let bytes = encode_note_text(&content, &encoding, had_bom)?;
+        if expect_missing {
+            if !create_note_unlocked(file_path, &bytes)? {
+                return Err("NOTE_CONFLICT: target was created by another writer".into());
+            }
+        } else {
+            atomic_write_unlocked(file_path, &bytes)?;
         }
-    });
-    let bytes = encode_note_text(&content, &encoding, had_bom)?;
-    atomic_write_unlocked(Path::new(&path), &bytes)?;
-    super::watcher::mark_self_write(&path, &bytes);
-    Ok(())
+        super::watcher::mark_self_write(&path, &bytes);
+        Ok(())
     })
 }
 
@@ -1116,8 +1145,19 @@ pub fn copy_file_inner(src: String, dst: String) -> Result<(), String> {
                 .map_err(|e| format!("mkdir failed: {e}"))?;
         }
     }
-    fs::copy(&src, &dst).map_err(|e| format!("copy failed: {e}"))?;
-    Ok(())
+    let destination = Path::new(&dst);
+    with_note_write_lock(destination, || {
+        let target = resolved_write_target(destination)?;
+        let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        // Copy to a sibling, including the source permissions, before publishing.
+        // This also works when the selected asset and destination are the same file.
+        let temp = tempfile::Builder::new().prefix(".catstep-").suffix(".tmp")
+            .tempfile_in(dir).map_err(|e| format!("create copy temp: {e}"))?;
+        fs::copy(&src, temp.path()).map_err(|e| format!("copy failed: {e}"))?;
+        temp.as_file().sync_all().map_err(|e| format!("flush copy: {e}"))?;
+        temp.persist(&target).map_err(|e| format!("publish copy: {}", e.error))?;
+        Ok(())
+    })
 }
 
 /// v3.0 file-tree edit ops — backing the New File / New Folder / Rename /
@@ -1127,15 +1167,16 @@ pub fn copy_file_inner(src: String, dst: String) -> Result<(), String> {
 pub fn fs_create_file(path: String, content: Option<String>) -> Result<(), String> {
     authorize(&path)?;
     let p = Path::new(&path);
-    if p.exists() {
-        return Err(format!("already exists: {path}"));
-    }
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
         }
     }
-    atomic_write(p, content.unwrap_or_default().as_bytes())
+    if create_note_if_absent(p, content.unwrap_or_default().as_bytes())? {
+        Ok(())
+    } else {
+        Err(format!("already exists: {path}"))
+    }
 }
 
 #[tauri::command]
@@ -1245,7 +1286,11 @@ fn fs_rename_unlocked(from: String, to: String) -> Result<(), String> {
     // Any step beyond the primary that fails is logged but non-fatal:
     // the user's file rename succeeded; we don't want to revert it just
     // because the assets folder rename hit a permission edge case.
-    let from_assets = sibling_assets_dir(from_p);
+    let from_assets = if from_p.is_file() {
+        sibling_assets_dir(from_p)
+    } else {
+        None
+    };
     let to_assets = sibling_assets_dir(to_p);
     let stems_differ = from_assets
         .as_ref()
@@ -1801,7 +1846,7 @@ pub async fn update_frontmatter_property(
 ///
 /// Reads through `read_text_detected`, so the command now works on
 /// legacy-encoded (GBK / Big5 / ...) notes instead of failing outright on
-/// `read_to_string`, and writes back through `atomic_write_encoded` in the
+/// `read_to_string`, and writes back through `edit_note_text` in the
 /// encoding the file was FOUND in — the old `atomic_write(.., next.as_bytes())`
 /// silently transcoded such notes to UTF-8 on the first property edit.
 pub fn update_frontmatter_property_inner(
@@ -1809,16 +1854,10 @@ pub fn update_frontmatter_property_inner(
     key: String,
     value: serde_json::Value,
 ) -> Result<String, String> {
-    let det = read_text_detected(Path::new(&path))?;
-    if det.had_errors {
-        return Err(format!(
-            "file is not decodable as {} text; refusing to edit frontmatter to avoid corrupting it",
-            det.encoding
-        ));
-    }
-    let next = set_frontmatter_property_str(&det.content, &key, &value)?;
-    atomic_write_encoded(Path::new(&path), &next, &det.encoding, det.had_bom)?;
-    Ok(next)
+    edit_note_text(Path::new(&path), |content| {
+        Ok((set_frontmatter_property_str(content, &key, &value)?, ()))
+    })
+    .map(|(next, ())| next)
 }
 
 /// Tauri command: surgically delete a frontmatter property on `path` and
@@ -1840,16 +1879,34 @@ pub async fn delete_frontmatter_property(
 /// Inner of `delete_frontmatter_property`, exposed for tests. Same
 /// detected-read / same-encoding-write contract as the update twin.
 pub fn delete_frontmatter_property_inner(path: String, key: String) -> Result<String, String> {
-    let det = read_text_detected(Path::new(&path))?;
-    if det.had_errors {
-        return Err(format!(
-            "file is not decodable as {} text; refusing to edit frontmatter to avoid corrupting it",
-            det.encoding
-        ));
-    }
-    let next = delete_frontmatter_property_str(&det.content, &key)?;
-    atomic_write_encoded(Path::new(&path), &next, &det.encoding, det.had_bom)?;
-    Ok(next)
+    edit_note_text(Path::new(&path), |content| {
+        Ok((delete_frontmatter_property_str(content, &key)?, ()))
+    })
+    .map(|(next, ())| next)
+}
+
+/// Hold the same lock as an editor save for the complete read/modify/write.
+/// An edit to another property or to the note body cannot be lost between
+/// reading the old content and replacing the file.
+pub(crate) fn edit_note_text<T>(
+    path: &Path,
+    edit: impl FnOnce(&str) -> Result<(String, T), String>,
+) -> Result<(String, T), String> {
+    with_note_write_lock(path, || {
+        let original = read_text_detected(path)?;
+        if original.had_errors {
+            return Err(format!(
+                "file is not decodable as {} text",
+                original.encoding
+            ));
+        }
+        let (next, result) = edit(&original.content)?;
+        if next != original.content {
+            let bytes = encode_note_text(&next, &original.encoding, original.had_bom)?;
+            atomic_write_unlocked(path, &bytes)?;
+        }
+        Ok((next, result))
+    })
 }
 
 #[cfg(test)]
@@ -1897,6 +1954,21 @@ mod atomic_write_tests {
         let p = dir.join("fresh.md");
         atomic_write(&p, b"first save").unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"first save");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_keeps_existing_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("private.md");
+        fs::write(&p, b"draft").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write(&p, b"revision").unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     #[test]

@@ -55,6 +55,7 @@ schemars = "1"
 
 # Markdown / text scanning
 walkdir = "2"
+tempfile = "3.27"
 regex-lite = "0.1"
 once_cell = "1"
 

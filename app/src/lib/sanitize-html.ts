@@ -206,7 +206,7 @@ const GLOBAL_ATTRS = new Set<string>(['class', 'dir', 'id', 'lang', 'style', 'ti
 /** Attributes allowed in addition to the global set, keyed by tag name. */
 const TAG_ATTRS: Record<string, Set<string>> = {
   a: new Set(['href', 'rel', 'target']),
-  img: new Set(['alt', 'decoding', 'height', 'loading', 'src', 'srcset', 'width']),
+  img: new Set(['align', 'alt', 'decoding', 'height', 'loading', 'src', 'srcset', 'width']),
   source: new Set([
     'alt',
     'decoding',
@@ -220,13 +220,23 @@ const TAG_ATTRS: Record<string, Set<string>> = {
     'width',
   ]),
   details: new Set(['open']),
+  ol: new Set(['reversed', 'start', 'type']),
+  li: new Set(['value']),
+  p: new Set(['align']),
+  div: new Set(['align']),
+  h1: new Set(['align']),
+  h2: new Set(['align']),
+  h3: new Set(['align']),
+  h4: new Set(['align']),
+  h5: new Set(['align']),
+  h6: new Set(['align']),
   th: new Set(['align', 'colspan', 'rowspan', 'width']),
   td: new Set(['align', 'colspan', 'rowspan', 'width']),
   col: new Set(['align', 'span', 'width']),
   colgroup: new Set(['align', 'span', 'width']),
   input: new Set(['checked', 'disabled', 'type']),
-  video: new Set(['controls', 'height', 'poster', 'preload', 'width']),
-  audio: new Set(['controls', 'preload']),
+  video: new Set(['autoplay', 'controls', 'height', 'loop', 'muted', 'playsinline', 'poster', 'preload', 'src', 'width']),
+  audio: new Set(['autoplay', 'controls', 'loop', 'muted', 'preload', 'src']),
 };
 
 /** Attributes whose value is a URL and therefore needs scheme validation. */
@@ -234,6 +244,7 @@ const URL_ATTRS = new Set(['href', 'poster', 'src', 'srcset']);
 
 /** Properties kept inside a `style` attribute. */
 const STYLE_PROPS = new Set<string>([
+  'align-items',
   'aspect-ratio',
   'background',
   'background-color',
@@ -264,7 +275,6 @@ const STYLE_PROPS = new Set<string>([
   'border-top-style',
   'border-top-width',
   'border-width',
-  'bottom',
   'box-shadow',
   'box-sizing',
   'clear',
@@ -272,8 +282,10 @@ const STYLE_PROPS = new Set<string>([
   'display',
   'flex',
   'flex-basis',
+  'flex-direction',
   'flex-grow',
   'flex-shrink',
+  'flex-wrap',
   'float',
   'font',
   'font-family',
@@ -282,9 +294,7 @@ const STYLE_PROPS = new Set<string>([
   'font-weight',
   'gap',
   'height',
-  'inset',
   'justify-content',
-  'left',
   'letter-spacing',
   'line-height',
   'list-style',
@@ -310,14 +320,11 @@ const STYLE_PROPS = new Set<string>([
   'padding-left',
   'padding-right',
   'padding-top',
-  'position',
-  'right',
   'table-layout',
   'text-align',
   'text-decoration',
   'text-indent',
   'text-transform',
-  'top',
   'transform',
   'transform-origin',
   'vertical-align',
@@ -326,12 +333,11 @@ const STYLE_PROPS = new Set<string>([
   'width',
   'word-break',
   'word-spacing',
-  'z-index',
   'zoom',
 ]);
 
 /** Value patterns that invalidate an entire `style` attribute. */
-const UNSAFE_STYLE_VALUE = /(url\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|\\|<\s*\/?\s*(script|style))/i;
+const UNSAFE_STYLE_VALUE = /(url\s*\(|image-set\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|@import|\\|<\s*\/?\s*(script|style))/i;
 
 // ---------------------------------------------------------------------------
 // Small helpers
@@ -416,6 +422,11 @@ export function isSafeUrl(raw: string): boolean {
   const probe = decoded.replace(CONTROL_CHARS, '').trim();
   if (!probe) return true; // empty href/src — harmless, keep as-is
 
+  // Windows drive-letter local paths (e.g. `C:/Users/...` or `D:\img\a.png`)
+  // are resolved downstream by `rewriteImageUrls()` / `rewriteLinkUrls()`;
+  // do not mistake the drive letter for an unsafe URL scheme.
+  if (/^[a-zA-Z]:[\\/]/.test(probe)) return true;
+
   if (DATA_IMAGE_RE.test(probe)) return true;
   if (/^data:/i.test(probe)) return false;
 
@@ -489,7 +500,10 @@ function parseTag(html: string, start: number): ParsedTag | null {
   }
 
   const end = findTagEnd(html, start);
-  const body = html.slice(i, end);
+  // `findTagEnd` returns the index *after* `>`, so strip the closing `>` before
+  // checking for self-closing `/>` (otherwise `/\/\s*$/` always sees `>` and returns false).
+  const innerEnd = end > i && html[end - 1] === '>' ? end - 1 : end;
+  const body = html.slice(i, innerEnd);
   const selfClosing = /\/\s*$/.test(body);
   const attrsRaw = selfClosing ? body.replace(/\/\s*$/, '') : body;
   return { kind, name, attrsRaw, selfClosing, end };
@@ -643,6 +657,12 @@ function serializeAttrs(tag: string, attrs: RawAttr[]): string {
         continue;
       }
       if (!isSafeUrl(value)) continue;
+      // data:image/svg+xml is valid on <img src>, but executable when navigated
+      // via <a href> (especially in exported standalone HTML).
+      if (name === 'href') {
+        const probe = decodeEntities(String(value)).replace(CONTROL_CHARS, '').trim();
+        if (/^data:image\/svg\+xml\b/i.test(probe)) continue;
+      }
     }
 
     if (name === 'style') {

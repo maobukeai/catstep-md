@@ -231,3 +231,53 @@ fn atomic_save_preserves_file_symlink_and_updates_its_target() {
         .is_symlink());
     assert_eq!(fs::read_to_string(target).unwrap(), "edited");
 }
+
+#[test]
+fn concurrent_property_edits_preserve_all_keys_and_body() {
+    use app_lib::commands::update_frontmatter_property_inner;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir
+        .path()
+        .join("concurrent.md")
+        .to_string_lossy()
+        .into_owned();
+    std::fs::write(&path, "# Body\n").unwrap();
+    let start = Barrier::new(8);
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let path = path.clone();
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                update_frontmatter_property_inner(path, format!("key{i}"), serde_json::json!(i))
+                    .unwrap();
+            });
+        }
+    });
+    let raw = std::fs::read_to_string(path).unwrap();
+    assert!(raw.ends_with("# Body\n"));
+    for i in 0..8 {
+        assert!(raw.contains(&format!("key{i}: {i}")));
+    }
+}
+
+#[test]
+fn renaming_a_folder_keeps_attachments_of_a_same_named_note() {
+    let dir = tempfile::tempdir().unwrap();
+    app_lib::commands::path_guard::approve_from_os_drop(dir.path());
+    let folder = dir.path().join("draft");
+    fs::create_dir(&folder).unwrap();
+    fs::write(
+        dir.path().join("draft.md"),
+        "![photo](draft.assets/photo.png)",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("draft.assets")).unwrap();
+    app_lib::commands::fs_rename(
+        folder.to_string_lossy().into_owned(),
+        dir.path().join("archive").to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    assert!(dir.path().join("draft.assets").is_dir());
+    assert!(!dir.path().join("archive.assets").exists());
+}

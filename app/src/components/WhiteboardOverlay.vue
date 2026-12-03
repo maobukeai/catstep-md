@@ -25,12 +25,13 @@ export const WHITEBOARD_OPEN_EVENT = 'solomd:whiteboard-open';
  * sync. Esc closes.
  */
 
-import { onMounted, onBeforeUnmount, ref } from 'vue';
+import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue';
 import { useI18n } from '../i18n';
 import { useSettingsStore } from '../stores/settings';
 import { useTabsStore } from '../stores/tabs';
 import { replaceBoardSnapshot, type BoardThemeTokens } from '../lib/tldraw-board';
 import type { BoardHandle } from '../lib/tldraw-runtime';
+import type { EditorFlushDetail } from '../lib/editor-flush';
 
 
 const { t } = useI18n();
@@ -39,13 +40,14 @@ const tabs = useTabsStore();
 
 const open = ref(false);
 const loading = ref(false);
+const loadFailed = ref(false);
 const surface = ref<HTMLDivElement | null>(null);
 let handle: BoardHandle | null = null;
 let current: WhiteboardOpenDetail | null = null;
 // Bumped on every open/close so a slow async mount that resolves after the
 // overlay was re-opened (or closed) tears itself down instead of leaking a
 // second tldraw React root onto the surface.
-let mountToken = 0;
+const mountToken = ref(0);
 
 function theme(): BoardThemeTokens {
   return {
@@ -69,26 +71,29 @@ async function onOpen(e: Event) {
   current = detail;
   open.value = true;
   loading.value = true;
-  const token = ++mountToken;
+  loadFailed.value = false;
+  const token = ++mountToken.value;
   // Wait a tick so the surface div renders, then mount the board.
-  await Promise.resolve();
+  await nextTick();
   requestAnimationFrame(async () => {
-    if (token !== mountToken || !surface.value || !current) return;
+    if (token !== mountToken.value || !surface.value) return;
+    const target = surface.value;
     try {
       const { mountBoard } = await import('../lib/tldraw-runtime');
-      const mounted = await mountBoard(surface.value, {
-        snapshot: current.snapshot,
+      if (token !== mountToken.value) return;
+      const mounted = await mountBoard(target, {
+        snapshot: detail.snapshot,
         theme: theme(),
         onSnapshotChange: (snapshotJson) => {
-          if (!current) return;
-          const tab = tabs.tabs.find((x) => x.id === current!.tabId);
+          if (token !== mountToken.value) return;
+          const tab = tabs.tabs.find((x) => x.id === detail.tabId);
           if (!tab) return;
-          const next = replaceBoardSnapshot(tab.content || '', current.boardId, snapshotJson);
-          if (next !== tab.content) tabs.setContent(current.tabId, next);
+          const next = replaceBoardSnapshot(tab.content || '', detail.boardId, snapshotJson);
+          if (next !== tab.content) tabs.setContent(tab.id, next);
         },
       });
       // The overlay was closed / re-opened while tldraw was loading — discard.
-      if (token !== mountToken) {
+      if (token !== mountToken.value) {
         try {
           mounted.destroy();
         } catch {
@@ -98,24 +103,29 @@ async function onOpen(e: Event) {
       }
       handle = mounted;
     } catch {
-      /* mount failed (corrupt snapshot / dep) — leave the empty surface */
+      if (token === mountToken.value) loadFailed.value = true;
     } finally {
-      if (token === mountToken) loading.value = false;
+      if (token === mountToken.value) loading.value = false;
     }
   });
 }
 
 function close() {
-  mountToken++;
-  open.value = false;
-  loading.value = false;
-  current = null;
   try {
     handle?.destroy();
   } catch {
     /* already gone */
   }
   handle = null;
+  mountToken.value++;
+  open.value = false;
+  loading.value = false;
+  current = null;
+}
+
+function onFlush(e: Event) {
+  const { tabId } = (e as CustomEvent<EditorFlushDetail>).detail;
+  if (!tabId || current?.tabId === tabId) handle?.flushPending();
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -126,11 +136,13 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  window.addEventListener('solomd:flush-content-sync', onFlush);
   window.addEventListener(WHITEBOARD_OPEN_EVENT, onOpen);
   window.addEventListener('keydown', onKeydown);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('solomd:flush-content-sync', onFlush);
   window.removeEventListener(WHITEBOARD_OPEN_EVENT, onOpen);
   window.removeEventListener('keydown', onKeydown);
   close();
@@ -145,16 +157,19 @@ onBeforeUnmount(() => {
         {{ t('whiteboard.closeFull') }}
       </button>
     </div>
-    <div ref="surface" class="wb-overlay__surface">
+    <div class="wb-overlay__surface">
+      <div :key="mountToken" ref="surface" class="wb-overlay__canvas"></div>
       <div v-if="loading" class="wb-overlay__loading">
         <span class="wb-overlay__spinner" aria-hidden="true"></span>
         <span>{{ t('whiteboard.loading') }}</span>
       </div>
+      <div v-else-if="loadFailed" role="alert" class="wb-overlay__loading">{{ t('whiteboard.loadFailed') }}</div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.wb-overlay__canvas { position: absolute; inset: 0; }
 .wb-overlay {
   position: fixed;
   inset: 0;

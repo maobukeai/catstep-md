@@ -58,17 +58,30 @@ function settingsAreReady(s: ClipperSettings): boolean {
   return Boolean(s.endpoint && s.endpoint.trim() && s.token && s.token.trim());
 }
 
-function joinUrl(base: string, suffix: string): string {
-  const b = base.replace(/\/+$/, '');
-  const s = suffix.replace(/^\/+/, '');
-  return `${b}/${s}`;
+function captureUrl(base: string, suffix: string): string | undefined {
+  try {
+    const url = new URL(base);
+    if (url.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(url.hostname)
+      || url.username || url.password || url.search || url.hash) return;
+    // The desktop's Copy button includes /capture. Also accept the base URL
+    // entered by existing users, including any local proxy prefix.
+    url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/capture$/, '') + suffix;
+    return url.href;
+  } catch {
+    return undefined;
+  }
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+const invalidEndpoint: CaptureFailure = {
+  ok: false, kind: 'not_configured', message: 'Use an HTTP endpoint on localhost or 127.0.0.1.',
+};
+
+async function fetchWithTimeout(url: string, init: RequestInit) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: ctl.signal });
+    const res = await fetch(url, { ...init, signal: ctl.signal, redirect: 'error' });
+    return { res, text: await res.text() };
   } finally {
     clearTimeout(timer);
   }
@@ -86,8 +99,7 @@ function classify(httpStatus: number, body: { error?: string } | null): CaptureE
 }
 
 /**
- * Fire a capture POST. Retries once on transient network errors before
- * giving up.
+ * Send a non-idempotent capture POST once.
  */
 export async function postCapture(
   settings: ClipperSettings,
@@ -100,68 +112,49 @@ export async function postCapture(
       message: 'endpoint URL or token not configured',
     };
   }
-  // Build the inbox-prefixed sub-folder if the user set one. The server
-  // accepts the bare filename + writes into <workspace>/<inbox_folder>/<file>;
-  // we prepend a sub-folder by inlining it into the YAML — but the v2.4
-  // endpoint doesn't yet take a sub-folder hint, so we just append it to
-  // the title via a `path:` front-matter line that Catstep MD's inbox triage
-  // reads. (Right now the server stores at the inbox root; sub-folder
-  // routing is roadmap.)
-  // → keep payload as-is for forward compat; document in README.
-
-  const url = joinUrl(settings.endpoint, '/capture');
+  const url = captureUrl(settings.endpoint, '/capture');
+  if (!url) return invalidEndpoint;
   const body = JSON.stringify({
     title: payload.title,
     content: payload.content,
     url: payload.url,
     tags: payload.tags,
     inbox: payload.inbox ?? true,
+    subfolder: settings.subfolder.trim() || undefined,
   });
 
-  let attempt = 0;
-  // Single-retry loop. The server is loopback-only, so if it doesn't answer
-  // on attempt 1 the user almost certainly has the endpoint disabled — the
-  // retry is for the rare race where a tab woke up before the listener did.
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    attempt += 1;
+  // A dropped response can follow a successful write. Reposting would create a second note.
+  try {
+    const { res, text } = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${settings.token}`,
+      },
+      body,
+    });
+    let parsed: { ok?: boolean; path?: string; error?: string } | null = null;
     try {
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${settings.token}`,
-        },
-        body,
-      });
-      const text = await res.text();
-      let parsed: { ok?: boolean; path?: string; error?: string } | null = null;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = null;
-      }
-      if (res.ok && parsed?.ok && parsed.path) {
-        return { ok: true, path: parsed.path };
-      }
-      const kind = classify(res.status, parsed);
-      const message = parsed?.error ?? `HTTP ${res.status}`;
-      return { ok: false, kind, message };
-    } catch (e) {
-      const isAbort = e instanceof DOMException && e.name === 'AbortError';
-      if (isAbort) {
-        return { ok: false, kind: 'timeout', message: 'timeout' };
-      }
-      if (attempt >= 2) {
-        return {
-          ok: false,
-          kind: 'endpoint_down',
-          message: e instanceof Error ? e.message : String(e),
-        };
-      }
-      // Tiny backoff, then retry once.
-      await new Promise((r) => setTimeout(r, 250));
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
     }
+    if (res.ok && parsed?.ok && parsed.path) {
+      return { ok: true, path: parsed.path };
+    }
+    const kind = classify(res.status, parsed);
+    const message = parsed?.error ?? `HTTP ${res.status}`;
+    return { ok: false, kind, message };
+  } catch (e) {
+    const isAbort = e instanceof DOMException && e.name === 'AbortError';
+    if (isAbort) {
+      return { ok: false, kind: 'timeout', message: 'timeout' };
+    }
+    return {
+      ok: false,
+      kind: 'endpoint_down',
+      message: e instanceof Error ? e.message : String(e),
+    };
   }
 }
 
@@ -172,13 +165,13 @@ export async function getHealth(
   if (!settingsAreReady(settings)) {
     return { ok: false, kind: 'not_configured', message: 'endpoint URL or token not configured' };
   }
-  const url = joinUrl(settings.endpoint, '/capture/health');
+  const url = captureUrl(settings.endpoint, '/capture/health');
+  if (!url) return invalidEndpoint;
   try {
-    const res = await fetchWithTimeout(url, {
+    const { res, text } = await fetchWithTimeout(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${settings.token}` },
     });
-    const text = await res.text();
     let parsed: HealthResponse | { error?: string } | null = null;
     try {
       parsed = JSON.parse(text);

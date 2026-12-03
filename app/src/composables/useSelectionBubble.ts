@@ -157,7 +157,7 @@ export function useSelectionBubble(options: UseSelectionBubbleOptions) {
     const elRect = el.getBoundingClientRect();
     const caret = el.selectionStart ?? 0;
     const lineNum = el.value.slice(0, caret).split('\n').length;
-    const tops = options.plainLineTops.value;
+    const tops = options.plainLiveEnabled() ? null : options.plainLineTops.value;
     const lineY =
       tops && lineNum <= tops.length
         ? tops[lineNum - 1]

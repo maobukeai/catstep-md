@@ -1,0 +1,96 @@
+<script type="module" is:inline>
+
+  const zh = document.documentElement.lang.startsWith('zh');
+
+  // ---- Parse URL ---------------------------------------------------------
+  const params = new URLSearchParams(window.location.search);
+  const repo = (params.get('repo') || '').trim();
+  const path = (params.get('path') || '').trim();
+  const branch = (params.get('branch') || 'main').trim();
+
+  const loading = document.getElementById('share-loading');
+  const errorEl = document.getElementById('share-error');
+  const content = document.getElementById('share-content');
+  const toolbar = document.getElementById('share-toolbar');
+  const repoLabel = document.getElementById('share-repo-label');
+  const sourceLink = document.getElementById('share-source');
+  const footer = document.getElementById('share-footer');
+
+  function fail(msg) {
+    loading.hidden = true;
+    errorEl.hidden = false;
+    errorEl.textContent = msg;
+  }
+
+  // ---- Validate ----------------------------------------------------------
+  // owner/name is two segments of [A-Za-z0-9._-]. Path is anything but ".."
+  // segments. We don't ship a full URL validator; this is just a guard
+  // against obviously bogus links pasted into the address bar.
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+    fail(zh ? '链接无效：缺少或不合法的仓库参数（?repo=owner/name）。' : 'Invalid share link: missing or malformed repo (?repo=owner/name).');
+  } else if (!path || path.split('/').some((seg) => seg === '..')) {
+    fail(zh ? '链接无效：缺少或不安全的文件路径。' : 'Invalid share link: missing or unsafe path.');
+  } else {
+    // Encode each path segment but keep the slashes — branch names may
+    // contain `/` (e.g. `feature/foo`, `release/v1`) and a single
+    // encodeURIComponent on the whole branch would turn them into %2F
+    // and 404 the request.
+    const encodeRefOrPath = (s) =>
+      s.split('/').map(encodeURIComponent).join('/');
+    const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeRefOrPath(branch)}/${encodeRefOrPath(path)}`;
+    const ghUrl = `https://github.com/${repo}/blob/${encodeRefOrPath(branch)}/${encodeRefOrPath(path)}`;
+    repoLabel.textContent = `${repo}/${path}`;
+    sourceLink.href = ghUrl;
+
+    fetch(rawUrl)
+      .then((res) => {
+        if (res.status === 404) {
+          throw new Error(
+            zh ? '没找到这篇笔记。仓库可能是私有的，或者文件路径有误。' : 'Note not found. The repository may be private (this share page only works for public repos) or the file path is wrong.',
+          );
+        }
+        if (!res.ok) throw new Error(zh ? `GitHub 返回 HTTP ${res.status}。` : `GitHub returned HTTP ${res.status}.`);
+        return res.text();
+      })
+      .then(async (md) => {
+        const [{ marked }, { default: DOMPurify }] = await Promise.all([
+          import('https://cdn.jsdelivr.net/npm/marked@13.0.3/lib/marked.esm.js'),
+          import('https://cdn.jsdelivr.net/npm/dompurify@3.1.6/+esm'),
+        ]);
+        // Strip YAML front matter so it doesn't render as a horizontal rule.
+        const stripped = md.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+        const html = marked.parse(stripped, { gfm: true, breaks: true });
+        // DOMPurify default config drops <script>, javascript: URLs, on*
+        // event handlers — i.e. exactly the XSS vectors a malicious .md
+        // could try to ride through us.
+        const safe = DOMPurify.sanitize(html, {
+          // Allow class/id so themed <pre><code class="language-rust"> still works.
+          ADD_ATTR: ['class', 'id'],
+        });
+        // Resolve note-relative links against the source file, including
+        // attachments kept beside the Markdown file in its repository.
+        const fragment = document.createElement('template');
+        fragment.innerHTML = safe;
+        for (const el of fragment.content.querySelectorAll('a[href], img[src]')) {
+          const image = el.tagName === 'IMG';
+          const attr = image ? 'src' : 'href';
+          const ref = el.getAttribute(attr);
+          if (!ref || /^(?:#|[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
+          const fileUrl = image ? rawUrl : ghUrl;
+          const repoRoot = image
+            ? `https://raw.githubusercontent.com/${repo}/${encodeRefOrPath(branch)}/`
+            : `https://github.com/${repo}/blob/${encodeRefOrPath(branch)}/`;
+          const target = ref.startsWith('/') ? new URL('.' + ref, repoRoot) : new URL(ref, fileUrl);
+          if (target.protocol === 'https:') el.setAttribute(attr, target.href);
+        }
+        content.replaceChildren(fragment.content);
+        loading.hidden = true;
+        toolbar.hidden = false;
+        footer.hidden = false;
+        // Title from first h1, falls back to file name.
+        const h1 = content.querySelector('h1');
+        document.title = `${h1?.textContent || path} · ${zh ? '猫步 MD' : 'Catstep MD'}`;
+      })
+      .catch((e) => fail(String(e?.message || e)));
+  }
+</script>

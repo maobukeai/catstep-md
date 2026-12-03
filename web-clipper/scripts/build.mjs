@@ -25,7 +25,7 @@ import { build as esbuild } from 'esbuild';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
@@ -73,6 +73,7 @@ async function buildOne(target /* 'chrome' | 'firefox' */) {
   }
 
   // 2. Static assets.
+  copyFileSync(join(SRC, 'preview.js'), join(outDir, 'preview.js'));
   copyFileSync(join(SRC, 'popup.html'), join(outDir, 'popup.html'));
   copyFileSync(join(SRC, 'options.html'), join(outDir, 'options.html'));
   copyFileSync(join(SRC, 'popup.css'), join(outDir, 'popup.css'));
@@ -103,29 +104,18 @@ async function buildOne(target /* 'chrome' | 'firefox' */) {
 }
 
 async function buildSourceZip() {
-  // Mozilla Add-on Reviewer needs reproducible source. Pack the whole
-  // web-clipper/ except node_modules + dist so reviewers can rebuild.
+  // Package the inputs used by this build, including local source changes.
   const zipPath = join(DIST, 'source.zip');
+  const inputs = [
+    'src', 'scripts', 'test/fixtures', 'test/live-driver-entry.ts', 'LICENSE', 'README.md',
+    'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'tsconfig.json',
+    'manifest.chrome.json', 'manifest.firefox.json',
+  ];
   rmSync(zipPath, { force: true });
   if (process.platform === 'win32') {
-    try {
-      execSync(`git archive -o "${zipPath}" HEAD:web-clipper/`, { cwd: ROOT, stdio: 'inherit' });
-    } catch (e) {
-      console.warn('[source] git archive failed, skipping source.zip on Windows', e.message);
-    }
+    execFileSync('tar.exe', ['-a', '-cf', zipPath, ...inputs], { cwd: ROOT, stdio: 'inherit' });
   } else {
-    execSync(
-      [
-        'find . \\(',
-        '-path ./node_modules -o',
-        '-path ./dist -o',
-        '-path ./dist-tsc -o',
-        '-path ./test/.tmp',
-        '\\) -prune -o -type f -print',
-        `| zip -q -@ ${JSON.stringify(zipPath)}`,
-      ].join(' '),
-      { cwd: ROOT, stdio: 'inherit', shell: '/bin/bash' },
-    );
+    execFileSync('zip', ['-q', '-r', zipPath, ...inputs], { cwd: ROOT, stdio: 'inherit' });
   }
   console.log(`[source] ok → ${zipPath}`);
 }

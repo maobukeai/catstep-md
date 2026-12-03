@@ -30,12 +30,39 @@ export function frozenDuringComposition(
   return current.map(update.changes);
 }
 
-let imeComposing = false;
-let imeFreezeActive = false;
-let imeIdleTimer: ReturnType<typeof setTimeout> | null = null;
-let imeOwner: EditorView | null = null;
+interface ImeViewState {
+  composing: boolean;
+  freezeActive: boolean;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const viewStates = new WeakMap<object, ImeViewState>();
+const activeComposing = new Set<object>();
+const activeFreeze = new Set<object>();
 const isWindowsImeHost =
   typeof navigator !== 'undefined' && /Win/i.test(navigator.platform);
+
+function getOrCreateViewState(view: object): ImeViewState {
+  let st = viewStates.get(view);
+  if (!st) {
+    st = { composing: false, freezeActive: false, idleTimer: null };
+    viewStates.set(view, st);
+  }
+  return st;
+}
+
+function clearViewState(view: object): void {
+  const st = viewStates.get(view);
+  if (!st) return;
+  st.composing = false;
+  st.freezeActive = false;
+  if (st.idleTimer) {
+    clearTimeout(st.idleTimer);
+    st.idleTimer = null;
+  }
+  activeComposing.delete(view);
+  activeFreeze.delete(view);
+}
 
 export const imeSafeFlushEffect = StateEffect.define<void>();
 
@@ -43,18 +70,33 @@ export const imeSafeFlushEffect = StateEffect.define<void>();
  * period, but must never tear down DOM owned by an active composition. The
  * caller dispatches this effect together with its reveal selection. */
 export function prepareImeSafeReveal(view: Pick<EditorView, 'composing'>): StateEffect<void> | null {
-  if (imeComposing || view.composing) return null;
-  imeFreezeActive = false;
-  imeOwner = null;
-  if (imeIdleTimer) {
-    clearTimeout(imeIdleTimer);
-    imeIdleTimer = null;
+  if (view.composing || activeComposing.size > 0) return null;
+  const st = viewStates.get(view as object);
+  if (st) {
+    st.freezeActive = false;
+    if (st.idleTimer) {
+      clearTimeout(st.idleTimer);
+      st.idleTimer = null;
+    }
+    activeFreeze.delete(view as object);
+  } else {
+    for (const v of activeFreeze) {
+      const vst = viewStates.get(v);
+      if (vst) {
+        vst.freezeActive = false;
+        if (vst.idleTimer) {
+          clearTimeout(vst.idleTimer);
+          vst.idleTimer = null;
+        }
+      }
+    }
+    activeFreeze.clear();
   }
   return imeSafeFlushEffect.of();
 }
 
 export function isImeComposingActive(): boolean {
-  return imeComposing || imeFreezeActive;
+  return activeComposing.size > 0 || activeFreeze.size > 0;
 }
 
 /**
@@ -66,7 +108,11 @@ export function isImeComposingActive(): boolean {
  * window where a decoration rebuild can still sneak through.
  */
 export function isImeComposing(update: ViewUpdate): boolean {
-  return update.view.composing || imeComposing || imeFreezeActive;
+  const st = viewStates.get(update.view as object);
+  if (st) {
+    return update.view.composing || st.composing || st.freezeActive;
+  }
+  return update.view.composing || activeComposing.size > 0 || activeFreeze.size > 0;
 }
 
 export function isImeSafeFlushTransaction(tr: Transaction): boolean {
@@ -74,16 +120,19 @@ export function isImeSafeFlushTransaction(tr: Transaction): boolean {
 }
 
 function holdImeFreeze(view: EditorView, composing: boolean) {
-  imeOwner = view;
-  imeComposing = composing;
+  const st = getOrCreateViewState(view);
+  st.composing = composing;
+  if (composing) activeComposing.add(view);
+  else activeComposing.delete(view);
   if (!isWindowsImeHost) return;
-  imeFreezeActive = true;
-  if (imeIdleTimer) clearTimeout(imeIdleTimer);
-  imeIdleTimer = setTimeout(() => {
-    imeIdleTimer = null;
-    if (imeComposing) return;
-    imeFreezeActive = false;
-    imeOwner = null;
+  st.freezeActive = true;
+  activeFreeze.add(view);
+  if (st.idleTimer) clearTimeout(st.idleTimer);
+  st.idleTimer = setTimeout(() => {
+    st.idleTimer = null;
+    if (st.composing) return;
+    st.freezeActive = false;
+    activeFreeze.delete(view);
     view.dispatch({ effects: imeSafeFlushEffect.of() });
   }, composing ? 240 : 180);
 }
@@ -118,13 +167,33 @@ export function imeCompositionGuard(): Extension {
         return false;
       },
       compositionend(_event, view) {
-        imeComposing = false;
+        const st = getOrCreateViewState(view);
+        st.composing = false;
+        activeComposing.delete(view);
         holdImeFreeze(view, false);
         return false;
       },
       compositioncancel(_event, view) {
-        imeComposing = false;
+        const st = getOrCreateViewState(view);
+        st.composing = false;
+        activeComposing.delete(view);
         holdImeFreeze(view, false);
+        return false;
+      },
+      blur(_event, view) {
+        const hadFreeze = activeComposing.has(view) || activeFreeze.has(view);
+        clearViewState(view);
+        if (hadFreeze) {
+          view.dispatch({ effects: imeSafeFlushEffect.of() });
+        }
+        return false;
+      },
+      focusout(_event, view) {
+        const hadFreeze = activeComposing.has(view) || activeFreeze.has(view);
+        clearViewState(view);
+        if (hadFreeze) {
+          view.dispatch({ effects: imeSafeFlushEffect.of() });
+        }
         return false;
       },
     }),
@@ -132,15 +201,7 @@ export function imeCompositionGuard(): Extension {
       view: EditorView;
       constructor(view: EditorView) { this.view = view; }
       destroy() {
-        // Native WebViews may omit compositionend when setState/unmount
-        // tears down their input DOM. Do not strand the next editor behind
-        // that old flag, or release a different pane's active composition.
-        if (imeOwner !== this.view) return;
-        imeOwner = null;
-        imeComposing = false;
-        imeFreezeActive = false;
-        if (imeIdleTimer) clearTimeout(imeIdleTimer);
-        imeIdleTimer = null;
+        clearViewState(this.view);
       }
     }),
   ];
@@ -155,6 +216,6 @@ export function frozenFieldDuringComposition(
   tr: Transaction,
   current: DecorationSet,
 ): DecorationSet | null {
-  if (!imeComposing && !imeFreezeActive) return null;
+  if (activeComposing.size === 0 && activeFreeze.size === 0) return null;
   return current.map(tr.changes);
 }

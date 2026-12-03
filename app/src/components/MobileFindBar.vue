@@ -52,9 +52,7 @@ function dispatchSearch() {
   );
 }
 
-function onInput() {
-  dispatchSearch();
-}
+watch(query, dispatchSearch, { flush: 'sync' });
 
 function onNext() {
   if (stats.value.total === 0) return;
@@ -80,24 +78,28 @@ function onPrev() {
 
 function onClear() {
   query.value = '';
-  dispatchSearch();
   nextTick(() => {
     inputRef.value?.focus();
   });
 }
 
 function onClose() {
-  window.dispatchEvent(
-    new CustomEvent('solomd:mobile-find-action', {
-      detail: {
-        action: 'close',
-      },
-    }),
-  );
   if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
     document.activeElement.blur();
   }
   emit('close');
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    onClose();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    if (event.shiftKey) onPrev();
+    else onNext();
+  }
 }
 
 watch(
@@ -105,7 +107,6 @@ watch(
   (newVal) => {
     if (newVal !== undefined && newVal !== query.value) {
       query.value = newVal;
-      dispatchSearch();
     }
   },
 );
@@ -150,10 +151,7 @@ onBeforeUnmount(() => {
         autocorrect="off"
         autocapitalize="off"
         spellcheck="false"
-        @input="onInput"
-        @keydown.enter.exact.prevent="onNext"
-        @keydown.enter.shift.prevent="onPrev"
-        @keydown.esc.prevent="onClose"
+        @keydown="onKeydown"
       />
 
       <!-- Clear button (shown when query is non-empty) -->
@@ -161,7 +159,7 @@ onBeforeUnmount(() => {
         v-if="query"
         type="button"
         class="mobile-find-bar__clear-btn"
-        :title="t('common.close') || '清空'"
+        :title="t('settings.clear')"
         @pointerdown.prevent
         @click="onClear"
       >

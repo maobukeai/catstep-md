@@ -12,11 +12,11 @@
 
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use regex_lite::Regex;
@@ -138,10 +138,9 @@ static STATE: Lazy<RwLock<State>> = Lazy::new(|| {
     })
 });
 
-/// Channel used to debounce raw notify events before re-scanning a file.
-/// Keep one global for the whole app; a single workspace at a time is fine.
-static PENDING: Lazy<Mutex<HashMap<PathBuf, SystemTime>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+// A full scan and a batch of watcher updates must not publish over each other
+// or persist another workspace's entries under the wrong cache key.
+static INDEX_UPDATE: Mutex<()> = Mutex::new(());
 
 // ---------------------------------------------------------------------------
 // Tauri commands
@@ -168,6 +167,7 @@ pub async fn workspace_index_init(app: AppHandle, folder: String) -> Result<usiz
 }
 
 fn workspace_index_init_inner(app: AppHandle, folder: String) -> Result<usize, String> {
+    let _update = INDEX_UPDATE.lock().map_err(|e| e.to_string())?;
     let root = PathBuf::from(&folder);
     if !root.is_dir() {
         return Err(format!("not a directory: {folder}"));
@@ -236,12 +236,9 @@ fn workspace_index_init_inner(app: AppHandle, folder: String) -> Result<usize, S
         }
     }
 
-    // Full scan (this also corrects any drift from cache).
+    // Queue changes even during the initial walk.
+    let watcher = make_watcher(app.clone(), root.clone())?;
     scan_into(&root)?;
-
-    // Set up watcher.
-    let app_for_watch = app.clone();
-    let watcher = make_watcher(app_for_watch, root.clone())?;
     {
         let mut s = STATE.write().map_err(|e| e.to_string())?;
         s._watcher = Some(watcher);
@@ -257,26 +254,47 @@ fn workspace_index_init_inner(app: AppHandle, folder: String) -> Result<usize, S
 pub fn workspace_index_files() -> Result<Vec<IndexEntry>, String> {
     let s = STATE.read().map_err(|e| e.to_string())?;
     let mut v: Vec<IndexEntry> = s.entries.values().cloned().collect();
-    v.sort_by_key(|a| a.name.to_lowercase());
+    v.sort_by_cached_key(|a| a.name.to_lowercase());
     Ok(v)
 }
 
 #[tauri::command]
-pub fn workspace_index_backlinks(target: String) -> Result<Vec<BacklinkRef>, String> {
+pub async fn workspace_index_backlinks(target: String) -> Result<Vec<BacklinkRef>, String> {
+    tauri::async_runtime::spawn_blocking(move || backlinks_inner(target))
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+fn backlinks_inner(target: String) -> Result<Vec<BacklinkRef>, String> {
     let s = STATE.read().map_err(|e| e.to_string())?;
     let target_lc = target.to_lowercase();
-    let mut out: Vec<BacklinkRef> = Vec::new();
-    for entry in s.entries.values() {
-        for link in &entry.wikilinks {
-            if link.target.to_lowercase() == target_lc {
-                let context = read_context(&PathBuf::from(&entry.path), link.line);
-                out.push(BacklinkRef {
-                    from_path: entry.path.clone(),
-                    from_name: entry.name.clone(),
-                    line: link.line,
-                    context,
-                });
-            }
+    let matches: Vec<_> = s
+        .entries
+        .values()
+        .filter_map(|entry| {
+            let lines: Vec<_> = entry
+                .wikilinks
+                .iter()
+                .filter(|link| link.target.to_lowercase() == target_lc)
+                .map(|link| link.line)
+                .collect();
+            (!lines.is_empty()).then(|| (entry.path.clone(), entry.name.clone(), lines))
+        })
+        .collect();
+    drop(s);
+    let mut out = Vec::new();
+    for (path, name, matches) in matches {
+        let content = super::commands::read_text_detected(Path::new(&path))
+            .map(|note| note.content)
+            .unwrap_or_default();
+        let lines: Vec<_> = content.lines().collect();
+        for line in matches {
+            out.push(BacklinkRef {
+                from_path: path.clone(),
+                from_name: name.clone(),
+                line,
+                context: backlink_context(&lines, line),
+            });
         }
     }
     out.sort_by(|a, b| a.from_name.cmp(&b.from_name));
@@ -486,6 +504,7 @@ pub async fn workspace_index_rescan(app: AppHandle) -> Result<usize, String> {
 }
 
 fn workspace_index_rescan_inner(app: AppHandle) -> Result<usize, String> {
+    let _update = INDEX_UPDATE.lock().map_err(|e| e.to_string())?;
     let root = {
         let s = STATE.read().map_err(|e| e.to_string())?;
         match &s.root {
@@ -493,10 +512,6 @@ fn workspace_index_rescan_inner(app: AppHandle) -> Result<usize, String> {
             None => return Err("workspace not initialized".into()),
         }
     };
-    {
-        let mut s = STATE.write().map_err(|e| e.to_string())?;
-        s.entries.clear();
-    }
     scan_into(&root)?;
     save_cache(&app, &root)?;
     let _ = app.emit("solomd://index-updated", &"rescan");
@@ -508,23 +523,31 @@ fn workspace_index_rescan_inner(app: AppHandle) -> Result<usize, String> {
 // Internals
 // ---------------------------------------------------------------------------
 
+fn indexable_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    !name.starts_with('.') && !matches!(name.as_ref(), "node_modules" | "target" | "dist")
+}
+
+fn markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["md", "markdown", "mdown", "mkd"]
+                .iter()
+                .any(|md| ext.eq_ignore_ascii_case(md))
+        })
+}
+
 fn scan_into(root: &Path) -> Result<(), String> {
     let mut new_entries: HashMap<PathBuf, IndexEntry> = HashMap::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || indexable_name(entry.file_name()))
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let lower = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
-        if lower != "md" && lower != "markdown" && lower != "mdown" {
+        if !entry.file_type().is_file() || !markdown_path(path) {
             continue;
         }
         if let Ok(idx) = scan_file(path) {
@@ -595,13 +618,15 @@ fn scan_file(path: &Path) -> Result<IndexEntry, String> {
     }
     let raw = det.content;
 
-    let (frontmatter, body) = split_front_matter(&raw);
+    let (frontmatter, body, header_lines) = split_front_matter(&raw);
     let frontmatter_json: serde_json::Value = match frontmatter {
-        Some(fm) => serde_yaml::from_str::<serde_json::Value>(&fm).unwrap_or(serde_json::Value::Null),
+        Some(fm) => {
+            serde_yaml::from_str::<serde_json::Value>(fm).unwrap_or(serde_json::Value::Null)
+        }
         None => serde_json::Value::Null,
     };
 
-    let wikilinks = extract_wikilinks(body);
+    let wikilinks = extract_wikilinks(body, header_lines);
     let mut tags = extract_body_tags(body);
     if let serde_json::Value::Object(map) = &frontmatter_json {
         if let Some(t) = map.get("tags") {
@@ -612,8 +637,7 @@ fn scan_file(path: &Path) -> Result<IndexEntry, String> {
     tags.dedup();
 
     let headings = extract_headings(body);
-    // Over `raw`, not `body`: task line numbers have to match the file.
-    let tasks = extract_tasks(&raw);
+    let tasks = extract_tasks(body, header_lines);
     let title = extract_title(&frontmatter_json, &headings);
     let summary = extract_summary(body);
     let relationships = extract_relationships(&frontmatter_json);
@@ -744,27 +768,27 @@ fn parse_ref_target(reference: &str) -> String {
     reference.trim().to_string()
 }
 
-fn split_front_matter(raw: &str) -> (Option<String>, &str) {
+pub(crate) fn split_front_matter(raw: &str) -> (Option<&str>, &str, u32) {
     let trimmed = raw.trim_start_matches('\u{feff}');
-    if !trimmed.starts_with("---") {
-        return (None, raw);
-    }
-    let after_first = match trimmed.find('\n') {
-        Some(i) => &trimmed[i + 1..],
-        None => return (None, raw),
+    let mut lines = trimmed.split_inclusive('\n');
+    let Some(open) = lines.next().filter(|line| line.trim_end() == "---") else {
+        return (None, raw, 0);
     };
-    if let Some(end) = after_first.find("\n---") {
-        let yaml = &after_first[..end];
-        let rest_offset_in_after = end + "\n---".len();
-        // skip past the closing line break
-        let rest = &after_first[rest_offset_in_after..];
-        let rest = rest.strip_prefix('\n').unwrap_or(rest);
-        return (Some(yaml.to_string()), rest);
+    let mut offset = open.len();
+    for (i, line) in lines.enumerate() {
+        if matches!(line.trim_end(), "---" | "...") {
+            return (
+                Some(&trimmed[open.len()..offset]),
+                &trimmed[offset + line.len()..],
+                i as u32 + 2,
+            );
+        }
+        offset += line.len();
     }
-    (None, raw)
+    (None, raw, 0)
 }
 
-fn extract_wikilinks(body: &str) -> Vec<WikilinkRef> {
+pub(crate) fn extract_wikilinks(body: &str, header_lines: u32) -> Vec<WikilinkRef> {
     static RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(r"\[\[([^\[\]\n]+?)\]\]").expect("wikilink regex")
     });
@@ -788,7 +812,7 @@ fn extract_wikilinks(body: &str) -> Vec<WikilinkRef> {
                 target,
                 heading,
                 alias,
-                line: (line_idx as u32) + 1,
+                line: header_lines + line_idx as u32 + 1,
             });
         }
     }
@@ -1229,30 +1253,15 @@ fn extract_headings(body: &str) -> Vec<String> {
     out
 }
 
-/// GFM task-list items, scanned over the raw file so line numbers are the
-/// file's own.
-///
-/// Skips fenced code (a `- [ ] step one` inside a shell block is
-/// documentation, not a task) and YAML front matter.
-fn extract_tasks(raw: &str) -> Vec<TaskRef> {
+/// GFM task-list items outside fenced code, with physical file line numbers.
+fn extract_tasks(body: &str, header_lines: u32) -> Vec<TaskRef> {
     static RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(r"^\s*[-*+]\s+\[([ xX])\]\s+(.+?)\s*$").expect("task regex")
     });
     let mut out = Vec::new();
     let mut in_fence = false;
-    let mut in_front_matter = false;
-    for (idx, line) in raw.lines().enumerate() {
+    for (idx, line) in body.lines().enumerate() {
         let trimmed = line.trim_start();
-        if idx == 0 && line.trim_end() == "---" {
-            in_front_matter = true;
-            continue;
-        }
-        if in_front_matter {
-            if line.trim_end() == "---" || line.trim_end() == "..." {
-                in_front_matter = false;
-            }
-            continue;
-        }
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
             continue;
@@ -1267,7 +1276,7 @@ fn extract_tasks(raw: &str) -> Vec<TaskRef> {
                 continue;
             }
             out.push(TaskRef {
-                line: idx as u32 + 1,
+                line: header_lines + idx as u32 + 1,
                 text,
                 done,
             });
@@ -1316,110 +1325,106 @@ fn extract_summary(body: &str) -> String {
 // ---------------------------------------------------------------------------
 
 fn make_watcher(app: AppHandle, root: PathBuf) -> Result<RecommendedWatcher, String> {
-    let app_for_handler = app.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        if let Ok(ev) = res {
-            handle_event(&app_for_handler, ev);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        if let Ok(event) = result {
+            if matches!(
+                event.kind,
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+            ) {
+                let _ = tx.send(event.paths);
+            }
         }
     })
     .map_err(|e| e.to_string())?;
     watcher
         .watch(&root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
+
+    // One worker per watcher. Dropping the watcher disconnects its sender.
+    // A burst of saves creates a single batch instead of one OS thread per event.
+    std::thread::Builder::new()
+        .name("workspace-index".into())
+        .spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut paths: HashSet<_> = first.into_iter().collect();
+                let end = Instant::now() + Duration::from_millis(200);
+                while let Some(left) = end.checked_duration_since(Instant::now()) {
+                    match rx.recv_timeout(left) {
+                        Ok(more) => paths.extend(more),
+                        Err(_) => break,
+                    }
+                }
+                if let Err(error) = apply_watcher_batch(&app, &root, paths) {
+                    tracing::warn!("workspace index update failed: {error}");
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
     Ok(watcher)
 }
 
-fn handle_event(app: &AppHandle, event: Event) {
-    let interesting = matches!(
-        event.kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-    );
-    if !interesting {
-        return;
+fn apply_watcher_batch(
+    app: &AppHandle,
+    root: &Path,
+    paths: HashSet<PathBuf>,
+) -> Result<(), String> {
+    let _update = INDEX_UPDATE.lock().map_err(|e| e.to_string())?;
+    let state = STATE.read().map_err(|e| e.to_string())?;
+    if state.root.as_deref() != Some(root) {
+        return Ok(());
     }
-    let now = SystemTime::now();
-    let mut to_rescan: Vec<PathBuf> = Vec::new();
-    {
-        let mut pending = match PENDING.lock() {
-            Ok(p) => p,
-            Err(_) => return,
+    let mut files = Vec::new();
+    let mut rescan = false;
+    for path in paths {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
         };
-        for path in event.paths {
-            let lower = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_lowercase())
-                .unwrap_or_default();
-            if lower != "md" && lower != "markdown" && lower != "mdown" {
-                continue;
-            }
-            pending.insert(path.clone(), now);
-            to_rescan.push(path);
+        if !relative.iter().all(indexable_name) {
+            continue;
+        }
+        // Platforms may report only the directory when a tree is moved.
+        // A removed directory no longer has metadata; recognize its old descendants.
+        if path.is_dir()
+            || (!path.exists()
+                && state
+                    .entries
+                    .keys()
+                    .any(|p| p != &path && p.starts_with(&path)))
+        {
+            rescan = true;
+            break;
+        }
+        if markdown_path(&path) {
+            files.push(path);
         }
     }
-    if to_rescan.is_empty() {
-        return;
-    }
-    // Debounce: run rescan in a separate thread after 200ms of quiet.
-    let app_for_thread = app.clone();
-    let paths = to_rescan.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
-        let now2 = SystemTime::now();
-        let still_pending: Vec<PathBuf> = {
-            let pending = match PENDING.lock() {
-                Ok(p) => p,
-                Err(_) => return,
-            };
-            paths
-                .into_iter()
-                .filter(|p| {
-                    pending
-                        .get(p)
-                        .map(|t| now2.duration_since(*t).map(|d| d.as_millis() >= 180).unwrap_or(true))
-                        .unwrap_or(false)
-                })
-                .collect()
-        };
-        if still_pending.is_empty() {
-            return;
-        }
+    drop(state);
+    let changed = if rescan {
+        scan_into(root)?;
+        true
+    } else {
         let mut changed = false;
-        for path in &still_pending {
-            if path.is_file() {
-                if let Ok(idx) = scan_file(path) {
-                    if let Ok(mut s) = STATE.write() {
-                        s.entries.insert(path.clone(), idx);
-                        changed = true;
-                    }
-                }
+        for path in files {
+            let entry = fs::symlink_metadata(&path)
+                .ok()
+                .filter(|m| m.is_file())
+                .and_then(|_| scan_file(&path).ok());
+            let mut state = STATE.write().map_err(|e| e.to_string())?;
+            if let Some(entry) = entry {
+                state.entries.insert(path, entry);
+                changed = true;
             } else {
-                // Removed
-                if let Ok(mut s) = STATE.write() {
-                    if s.entries.remove(path).is_some() {
-                        changed = true;
-                    }
-                }
+                changed |= state.entries.remove(&path).is_some();
             }
         }
-        if let Ok(mut pending) = PENDING.lock() {
-            for p in &still_pending {
-                pending.remove(p);
-            }
-        }
-        if changed {
-            // Persist + notify. IMPORTANT: don't hold STATE.read() across
-            // save_cache(), which itself acquires STATE.read() — recursive
-            // reads on std::sync::RwLock can deadlock on macOS when a
-            // writer is queued in between. Clone `root` out, drop the
-            // guard, then call save_cache.
-            let root = STATE.read().ok().and_then(|s| s.root.clone());
-            if let Some(root) = root {
-                let _ = save_cache(&app_for_thread, &root);
-            }
-            let _ = app_for_thread.emit("solomd://index-updated", &"watch");
-        }
-    });
+        changed
+    };
+    if changed {
+        save_cache(app, root)?;
+        let _ = app.emit("solomd://index-updated", &"watch");
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1433,7 +1438,8 @@ fn cache_path(app: &AppHandle, root: &Path) -> Option<PathBuf> {
     let hash = format!("{:x}", hasher.finalize());
     let dir = app_data.join("index");
     let _ = fs::create_dir_all(&dir);
-    Some(dir.join(format!("{}.json", &hash[..16])))
+    // Older caches contain body-relative backlink line numbers.
+    Some(dir.join(format!("{}-v2.json", &hash[..16])))
 }
 
 fn save_cache(app: &AppHandle, root: &Path) -> Result<(), String> {
@@ -1443,8 +1449,9 @@ fn save_cache(app: &AppHandle, root: &Path) -> Result<(), String> {
     };
     let s = STATE.read().map_err(|e| e.to_string())?;
     let entries: Vec<&IndexEntry> = s.entries.values().collect();
-    let json = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
+    drop(s);
+    super::commands::atomic_write(&path, &json)
 }
 
 fn load_cache(app: &AppHandle, root: &Path) -> Option<Vec<IndexEntry>> {
@@ -1457,12 +1464,7 @@ fn load_cache(app: &AppHandle, root: &Path) -> Option<Vec<IndexEntry>> {
 }
 
 // Helper for backlink context.
-fn read_context(path: &Path, line_no: u32) -> Vec<String> {
-    let raw = match super::commands::read_text_detected(path) {
-        Ok(d) => d.content,
-        Err(_) => return Vec::new(),
-    };
-    let lines: Vec<&str> = raw.lines().collect();
+pub(crate) fn backlink_context(lines: &[&str], line_no: u32) -> Vec<String> {
     let i = (line_no as usize).saturating_sub(1);
     let prev = if i > 0 { lines.get(i - 1) } else { None };
     let cur = lines.get(i);
@@ -1475,7 +1477,39 @@ fn read_context(path: &Path, line_no: u32) -> Vec<String> {
 
 #[cfg(test)]
 mod task_scan_tests {
-    use super::extract_tasks;
+    fn extract_tasks(raw: &str) -> Vec<super::TaskRef> {
+        let (_, body, header_lines) = super::split_front_matter(raw);
+        super::extract_tasks(body, header_lines)
+    }
+
+    #[test]
+    fn horizontal_rule_above_a_task_is_not_an_unclosed_yaml_header() {
+        let tasks = extract_tasks("---\n\n- [ ] ship it\n");
+        assert_eq!(tasks[0].line, 3);
+    }
+
+    #[test]
+    fn backlink_line_and_context_include_the_frontmatter_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.md");
+        for (header, line) in [
+            ("", 2),
+            ("---\n---\n", 4),
+            ("---\ntitle: '[[metadata]]'\n...\n", 5),
+            ("---\r\ntitle: Windows\r\n---\r\n", 5),
+        ] {
+            let content = format!("{header}before\nsee [[target]]\nafter\n");
+            std::fs::write(&path, &content).unwrap();
+            let entry = super::scan_file(&path).unwrap();
+            assert_eq!(entry.wikilinks.len(), 1);
+            assert_eq!(entry.wikilinks[0].line, line);
+            let lines: Vec<_> = content.lines().collect();
+            assert_eq!(
+                super::backlink_context(&lines, line),
+                ["before", "see [[target]]", "after"]
+            );
+        }
+    }
 
     #[test]
     fn finds_open_and_done_items_with_file_line_numbers() {

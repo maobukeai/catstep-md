@@ -26,6 +26,11 @@ const NAV = {
   uk: { agents: 'Агент', sync: 'Sync', compare: 'Порівняння', docs: 'Документи', blog: 'Блог', contact: 'Контакт', sponsor: 'Підтримати', supportTitle: 'Підтримати розробника' },
 }[lang];
 
+const menuLabel = {
+  en: 'Menu', zh: '菜单', ja: 'メニュー', ko: '메뉴', de: 'Menü', fr: 'Menu', es: 'Menú',
+  pt: 'Menu', it: 'Menu', pl: 'Menu', nl: 'Menu', tr: 'Menü', sv: 'Meny', uk: 'Меню',
+}[lang];
+
 const TOPBAR = {
   en: 'Become an AI-era PM — words → product',
   zh: '言出法随一句话，AI 就给你做出来',
@@ -58,7 +63,8 @@ const TOPBAR = {
       <img class="header__mark" src="/favicon.svg?v=4.11.4" alt="" width="28" height="28" />
       <span class="header__name">{lang === 'zh' ? '猫步 MD' : 'Catstep MD'}</span>
     </a>
-    <nav class="header__nav">
+    <button type="button" class="header__toggle" aria-controls="site-nav" aria-expanded="false">{menuLabel}</button>
+    <nav id="site-nav" class="header__nav" aria-label={menuLabel}>
       <a href={homeHref + '#features'}>{tr.nav.features}</a>
       <a href={subPrefix + '/agents/'} class="header__nav-new">{NAV.agents} <sup>v4</sup></a>
       <a href={subPrefix + '/sync/'}>{NAV.sync}</a>
@@ -75,12 +81,12 @@ const TOPBAR = {
         {tr.nav.github}
       </a>
       <div class="header__lang-wrap">
-        <button type="button" class="header__lang" aria-haspopup="true" aria-expanded="false">
+        <button type="button" class="header__lang" aria-expanded="false">
           {tr.langSwitch} ▾
         </button>
-        <div class="header__lang-menu" role="menu">
+        <div class="header__lang-menu">
           {LANGS.map((L) => (
-            <a href={L.href} role="menuitem" class={L.code === lang ? 'is-active' : ''}>{L.label}</a>
+            <a href={L.href} class={L.code === lang ? 'is-active' : ''}>{L.label}</a>
           ))}
         </div>
       </div>
@@ -89,20 +95,38 @@ const TOPBAR = {
 </header>
 
 <script is:inline>
-  document.addEventListener('click', (e) => {
-    const wrap = document.querySelector('.header__lang-wrap');
-    if (!wrap) return;
-    const btn = wrap.querySelector('.header__lang');
-    const menu = wrap.querySelector('.header__lang-menu');
-    if (!btn || !menu) return;
-    if (btn.contains(e.target)) {
-      const open = menu.classList.toggle('is-open');
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    } else if (!menu.contains(e.target)) {
-      menu.classList.remove('is-open');
-      btn.setAttribute('aria-expanded', 'false');
+  (() => {
+    const header = document.querySelector('.header');
+    const toggle = header.querySelector('.header__toggle');
+    const nav = header.querySelector('.header__nav');
+    const langButton = header.querySelector('.header__lang');
+    const langMenu = header.querySelector('.header__lang-menu');
+
+    function setOpen(button, panel, open) {
+      button.setAttribute('aria-expanded', String(open));
+      panel.classList.toggle('is-open', open);
     }
-  });
+
+    document.addEventListener('click', (event) => {
+      if (toggle.contains(event.target)) {
+        setOpen(toggle, nav, !nav.classList.contains('is-open'));
+      } else if (!header.contains(event.target) || event.target.closest('a')) {
+        setOpen(toggle, nav, false);
+      }
+      setOpen(langButton, langMenu, langButton.contains(event.target) && !langMenu.classList.contains('is-open'));
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      if (langMenu.classList.contains('is-open')) {
+        setOpen(langButton, langMenu, false);
+        langButton.focus();
+      } else if (nav.classList.contains('is-open')) {
+        setOpen(toggle, nav, false);
+        toggle.focus();
+      }
+    });
+  })();
 </script>
 
 <style>
@@ -207,6 +231,8 @@ const TOPBAR = {
     top: calc(100% + 6px);
     right: 0;
     min-width: 140px;
+    max-height: min(55vh, 24rem);
+    overflow-y: auto;
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -255,15 +281,33 @@ const TOPBAR = {
     font-size: 13px;
     line-height: 1;
   }
-  @media (max-width: 720px) {
-    /* Use a direct-child combinator so the selector only hides the top-level
-       nav links (Features / Agents / Sync / ...) and not the <a> menuitems
-       inside .header__lang-wrap > .header__lang-menu — the descendant form
-       was also matching the 14 language items, making the mobile dropdown
-       open into an empty 14px-tall sliver. */
-    .header__nav > a:not(.header__sponsor):not([href*='github']) {
-      display: none;
+  .header__toggle { display: none; }
+  @media (max-width: 1120px) {
+    .header__toggle {
+      display: block;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
     }
-    .header__lang-wrap { display: block; }
+    .header__nav {
+      display: none;
+      position: absolute;
+      top: 100%;
+      inset-inline: 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px 18px;
+      max-height: calc(100dvh - 94px);
+      overflow: auto;
+    }
+    .header__nav.is-open { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+    .header__nav > a { padding: 5px 0; }
+    .header__sponsor { justify-self: start; padding-inline: 10px !important; }
+    .header__lang-wrap { grid-column: 1 / -1; }
+    .header__lang-menu { position: static; margin-top: 6px; }
   }
 </style>

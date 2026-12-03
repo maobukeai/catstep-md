@@ -15,7 +15,7 @@ import {
   type KeyBinding,
   type ViewUpdate,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, redo } from '@codemirror/commands';
+import { isolateHistory, defaultKeymap, history, historyKeymap, indentWithTab, redo } from '@codemirror/commands';
 import { searchKeymap, search } from '@codemirror/search';
 import {
   syntaxHighlighting,
@@ -31,13 +31,12 @@ import { dragAwareExtension } from './cm-drag-aware';
 import { incrementalFindScroll, mobileFindField } from './cm-search-fields';
 import { spotlightField, agentJumpField } from './cm-spotlight-fields';
 import { focusModeExtension, typewriterModeExtension } from './cm-focus-mode';
-import { wikilinkExtension, wikilinkComplete } from './cm-wikilink';
+import { wikilinkComplete } from './cm-wikilink';
 import { tagAutocompleteExtension, tagComplete } from './cm-tag-autocomplete';
 import { citationsExtension, citationCompleteSource } from './cm-citations';
 import { aiRewriteExtension } from './cm-ai-rewrite';
 import { spellcheckExtension } from './cm-spellcheck';
 import { spellcheckTheme } from './cm-spellcheck-theme';
-import { taskListExtension } from './cm-task-list';
 import { sessionRestoreExtension } from './cm-session-restore';
 import { stableClickSelection } from './cm-stable-click';
 import { tableNavigate } from './markdown-table';
@@ -74,6 +73,7 @@ export interface CmCompartmentSet {
   aiKey: Compartment;
   slash: Compartment;
   fold: Compartment;
+  phrases?: Compartment;
 }
 
 /** 装配时刻读取的设置快照（组件在调用点读取，读取时机与原实现一致）。 */
@@ -131,9 +131,11 @@ export interface CmExtensionDeps {
   domHandlers: Parameters<typeof EditorView.domEventHandlers>[0];
   /** 文档/选区更新监听。 */
   onUpdate: (u: ViewUpdate) => void;
-  /** 安全降级开关——当前恒为 false，保留以约束两组扩展的裁剪行为。 */
+  /** Markdown 安全降级开关——当前恒为 false，保留以约束两组扩展的裁剪行为。 */
   markdownSafeMode?: boolean;
   windowsImeSafeMode?: boolean;
+  /** 动态判断是否启用 Vim 模式，以便 Escape 让位给 Vim。 */
+  isVimMode?: () => boolean;
 }
 
 /** 默认键位表中抽走、交给应用自己快捷键系统的 chord（#formatting 等接管）。 */
@@ -207,11 +209,13 @@ export function tableNavPlan(
       return {
         changes: { from: res.from, to: res.to, insert: res.tableText },
         selection: { anchor: res.newCaret },
+        annotations: isolateHistory.of('full'),
       };
     }
     return {
       changes: { from: 0, to: docText.length, insert: res.text },
       selection: { anchor: res.newCaret },
+      annotations: isolateHistory.of('full'),
     };
   }
   return { selection: { anchor: res.newCaret } };
@@ -258,7 +262,7 @@ export function buildCmExtensions(deps: CmExtensionDeps): Extension[] {
           indentOnInput(),
           bracketMatching(),
           highlightActiveLine(),
-          factories.phrases(),
+          compartments.phrases ? compartments.phrases.of(factories.phrases()) : factories.phrases(),
           search({ top: true }),
           incrementalFindScroll,
           spotlightField,
@@ -282,6 +286,7 @@ export function buildCmExtensions(deps: CmExtensionDeps): Extension[] {
       {
         key: 'Escape',
         run: (cmView: EditorView) => {
+          if (deps.isVimMode ? deps.isVimMode() : settings.vimMode) return false;
           if (!cmView.state.selection.main.empty) {
             const head = cmView.state.selection.main.head;
             cmView.dispatch({ selection: { anchor: head, head } });
@@ -313,7 +318,6 @@ export function buildCmExtensions(deps: CmExtensionDeps): Extension[] {
     factories.imagePaste(),
     ...(!windowsImeSafeMode && isMarkdown && !markdownSafeMode
       ? [
-          wikilinkExtension(),
           tagAutocompleteExtension(),
           citationsExtension(() => deps.factories.getCitations()),
           // Single autocompletion config combining all 3 markdown sources
@@ -326,10 +330,7 @@ export function buildCmExtensions(deps: CmExtensionDeps): Extension[] {
               citationCompleteSource(() => deps.factories.getCitations()),
             ],
             defaultKeymap: true,
-            // Typing-triggered completion is the last remaining source of
-            // IME-hostile churn here. Keep the sources available for explicit
-            // invocation, but do not wake them up on every keystroke.
-            activateOnTyping: false,
+            activateOnTyping: true,
           }),
           ...(IS_APP_STORE_BUILD
             ? []
@@ -339,7 +340,6 @@ export function buildCmExtensions(deps: CmExtensionDeps): Extension[] {
           compartments.slash.of(factories.slash()),
         ]
       : []),
-    ...(windowsImeSafeMode || markdownSafeMode ? [] : [taskListExtension()]),
     compartments.fold.of(factories.fold(settings.foldingEnabled)),
     sessionRestoreExtension(deps.tabId),
     // #167 — clicks during async widget renders (post tab-switch) must not

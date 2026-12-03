@@ -8,28 +8,21 @@ export interface PlainMatch {
   end: number;
 }
 
-/**
- * All occurrences of `query` in `haystack`. Empty query → no matches. When
- * `caseSensitive` is off both sides are lowercased first. Overlapping matches
- * are not produced: the scan advances by `max(1, query.length)` — a 1-char
- * needle still advances so an empty match can never loop forever.
- * (Mirrors the original runPlainSearch loop byte for byte.)
- */
+/** Match on the original text so offsets stay valid when Unicode casing changes length. */
+export function literalFindPattern(query: string, caseSensitive: boolean): RegExp {
+  return new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'gu' : 'giu');
+}
+
 export function computePlainMatches(
   haystack: string,
   query: string,
   caseSensitive: boolean,
 ): PlainMatch[] {
   if (!query) return [];
-  const hay = caseSensitive ? haystack : haystack.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-  const out: PlainMatch[] = [];
-  let i = hay.indexOf(needle);
-  while (i >= 0) {
-    out.push({ start: i, end: i + query.length });
-    i = hay.indexOf(needle, i + Math.max(1, query.length));
-  }
-  return out;
+  return Array.from(haystack.matchAll(literalFindPattern(query, caseSensitive)), (match) => ({
+    start: match.index!,
+    end: match.index! + match[0].length,
+  }));
 }
 
 /** Ring-advance the match cursor: `((current + delta) % n + n) % n`. */

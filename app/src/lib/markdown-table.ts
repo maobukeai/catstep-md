@@ -16,6 +16,7 @@
  * way to answer that.
  */
 
+import { eastAsianWidth } from 'get-east-asian-width';
 import { markdownCodeLines, parseMarkdownBlocks } from './markdown-structure';
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
@@ -56,13 +57,17 @@ export function isDelimiterRow(line: string): boolean {
 export function splitRow(line: string): string[] {
   let s = stripBlockquotePrefix(line).trim();
   if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  if (s.endsWith('|')) {
+    let trailingBackslashes = 0;
+    for (let j = s.length - 2; j >= 0 && s[j] === '\\'; j--) trailingBackslashes++;
+    if (trailingBackslashes % 2 === 0) s = s.slice(0, -1);
+  }
   const cells: string[] = [];
   let current = '';
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
-    if (ch === '\\' && s[i + 1] === '|') {
-      current += '|';
+    if (ch === '\\' && i + 1 < s.length && (s[i + 1] === '|' || s[i + 1] === '\\')) {
+      current += s[i + 1];
       i++;
       continue;
     }
@@ -109,20 +114,25 @@ export function parseTable(text: string): TableModel | null {
   const rawLines = normalizeTableDelimiters(text).split('\n').slice(0, span.endLine + 1);
   // Keep the container on every structural edit, including empty/new rows.
   const commonPrefix = rawLines[0].match(/^(\s*(?:>\s*)*)/)?.[0] ?? '';
-  const hasCommonPrefix = commonPrefix !== '' && rawLines.every((line) => line.startsWith(commonPrefix));
-  const lines = hasCommonPrefix ? rawLines.map((line) => line.slice(commonPrefix.length)) : rawLines;
+  const commonQuoteSig = commonPrefix.replace(/\s+/g, '');
+  const hasCommonPrefix =
+    commonPrefix !== '' &&
+    rawLines.every((line) => {
+      const p = line.match(/^(\s*(?:>\s*)*)/)?.[0] ?? '';
+      return p.replace(/\s+/g, '') === commonQuoteSig;
+    });
+  const lines = hasCommonPrefix ? rawLines.map((line) => stripBlockquotePrefix(line)) : rawLines;
   const header = splitRow(lines[0]);
   const delim = splitRow(lines[1]);
-  const width = header.length;
+  const bodyLines = lines.slice(2);
+  const rawRows = bodyLines.map((l) => splitRow(l));
+  const width = Math.max(header.length, delim.length, ...rawRows.map((r) => r.length));
   const aligns: TableAlign[] = [];
   for (let i = 0; i < width; i++) aligns.push(alignOf(delim[i] ?? ''));
-  const bodyLines = lines.slice(2);
-  const rows = bodyLines.map((l) => {
-    const cells = splitRow(l);
-    // Ragged rows are common in hand-written tables; pad rather than reject so
-    // the editor can be the thing that fixes them.
-    while (cells.length < width) cells.push('');
-    return cells.slice(0, width);
+  const rows = rawRows.map((cells) => {
+    const row = [...cells];
+    while (row.length < width) row.push('');
+    return row;
   });
   const paddedHeader = [...header];
   while (paddedHeader.length < width) paddedHeader.push('');
@@ -139,17 +149,10 @@ export function displayWidth(s: string): number {
   let w = 0;
   for (const ch of s) {
     const code = ch.codePointAt(0) ?? 0;
-    const wide =
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x2e80 && code <= 0xa4cf) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe30 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f300 && code <= 0x1f64f) ||
-      (code >= 0x1f900 && code <= 0x1f9ff);
-    w += wide ? 2 : 1;
+    if (code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f) || /\p{M}/u.test(ch)) {
+      continue;
+    }
+    w += eastAsianWidth(code);
   }
   return w;
 }
@@ -309,7 +312,7 @@ export interface CellOffsetInfo {
 export function getRowCellBounds(line: string): CellOffsetInfo[] {
   const pipeIndices: number[] = [];
   for (let i = 0; i < line.length; i++) {
-    if (line[i] === '\\' && line[i + 1] === '|') {
+    if (line[i] === '\\' && i + 1 < line.length && (line[i + 1] === '|' || line[i + 1] === '\\')) {
       i++;
       continue;
     }
@@ -511,8 +514,15 @@ export function tableNavigate(
   if (direction === 'next') {
     // Tab
     if (isDelimiterLine) {
-      const newCaret = getCellDocOffset(docText, startLine, 0, 0);
-      return { text: docText, newCaret, from, to };
+      if (rowCount > 0) {
+        const newCaret = getCellDocOffset(docText, startLine, 0, 0);
+        return { text: docText, newCaret, from, to };
+      }
+      const updatedModel = insertRow(model, 0);
+      const serialized = serializeTable(updatedModel);
+      const newText = docText.slice(0, from) + serialized + docText.slice(to);
+      const newCaret = getCellDocOffset(newText, startLine, 0, 0);
+      return { text: newText, newCaret, from, to, tableText: serialized };
     }
     if (caretCol < colCount - 1) {
       const newCaret = getCellDocOffset(docText, startLine, rowIndex, caretCol + 1);
@@ -564,8 +574,15 @@ export function tableNavigate(
   } else if (direction === 'enter') {
     // Enter
     if (isDelimiterLine) {
-      const newCaret = getCellDocOffset(docText, startLine, 0, caretCol);
-      return { text: docText, newCaret, from, to };
+      if (rowCount > 0) {
+        const newCaret = getCellDocOffset(docText, startLine, 0, caretCol);
+        return { text: docText, newCaret, from, to };
+      }
+      const updatedModel = insertRow(model, 0);
+      const serialized = serializeTable(updatedModel);
+      const newText = docText.slice(0, from) + serialized + docText.slice(to);
+      const newCaret = getCellDocOffset(newText, startLine, 0, caretCol);
+      return { text: newText, newCaret, from, to, tableText: serialized };
     }
     if (rowIndex < 0) {
       if (rowCount > 0) {

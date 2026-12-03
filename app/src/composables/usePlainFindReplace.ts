@@ -1,4 +1,4 @@
-import { nextTick, ref, type Ref } from 'vue';
+import { nextTick, ref, watch, type Ref } from 'vue';
 import {
   applyPlainReplace,
   applyPlainReplaceAll,
@@ -40,6 +40,16 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
   const plainFindInput = ref<HTMLInputElement | null>(null);
   const plainMatches = ref<PlainMatch[]>([]);
   const plainMatchIndex = ref(0);
+  let mobileFindActive = false;
+
+  // External reloads and edits made with the find bar open invalidate all offsets.
+  watch(options.plainText, () => {
+    if (!plainFindOpen.value && !mobileFindActive) return;
+    runPlainSearch();
+    if (mobileFindActive) {
+      options.emitMobileFindStats(plainMatches.value.length, plainMatchIndex.value, plainFindQuery.value);
+    }
+  }, { flush: 'sync' });
 
   function runPlainSearch(): void {
     const q = plainFindQuery.value;
@@ -62,8 +72,6 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
     const selected = options.plainSelectionText();
     if (selected && !selected.includes('\n')) plainFindQuery.value = selected;
     nextTick(() => {
-      plainFindInput.value?.focus();
-      plainFindInput.value?.select();
       runPlainSearch();
       if (plainMatches.value.length) {
         // C22 — anchor on the match nearest the caret (wrapping like the CM
@@ -73,13 +81,15 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
           plainMatches.value,
           options.plainCaret(),
         );
-        gotoPlainMatch(0);
       }
+      plainFindInput.value?.focus();
+      plainFindInput.value?.select();
     });
   }
 
   function closePlainFind(): void {
     plainFindOpen.value = false;
+    mobileFindActive = false;
   }
 
   function gotoPlainMatch(delta: number): void {
@@ -99,11 +109,13 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
     options.recordPlainHistory();
     const r = plainReplaceValue.value;
     const next = applyPlainReplace(options.plainText.value, m, r);
+    const afterOffset = m.start + r.length;
     options.applyPlainContent(next.text, next.caret);
     nextTick(() => {
       runPlainSearch();
       if (plainMatches.value.length) {
-        if (plainMatchIndex.value >= plainMatches.value.length) plainMatchIndex.value = 0;
+        const nextIdx = plainMatches.value.findIndex((cand) => cand.start >= afterOffset);
+        plainMatchIndex.value = nextIdx >= 0 ? nextIdx : 0;
         const nm = plainMatches.value[plainMatchIndex.value];
         if (nm) options.selectPlainRange(nm.start, nm.end);
       }
@@ -132,6 +144,7 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
    */
   function handleMobileFindActionPlain(action: string, query?: string): void {
     if (action === 'search') {
+      mobileFindActive = true;
       plainFindQuery.value = query || '';
       runPlainSearch();
       options.emitMobileFindStats(plainMatches.value.length, plainMatchIndex.value, query || '');

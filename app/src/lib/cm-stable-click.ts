@@ -33,6 +33,9 @@ export function stableClickSelection() {
     const startY = event.clientY;
     let startPos = view.posAtCoords({ x: startX, y: startY }) ?? view.posAtCoords({ x: startX, y: startY }, false);
     if (startPos == null) return null;
+    if (view.state.selection.ranges.some((r) => !r.empty && startPos! >= r.from && startPos! <= r.to)) {
+      return null;
+    }
     let dragging = false;
     return {
       get(cur: MouseEvent) {

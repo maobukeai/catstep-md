@@ -1302,7 +1302,7 @@ export const useSettingsStore = defineStore('settings', {
       if (this.viewMode === 'reading') {
         this.viewMode = 'edit';
         this.livePreview = false;
-      } else if (!this.livePreview || this.viewMode === 'edit') {
+      } else if (this.viewMode === 'edit' && !this.livePreview) {
         this.viewMode = 'liveEdit';
         this.livePreview = true;
       } else {

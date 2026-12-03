@@ -4,6 +4,7 @@ import type { EditorState } from '@codemirror/state';
 import type { TableActionType } from '../lib/markdown-table';
 import { findTableAtCursor } from '../lib/markdown-table';
 import { findMathSpanAt } from '../lib/equations';
+import { renderMarkdown } from '../lib/markdown';
 import { stripMarkdownFormatting } from '../lib/editor-formatting';
 import { openExternalUrl } from '../lib/open-external';
 import { transformCase } from '../lib/text-case';
@@ -281,7 +282,8 @@ export function useContextMenu(options: UseContextMenuOptions) {
         if (info.selectedText) {
           try {
             const plain = stripMarkdownFormatting(info.selectedText);
-            const blobHtml = new Blob([`<p>${info.selectedText.replace(/\n/g, '<br/>')}</p>`], { type: 'text/html' });
+            const html = renderMarkdown(info.selectedText);
+            const blobHtml = new Blob([html], { type: 'text/html' });
             const blobText = new Blob([plain], { type: 'text/plain' });
             await navigator.clipboard.write([new ClipboardItem({ 'text/html': blobHtml, 'text/plain': blobText })]);
           } catch {

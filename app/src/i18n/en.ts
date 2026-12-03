@@ -724,6 +724,8 @@ export const en = {
     closePane: 'Close Pane',
     splitRight: 'Split Right',
     splitDown: 'Split Down',
+    dropSplitRight: 'Drop to split right',
+    dropSplitDown: 'Drop to split down',
   },
   unsaved: {
     title: 'Unsaved Changes',
@@ -775,6 +777,7 @@ export const en = {
     imageUploaded: 'Image uploaded',
     imageUploadFailed: 'Upload failed — saved locally',
     imageUploadFailedShort: 'Image upload failed',
+    imageSaveFailed: 'Failed to save image — check file permissions',
     noUploaderConfigured: 'No image uploader configured (see Settings)',
     uploadingProgress: 'Uploading {done}/{total}…',
     uploadedCount: 'Uploaded {n} image(s)',
@@ -846,6 +849,7 @@ export const en = {
     gitInitFailed: 'Init failed: {error}',
     ghPushNoWorkspace: 'Open a note in a GitHub-linked workspace first, then push it.',
     ghLinkCopied: 'GitHub share link copied.',
+    ghEncryptedLink: 'This workspace syncs encrypted files. A repository link cannot display the note.',
     gitNoWorkspace: 'Open a note in a Git-linked workspace first.',
     gitUrlCopied: 'Git URL copied to clipboard.',
     tourOpened: 'Welcome tour opened',
@@ -1648,6 +1652,7 @@ export const en = {
   reading: {
     exit: 'Exit reading mode',
     exitTooltip: 'Exit reading mode (Esc)',
+    footerHint: 'Double-click any paragraph or press Enter / Esc to return to editing',
     empty: 'No document is open.',
     settingHeading: 'Reading mode',
     readingByDefaultOnMobile:
@@ -2448,6 +2453,12 @@ export const en = {
   formulaEditor: {
     heading: 'Formula',
     displayMode: 'Display (block)',
+    livePreview: 'Live LaTeX preview',
+    syntaxError: 'Syntax error',
+    inline: 'Inline $',
+    block: 'Block $$',
+    switchInline: 'Switch to inline math ($)',
+    switchBlock: 'Switch to display math ($$)',
     placeholder: '\\frac{a}{b}',
     previewEmpty: 'Type LaTeX to see it rendered here',
     addLabel: '+ label',
@@ -2461,6 +2472,17 @@ export const en = {
       structures: 'Structures',
       refs: 'References',
     },
+  },
+  bubble: {
+    bold: 'Bold',
+    italic: 'Italic',
+    underline: 'Underline',
+    strikethrough: 'Strikethrough',
+    inlineCode: 'Inline code (`)',
+    link: 'Insert link',
+    comment: 'Comment ({>> comment <<})',
+    aiTitle: 'AI Polish & Rewrite',
+    customDesc: 'Open AI rewrite popup ({chord})',
   },
   commandPalette: {
     placeholder: 'Type a command, format, or shortcut…',
@@ -2749,6 +2771,8 @@ export const en = {
   outline: {
     heading: 'Outline',
     close: 'Close Outline',
+    expandPanel: 'Expand panel',
+    collapsePanel: 'Collapse panel',
     empty: 'No headings',
     expandSection: 'Expand section',
     collapseSection: 'Collapse section',

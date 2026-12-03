@@ -6,7 +6,7 @@
 
 **步履轻盈，文思泉涌。本地优先、极光玻璃美学的轻量 Markdown 编辑器。**
 
-[![Version](https://img.shields.io/badge/version-v1.0.15-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.16-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![Bundle Size](https://img.shields.io/badge/installer-~16%20MB-0ea5e9.svg)](https://github.com/maobukeai/catstep-md/releases)
@@ -24,7 +24,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catstep-hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/catstep-hero-light.png" />
-    <img src="docs/screenshots/catstep-hero-light.png" width="100%" alt="猫步 MD v1.0.15 极光玻璃主界面（随 GitHub 深浅色模式自动切换）" />
+    <img src="docs/screenshots/catstep-hero-light.png" width="100%" alt="猫步 MD v1.0.16 极光玻璃主界面（随 GitHub 深浅色模式自动切换）" />
   </picture>
 </p>
 
@@ -64,7 +64,7 @@
 
 ---
 
-## 📸 实机画面画廊（v1.0.15）
+## 📸 实机画面画廊（v1.0.16）
 
 <table>
   <tr>
@@ -114,7 +114,7 @@
 
 ## 🚀 全平台下载安装
 
-前往 [**GitHub Releases**](https://github.com/maobukeai/catstep-md/releases) 获取 `v1.0.15` 及最新构建产物：
+前往 [**GitHub Releases**](https://github.com/maobukeai/catstep-md/releases) 获取 `v1.0.16` 及最新构建产物：
 
 - **Windows (x64 / ARM64)**：下载 `.msi` 安装包；
 - **macOS (Apple Silicon)**：下载 `.dmg` 镜像拖入 `Applications`；

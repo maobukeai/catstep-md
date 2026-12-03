@@ -25,18 +25,6 @@ const isMobilePlatform = isMobile();
 const gitBackend = hasGitBackend();
 const shortcutKey = isMacOS() ? '⌘⇧F' : 'Ctrl+Shift+F';
 
-async function onToggleRagEnabled() {
-  settings.toggleRagEnabled();
-  if (settings.ragEnabled && workspace.currentFolder) {
-    await rag.setEnabled(workspace.currentFolder, true);
-  } else {
-    await rag.setEnabled(workspace.currentFolder, false);
-  }
-  if (rag.lastError) {
-    toasts.error(t('toast.moduleError', { module: 'RAG', error: String(rag.lastError) }));
-  }
-}
-
 async function onReindexNow() {
   if (!workspace.currentFolder) return;
   await rag.reindex(workspace.currentFolder);
@@ -65,7 +53,7 @@ async function onReindexNow() {
             <input
               type="checkbox"
               :checked="settings.ragEnabled"
-              @change="onToggleRagEnabled()"
+              @change="settings.toggleRagEnabled()"
             />
           </div>
         </label>

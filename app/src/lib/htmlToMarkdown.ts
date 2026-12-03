@@ -83,6 +83,9 @@ function parseAttrs(raw: string): Record<string, string> {
   return attrs;
 }
 
+const CLOSE_TAG_RE = /<\/\s*([a-zA-Z][a-zA-Z0-9-]*)[^>]*>/y;
+const OPEN_TAG_RE = /<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'<])*)(\/?)>/y;
+
 function tokenize(html: string): Token[] {
   const tokens: Token[] = [];
   let text = '';
@@ -94,11 +97,14 @@ function tokenize(html: string): Token[] {
   };
   let i = 0;
   while (i < html.length) {
-    const ch = html[i];
-    if (ch !== '<') {
-      text += ch;
-      i++;
-      continue;
+    const nextLt = html.indexOf('<', i);
+    if (nextLt < 0) {
+      text += html.slice(i);
+      break;
+    }
+    if (nextLt > i) {
+      text += html.slice(i, nextLt);
+      i = nextLt;
     }
     // Comments (including Word's <!--StartFragment--> markers).
     if (html.startsWith('<!--', i)) {
@@ -115,41 +121,39 @@ function tokenize(html: string): Token[] {
       continue;
     }
     // Closing tag.
-    let m = /^<\/\s*([a-zA-Z][a-zA-Z0-9-]*)[^>]*>/.exec(html.slice(i, i + 128));
-    if (m) {
+    CLOSE_TAG_RE.lastIndex = i;
+    const closeMatch = CLOSE_TAG_RE.exec(html);
+    if (closeMatch) {
       flush();
-      tokens.push({ kind: 'end', tag: m[1].toLowerCase() });
-      i += m[0].length;
+      tokens.push({ kind: 'end', tag: closeMatch[1].toLowerCase() });
+      i = CLOSE_TAG_RE.lastIndex;
       continue;
     }
     // Opening tag — attribute values may contain `>`, but the attribute
     // region never spans a `<` (that would swallow raw-text payloads like
     // `<style>a<b</style>` up to the next tag).
-    m = /^<([a-zA-Z][a-zA-Z0-9-]*)((?:"[^"]*"|'[^']*'|[^>"'<])*)(\/?)>/.exec(
-      html.slice(i),
-    );
-    if (m) {
+    OPEN_TAG_RE.lastIndex = i;
+    const openMatch = OPEN_TAG_RE.exec(html);
+    if (openMatch) {
       flush();
-      const tag = m[1].toLowerCase();
-      // Raw-text elements swallow their payload (including the matching close
-      // tag), so they must never be pushed onto the parser stack — otherwise
-      // everything after them would be nested inside a dropped <style> node.
+      const tag = openMatch[1].toLowerCase();
       tokens.push({
         kind: 'start',
         tag,
-        attrs: parseAttrs(m[2]),
-        selfClosing: m[3] === '/' || RAW_TEXT_TAGS.has(tag),
+        attrs: parseAttrs(openMatch[2]),
+        selfClosing: openMatch[3] === '/' || RAW_TEXT_TAGS.has(tag),
       });
-      i += m[0].length;
-      // Swallow raw-text payloads so their inner `<` never forks the parse.
-      if (RAW_TEXT_TAGS.has(tag) && !m[3]) {
-        const close = new RegExp(`</\\s*${tag}\\s*>`, 'i').exec(html.slice(i));
-        i += close ? close.index + close[0].length : html.length - i;
+      i = OPEN_TAG_RE.lastIndex;
+      if (RAW_TEXT_TAGS.has(tag) && !openMatch[3]) {
+        const closeRx = new RegExp(`</\\s*${tag}\\s*>`, 'gi');
+        closeRx.lastIndex = i;
+        const closeRaw = closeRx.exec(html);
+        i = closeRaw ? closeRaw.index + closeRaw[0].length : html.length;
       }
       continue;
     }
     // A bare `<` that opens nothing (e.g. "a < b") is literal text.
-    text += ch;
+    text += '<';
     i++;
   }
   flush();
@@ -236,9 +240,29 @@ function textContentOf(n: HtmlNode): string {
   return out;
 }
 
+function hasClass(n: HtmlNode, cls: string): boolean {
+  const raw = n.attrs.class || '';
+  return raw.split(/\s+/).includes(cls);
+}
+
+function findKatexTex(n: HtmlNode): string | null {
+  if (n.tag === 'annotation' && n.attrs.encoding === 'application/x-tex') {
+    const tex = textContentOf(n).trim();
+    return tex || null;
+  }
+  for (const c of n.children) {
+    const found = findKatexTex(c);
+    if (found) return found;
+  }
+  return null;
+}
+
 function wrapInline(n: HtmlNode, marker: string): string {
-  const inner = renderInline(n.children).trim();
-  return inner ? `${marker}${inner}${marker}` : '';
+  const raw = renderInline(n.children);
+  const lead = raw.match(/^\s+/)?.[0] ?? '';
+  const trail = raw.match(/\s+$/)?.[0] ?? '';
+  const inner = raw.trim();
+  return inner ? `${lead}${marker}${inner}${marker}${trail}` : '';
 }
 
 function renderCodeInline(n: HtmlNode): string {
@@ -290,6 +314,11 @@ function renderInlineNode(n: HtmlNode): string {
     case 'img':
       return renderImg(n);
     default:
+      if (hasClass(n, 'katex')) {
+        const tex = findKatexTex(n);
+        if (tex) return `$${tex}$`;
+      }
+      if (hasClass(n, 'katex-html') || hasClass(n, 'katex-mathml')) return '';
       if (DROPPED_TAGS.has(n.tag)) return '';
       return renderInline(n.children);
   }
@@ -337,10 +366,27 @@ function indentBlock(block: string, spaces: string): string {
     .join('\n');
 }
 
+function findTaskCheckboxState(li: HtmlNode): boolean | null {
+  const stack: HtmlNode[] = [...li.children];
+  while (stack.length > 0) {
+    const cur = stack.shift()!;
+    if (cur.tag === 'input' && (cur.attrs.type || '').toLowerCase() === 'checkbox') {
+      return 'checked' in cur.attrs;
+    }
+    if (cur.tag !== 'ul' && cur.tag !== 'ol' && cur.children.length > 0) {
+      stack.push(...cur.children);
+    }
+  }
+  return null;
+}
+
 function renderListItem(li: HtmlNode, marker: string, indent: string): string[] {
+  const taskChecked = findTaskCheckboxState(li);
+  const effectiveMarker =
+    taskChecked === null ? marker : `${marker}${taskChecked ? '[x] ' : '[ ] '}`;
   const blocks = renderBlocks(li.children);
-  if (blocks.length === 0) return [marker.trimEnd()];
-  const lines = [marker + blocks[0]];
+  if (blocks.length === 0) return [effectiveMarker.trimEnd()];
+  const lines = [effectiveMarker + blocks[0]];
   for (const b of blocks.slice(1)) {
     // A nested list joins its parent tightly (Typora style); other blocks
     // (extra paragraphs) get the loose blank line between them.
@@ -353,7 +399,8 @@ function renderListItem(li: HtmlNode, marker: string, indent: string): string[] 
 
 function renderList(list: HtmlNode, ordered: boolean): string {
   const lines: string[] = [];
-  let index = 0;
+  const startAttr = ordered && list.attrs.start ? parseInt(list.attrs.start, 10) : 1;
+  let index = ordered && Number.isFinite(startAttr) ? startAttr - 1 : 0;
   for (const child of list.children) {
     if (child.tag !== 'li') {
       // Stray content directly under <ul>/<ol> — keep it, unnumbered.
@@ -382,6 +429,27 @@ function renderQuote(n: HtmlNode): string {
     .join('\n');
 }
 
+function preTextOf(n: HtmlNode): string {
+  if (n.tag === '#text') return n.text ?? '';
+  if (n.tag === 'br') return '\n';
+  if (DROPPED_TAGS.has(n.tag)) return '';
+  let out = '';
+  const isLineWrap = (c: HtmlNode) =>
+    c.tag === 'div' || c.tag === 'p' || c.tag === 'li' || (c.tag === 'span' && hasClass(c, 'line'));
+  for (let i = 0; i < n.children.length; i++) {
+    const child = n.children[i];
+    const chunk = preTextOf(child);
+    if (i > 0 && isLineWrap(child) && !out.endsWith('\n')) {
+      out += '\n';
+    }
+    out += chunk;
+    if (isLineWrap(child) && i < n.children.length - 1 && !out.endsWith('\n')) {
+      out += '\n';
+    }
+  }
+  return out;
+}
+
 function renderPre(n: HtmlNode): string {
   const codeChild = n.children.find((c) => c.tag === 'code');
   let lang = '';
@@ -390,7 +458,7 @@ function renderPre(n: HtmlNode): string {
     const m = /(?:^|\s)(?:language|lang)-([\w+#.-]+)/.exec(cls);
     if (m) lang = m[1];
   }
-  const raw = textContentOf(n).replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  const raw = preTextOf(n).replace(/\r\n?/g, '\n').replace(/\n$/, '');
   if (!raw.trim()) return '';
   const fence = raw.includes('```') ? '````' : '```';
   return `${fence}${lang}\n${raw}\n${fence}`;
@@ -422,14 +490,22 @@ function renderTable(n: HtmlNode): string {
   return lines.join('\n');
 }
 
+function renderTableCell(cell: HtmlNode): string {
+  const blocks = renderBlocks(cell.children);
+  const joined = blocks.length > 0 ? blocks.join('<br>') : renderInline(cell.children);
+  return joined
+    .replace(/\n/g, '<br>')
+    .replace(/[ \t\r\f\u00a0]+/g, ' ')
+    .replace(/(?:<br>){3,}/g, '<br><br>')
+    .replace(/^(?:<br>)+|(?:<br>)+$/g, '')
+    .trim()
+    .replace(/\|/g, '\\|');
+}
+
 function rowCells(tr: HtmlNode): string[] {
   return tr.children
     .filter((c) => c.tag === 'td' || c.tag === 'th')
-    .map((cell) =>
-      // Cell content must stay on one line; escape pipes so they can't
-      // break the table.
-      renderInline(cell.children).replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|'),
-    );
+    .map(renderTableCell);
 }
 
 function renderBlockNode(n: HtmlNode): string {

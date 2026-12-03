@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref } from 'vue';
-import { renderMarkdown } from '../lib/markdown';
+import yaml from 'js-yaml';
+import { renderMarkdown, extractImageRoot } from '../lib/markdown';
+import { rewriteImageUrls, resolveImageSrc } from '../lib/image-resolve';
+import { getMermaid } from '../lib/mermaid-lazy';
 import { readPersistedSettings } from '../lib/settings-storage';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { toggleFullscreen } from '../lib/fullscreen';
@@ -9,6 +12,7 @@ import 'reveal.js/reveal.css';
 
 const STORAGE_KEY = 'solomd:slideshow:content';
 const TITLE_KEY = 'solomd:slideshow:title';
+const FILE_PATH_KEY = 'solomd:slideshow:filePath';
 
 // ---------------------------------------------------------------------------
 // v3.5: full reveal.js migration. The previous slideshow was a hand-rolled
@@ -144,33 +148,36 @@ function splitSlides(src: string): string[][] {
   if (!src) return [['']];
   const lines = src.split(/\r?\n/);
   const decks: string[][] = [];
-  let stack: string[][] = [[]]; // current horizontal slide's vertical stack
+  let stack: string[] = [];
   let buf: string[] = [];
-  let inFence = false;
+  let fence = '';
 
   function pushBuf() {
-    stack[stack.length - 1].push(buf.join('\n'));
+    stack.push(buf.join('\n'));
     buf = [];
   }
   function pushHorizontal() {
     pushBuf();
-    decks.push(stack[0]);
-    stack = [[]];
+    decks.push(stack);
+    stack = [];
   }
 
   for (const line of lines) {
-    if (/^```/.test(line)) inFence = !inFence;
-    if (!inFence && isHorizontalSeparator(line)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker) {
+      const [, run, tail] = marker;
+      if (!fence) fence = run;
+      else if (run.startsWith(fence) && !tail.trim()) fence = '';
+    }
+    if (!fence && isHorizontalSeparator(line)) {
       pushHorizontal();
-    } else if (!inFence && isVerticalSeparator(line)) {
+    } else if (!fence && isVerticalSeparator(line)) {
       pushBuf();
-      stack[0].push(''); // start a new vertical slide; we'll fill it on subsequent lines
     } else {
       buf.push(line);
     }
   }
-  pushBuf();
-  decks.push(stack[0]);
+  pushHorizontal();
 
   // Drop a leading empty horizontal slide (front-matter is also stripped
   // upstream but be defensive).
@@ -180,11 +187,14 @@ function splitSlides(src: string): string[][] {
   return decks;
 }
 
-function buildSection(meta: SlideMeta): HTMLElement {
+function buildSection(meta: SlideMeta, imageRoot: string | null, filePath?: string): HTMLElement {
   const section = document.createElement('section');
   if (meta.bg) {
     if (meta.bgIsImage) {
-      section.setAttribute('data-background-image', meta.bg);
+      const resolvedBg = /^(https?:|data:|blob:|asset:|tauri:)/i.test(meta.bg)
+        ? meta.bg
+        : resolveImageSrc(meta.bg, imageRoot, filePath);
+      section.setAttribute('data-background-image', resolvedBg);
       if (meta.bgSize) section.setAttribute('data-background-size', meta.bgSize);
       if (meta.bgPosition) section.setAttribute('data-background-position', meta.bgPosition);
       if (meta.bgOpacity) section.setAttribute('data-background-opacity', meta.bgOpacity);
@@ -193,11 +203,11 @@ function buildSection(meta: SlideMeta): HTMLElement {
       if (meta.bgOpacity) section.setAttribute('data-background-opacity', meta.bgOpacity);
     }
   }
-  section.innerHTML = renderMarkdown(meta.body);
+  section.innerHTML = rewriteImageUrls(renderMarkdown(meta.body), imageRoot, filePath);
   return section;
 }
 
-function buildDeck(src: string, host: HTMLElement) {
+function buildDeck(src: string, host: HTMLElement, imageRoot: string | null, filePath?: string) {
   // Clear any prior content (re-init path).
   while (host.firstChild) host.removeChild(host.firstChild);
   const decks = splitSlides(src);
@@ -208,15 +218,35 @@ function buildDeck(src: string, host: HTMLElement) {
     if (horiz) host.appendChild(horiz);
     for (const slideSrc of stack) {
       const meta = extractMeta(slideSrc);
-      const slide = buildSection(meta);
+      const slide = buildSection(meta, imageRoot, filePath);
       (horiz || host).appendChild(slide);
     }
   }
-  total.value = host.querySelectorAll(':scope > section').length
-    + host.querySelectorAll(':scope > section section').length;
-  // Above counts both top-level slides and nested verticals; for the HUD
-  // we want the absolute slide count which is what reveal exposes via
-  // getTotalSlides(). Real HUD update happens in `slidechanged` below.
+}
+
+async function renderSlideshowMermaid(host: HTMLElement) {
+  const blocks = host.querySelectorAll('pre > code.language-mermaid');
+  if (blocks.length === 0) return;
+  try {
+    const mermaid = await getMermaid();
+    let seq = 0;
+    for (const block of Array.from(blocks)) {
+      const pre = block.parentElement as HTMLElement | null;
+      if (!pre) continue;
+      const code = (block.textContent || '').trim();
+      try {
+        const { svg } = await mermaid.render(`slide-mmd-${++seq}`, code);
+        const wrap = document.createElement('div');
+        wrap.className = 'mermaid-block';
+        wrap.innerHTML = svg;
+        pre.replaceWith(wrap);
+      } catch (err) {
+        const msg = document.createElement('pre');
+        msg.textContent = `Mermaid error: ${(err as Error).message}`;
+        pre.replaceWith(msg);
+      }
+    }
+  } catch {}
 }
 
 async function exitShow() {
@@ -278,31 +308,30 @@ function onKey(e: KeyboardEvent) {
 
 onMounted(async () => {
   let source = '';
+  let filePath = '';
   try {
     source = localStorage.getItem(STORAGE_KEY) || '';
     title.value = localStorage.getItem(TITLE_KEY) || 'Slideshow';
+    filePath = localStorage.getItem(FILE_PATH_KEY) || '';
   } catch {}
-  // Strip front matter (first --- ... --- block) ONLY if it actually looks like
-  // YAML front-matter (key: value pairs, metadata), so we never accidentally
-  // swallow a user's first slide if they started the presentation with `---`.
-  const fmMatch = /^(?:---|\+\+\+)\r?\n([\s\S]*?)\r?\n(?:---|\+\+\+)\r?\n/.exec(source);
+  const imageRoot = extractImageRoot(source);
+  // Strip front matter ONLY if it parses as a YAML key-value object.
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   if (fmMatch) {
-    const body = fmMatch[1];
-    const lines = body.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    const isYaml = lines.length > 0 && lines.every((l) => {
-      const t = l.trim();
-      return t.startsWith('#') || /^[\w.-]+\s*:/.test(t);
-    });
-    if (isYaml) {
-      source = source.slice(fmMatch[0].length);
-    }
+    try {
+      const parsed = yaml.load(fmMatch[1]);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        source = source.slice(fmMatch[0].length);
+      }
+    } catch {}
   }
   document.title = `${title.value} — 猫步 MD Slideshow`;
 
   // Build the DOM once into the .slides container, then init Reveal on
   // the wrapper. Reveal expects the structure to be present at init time.
   if (slidesRef.value) {
-    buildDeck(source, slidesRef.value);
+    buildDeck(source, slidesRef.value, imageRoot, filePath || undefined);
+    await renderSlideshowMermaid(slidesRef.value);
   }
 
   if (containerRef.value) {
@@ -329,7 +358,7 @@ onMounted(async () => {
     });
     await deck.initialize();
     deck.on('slidechanged', (event: any) => {
-      idx.value = (event?.indexh ?? 0);
+      idx.value = deck?.getSlidePastCount(event?.currentSlide) ?? 0;
       total.value = deck?.getTotalSlides() ?? 0;
       // Reset scroll position on newly active slide so it starts from top
       if (event?.currentSlide) {

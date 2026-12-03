@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { useI18n } from '../i18n';
+import { literalFindPattern } from '../lib/plain-find';
 
 const props = defineProps<{ container: HTMLElement }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
@@ -13,6 +14,7 @@ const matchCount = ref(0);
 const currentIdx = ref(0);
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let mutationDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let observer: MutationObserver | null = null;
 
 function pauseObserver() {
@@ -24,33 +26,48 @@ function resumeObserver() {
   observer.observe(props.container, { childList: true, subtree: true });
 }
 
-function clearMarks() {
-  if (!props.container) return;
+function clearMarksIn(container: HTMLElement | null | undefined, resetIndex = true) {
+  if (!container) return;
   pauseObserver();
-  const marks = props.container.querySelectorAll<HTMLElement>('mark.ps-mark');
+  const marks = container.querySelectorAll<HTMLElement>('mark.ps-mark');
   for (const mark of Array.from(marks)) {
     const parent = mark.parentNode;
     if (!parent) continue;
     parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
   }
-  props.container.normalize();
+  container.normalize();
   matchCount.value = 0;
-  currentIdx.value = 0;
+  if (resetIndex) currentIdx.value = 0;
   resumeObserver();
 }
 
-function doSearch() {
-  clearMarks();
+function clearMarks() {
+  clearMarksIn(props.container, true);
+}
+
+function doSearch(options: { preserveIndex?: boolean; scroll?: boolean } = {}) {
+  const { preserveIndex = false, scroll = true } = options;
+  const prevIdx = currentIdx.value;
+  clearMarksIn(props.container, !preserveIndex);
   const q = query.value.trim();
   if (!q || !props.container) return;
 
   pauseObserver();
 
-  const lower = q.toLowerCase();
+  const pattern = literalFindPattern(q, false);
   const walker = document.createTreeWalker(
     props.container,
     NodeFilter.SHOW_TEXT,
-    null,
+    {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('svg, style, script, noscript, .code-copy-button, .katex-mathml, .ps-bar')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    },
   );
 
   // Collect match positions grouped by text node.
@@ -59,13 +76,10 @@ function doSearch() {
   let node: Text | null;
   while ((node = walker.nextNode() as Text | null)) {
     const text = node.textContent || '';
-    const lowerText = text.toLowerCase();
-    let pos = 0;
-    const hits: Array<{ start: number; end: number }> = [];
-    while ((pos = lowerText.indexOf(lower, pos)) !== -1) {
-      hits.push({ start: pos, end: pos + q.length });
-      pos += 1;
-    }
+    const hits = Array.from(text.matchAll(pattern), (match) => ({
+      start: match.index!,
+      end: match.index! + match[0].length,
+    }));
     if (hits.length > 0) {
       byNode.set(node, hits);
       total += hits.length;
@@ -75,8 +89,7 @@ function doSearch() {
   if (total > 0) {
     // Apply highlights per node, descending by offset to avoid shifts.
     for (const [textNode, hits] of byNode) {
-      const sorted = [...hits].sort((a, b) => b.start - a.start);
-      for (const { start, end } of sorted) {
+      for (const { start, end } of hits.reverse()) {
         const range = document.createRange();
         range.setStart(textNode, start);
         range.setEnd(textNode, end);
@@ -86,22 +99,24 @@ function doSearch() {
       }
     }
     matchCount.value = total;
+    currentIdx.value = preserveIndex ? Math.min(prevIdx, total - 1) : 0;
+  } else {
     currentIdx.value = 0;
   }
 
   resumeObserver();
 
-  if (total > 0) highlightCurrent();
+  if (total > 0) highlightCurrent(scroll);
 }
 
-function highlightCurrent() {
+function highlightCurrent(scroll = true) {
   if (!props.container) return;
   const marks = props.container.querySelectorAll<HTMLElement>('mark.ps-mark');
   marks.forEach((m, i) => {
     m.classList.toggle('ps-mark--current', i === currentIdx.value);
   });
   const current = marks[currentIdx.value];
-  if (current) {
+  if (current && scroll) {
     current.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 }
@@ -120,7 +135,7 @@ function goPrev() {
 
 function onInput() {
   if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(doSearch, 150);
+  debounceTimer = setTimeout(() => doSearch({ preserveIndex: false, scroll: true }), 150);
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -144,15 +159,24 @@ function close() {
 function setupObserver() {
   if (observer) observer.disconnect();
   observer = new MutationObserver(() => {
-    if (query.value.trim()) {
-      nextTick(doSearch);
-    }
+    if (!query.value.trim()) return;
+    if (mutationDebounceTimer) clearTimeout(mutationDebounceTimer);
+    mutationDebounceTimer = setTimeout(() => {
+      mutationDebounceTimer = null;
+      if (query.value.trim()) {
+        doSearch({ preserveIndex: true, scroll: false });
+      }
+    }, 50);
   });
   observer.observe(props.container, { childList: true, subtree: true });
 }
 
-watch(() => props.container, (el) => {
-  if (el) setupObserver();
+watch(() => props.container, (el, oldEl) => {
+  clearMarksIn(oldEl, true);
+  if (el) {
+    setupObserver();
+    if (query.value.trim()) doSearch({ preserveIndex: false, scroll: true });
+  }
 });
 
 onMounted(() => {
@@ -164,7 +188,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer);
+  if (mutationDebounceTimer) clearTimeout(mutationDebounceTimer);
   observer?.disconnect();
+  observer = null;
   clearMarks();
 });
 

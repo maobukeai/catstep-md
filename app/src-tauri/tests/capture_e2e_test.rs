@@ -223,6 +223,58 @@ fn full_capture_flow() {
         "should land in custom folder, got {}",
         p.display(),
     );
+    let payload = serde_json::json!({"content": "Clip", "subfolder": " notes/reading "});
+    let nested = PathBuf::from(_test_handle_capture(payload.to_string().as_bytes()).unwrap());
+    assert_eq!(
+        nested.parent().unwrap(),
+        ws.join("captures/from-extension/notes/reading")
+    );
+}
+
+#[test]
+fn simultaneous_captures_keep_every_note_and_append_preserves_utf16() {
+    use app_lib::commands::{read_file_inner, write_file_with_options_inner};
+    use std::sync::Barrier;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    let start = Barrier::new(8);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for n in 0..8 {
+            let start = &start;
+            handles.push(scope.spawn(move || {
+                start.wait();
+                let text = format!("clip {n}");
+                let path = capture_write_inner(
+                    ws,
+                    "inbox",
+                    Some("Same"),
+                    &text,
+                    None,
+                    None,
+                    true,
+                    "now".into(),
+                )
+                .unwrap();
+                (path, text)
+            }));
+        }
+        let mut paths = std::collections::HashSet::new();
+        for handle in handles {
+            let (path, text) = handle.join().unwrap();
+            assert!(fs::read_to_string(&path).unwrap().contains(&text));
+            assert!(paths.insert(path));
+        }
+    });
+    let path = ws.join("daily.md").to_string_lossy().into_owned();
+    write_file_with_options_inner(path.clone(), "记录".into(), "UTF-16BE".into(), Some(true))
+        .unwrap();
+    capture_append_inner(ws, "daily.md", "完成😀").unwrap();
+    let note = read_file_inner(path).unwrap();
+    assert_eq!(note.content, "记录\n完成😀\n");
+    assert_eq!(note.encoding, "UTF-16BE");
+    assert!(note.had_bom);
 }
 
 /// Pure-function smoke: `capture_write_inner` works without any global state

@@ -329,5 +329,25 @@ test('tableNavigate Enter exitTable produces consistent text and scoped range wi
   assert.ok(!nav.text.includes('   |   '));
 });
 
+test('splitRow handles escaped backslash before pipe delimiter', () => {
+  assert.deepEqual(splitRow('| a \\\\| b |'), ['a \\', 'b']);
+});
+
+test('tableNavigate Tab and Enter on 0-row delimiter insert a body row', () => {
+  const doc = '| H1 | H2 |\n| --- | --- |';
+  const delimPos = doc.indexOf('---');
+  const tabNav = tableNavigate(doc, delimPos, 'next');
+  assert.ok(tabNav);
+  assert.equal(parseTable(tabNav.text)!.rows.length, 1);
+  const enterNav = tableNavigate(doc, delimPos, 'enter');
+  assert.ok(enterNav);
+  assert.equal(parseTable(enterNav.text)!.rows.length, 1);
+});
+
+test('displayWidth counts ZWJ/combining marks as zero and emoji/CJK accurately', () => {
+  assert.equal(displayWidth('e\u0301'), 1);
+  assert.equal(displayWidth('中文'), 4);
+});
+
 
 

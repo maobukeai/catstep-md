@@ -17,7 +17,7 @@ const PAGES_DIR = fileURLToPath(new URL('./src/pages', import.meta.url));
  * learn to ignore. If git history isn't available (shallow clone, no git in
  * the build image) we emit no lastmod at all rather than a fabricated one.
  */
-const lastmodCache = new Map();
+let pageDates;
 
 function sourceFileForUrl(url) {
   const pathname = new URL(url).pathname; // '/', '/blog/foo/'
@@ -31,26 +31,28 @@ function sourceFileForUrl(url) {
 }
 
 function gitLastmod(url) {
-  if (lastmodCache.has(url)) return lastmodCache.get(url);
-
-  let result;
-  try {
-    const file = sourceFileForUrl(url);
-    const iso = file
-      ? execFileSync('git', ['log', '-1', '--format=%cI', '--', file], {
-          cwd: PAGES_DIR,
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        }).trim()
-      : '';
-    result = iso ? new Date(iso) : undefined;
-  } catch {
-    // git missing, not a repo, or file never committed — omit lastmod.
-    result = undefined;
+  if (!pageDates) {
+    pageDates = new Map();
+    try {
+      const history = execFileSync('git', [
+        '-c', 'core.quotepath=false', 'log', '--relative', '--no-renames',
+        '--format=date:%cI', '--name-only', '--', '.',
+      ], { cwd: PAGES_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      let date;
+      for (const line of history.split(/\r?\n/)) {
+        if (line.startsWith('date:')) {
+          date = new Date(line.slice(5));
+        } else if (line.endsWith('.astro') && date && !pageDates.has(line)) {
+          pageDates.set(line, date);
+        }
+      }
+    } catch {
+      // Source archives and build images without git have no commit dates.
+    }
   }
 
-  lastmodCache.set(url, result);
-  return result;
+  const file = sourceFileForUrl(url);
+  return file && pageDates.get(path.relative(PAGES_DIR, file).split(path.sep).join('/'));
 }
 
 export default defineConfig({

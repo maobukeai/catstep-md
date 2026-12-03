@@ -34,7 +34,7 @@ Every action ends with a desktop notification — "Saved to Catstep MD inbox: <t
 
 ## First-time setup (pairing)
 
-1. Open Catstep MD on your desktop, go to **Settings → Integrations → HTTP capture endpoint**, toggle it on, and click **Show / Copy** to grab the bearer token.
+1. Open Catstep MD on your desktop, go to **Settings → AI & Extensions → HTTP capture endpoint**, toggle it on, and click **Show / Copy** to grab the bearer token.
 2. Open the clipper's **Settings** (toolbar popup → "Settings" button, or `chrome://extensions` → Details → Extension options).
 3. Paste the token. Endpoint URL stays at the default `http://127.0.0.1:7777` unless you changed it on the Catstep MD side.
 4. Click **Test connection**. On success it shows the workspace path Catstep MD currently has open. On failure it shows the exact server message.

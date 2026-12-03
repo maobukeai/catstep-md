@@ -688,6 +688,7 @@ pub async fn github_unlink_workspace(folder: String) -> Result<(), String> {
 pub struct SyncStatus {
     pub linked: bool,
     pub remote_url: String,
+    pub branch: Option<String>,
     pub auto_push: bool,
     pub auto_pull_minutes: u32,
     pub encrypted: bool,
@@ -739,15 +740,19 @@ pub async fn github_sync_status(folder: String) -> Result<SyncStatus, String> {
 
         // Ahead / behind counts vs origin/<head>. Quietly skip if origin
         // hasn't been fetched yet.
-        if let (Ok(local), Ok(upstream)) = (
-            repo.head().and_then(|h| h.peel_to_commit()),
-            repo.find_branch("origin/main", git2::BranchType::Remote)
-                .or_else(|_| repo.find_branch("origin/master", git2::BranchType::Remote))
-                .and_then(|b| b.get().peel_to_commit()),
-        ) {
-            if let Ok((a, b)) = repo.graph_ahead_behind(local.id(), upstream.id()) {
-                status.ahead = a;
-                status.behind = b;
+        if let Ok(head) = repo.head() {
+            if let Some(branch) = head.name().and_then(|name| name.strip_prefix("refs/heads/")) {
+                status.branch = Some(branch.to_owned());
+                let upstream = match repo.refname_to_id(&format!("refs/remotes/origin/{branch}")) {
+                    Err(_) if branch == "main" => repo.refname_to_id("refs/remotes/origin/master"),
+                    result => result,
+                };
+                if let (Some(local), Ok(upstream)) = (head.target(), upstream) {
+                    if let Ok((ahead, behind)) = repo.graph_ahead_behind(local, upstream) {
+                        status.ahead = ahead;
+                        status.behind = behind;
+                    }
+                }
             }
         }
 

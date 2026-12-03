@@ -1,27 +1,83 @@
 import { EditorView } from '@codemirror/view';
+import { EditorSelection, type SelectionRange } from '@codemirror/state';
 
 /**
  * Editor markdown formatting engine for Typora shortcut parity.
  * Handles both CodeMirror 6 and plain textarea fallback.
  */
 
-export function applyCmInlineFormat(
-  view: EditorView,
-  markerStart: string,
-  markerEnd = markerStart,
+function countRunBackward(text: string, endIdx: number, ch: string): number {
+  let n = 0;
+  for (let i = endIdx - 1; i >= 0 && text[i] === ch; i--) n++;
+  return n;
+}
+
+function countRunForward(text: string, startIdx: number, ch: string): number {
+  let n = 0;
+  for (let i = startIdx; i < text.length && text[i] === ch; i++) n++;
+  return n;
+}
+
+function hasInnerDelimiter(inner: string, marker: string): boolean {
+  if (!marker) return false;
+  if (marker === '**' || marker === '__') {
+    const ch = marker[0];
+    for (let i = 0; i < inner.length - 1; i++) {
+      if (inner[i] === '\\') { i++; continue; }
+      if (inner[i] === ch && inner[i + 1] === ch) return true;
+    }
+    return false;
+  }
+  if (marker === '*' || marker === '_') {
+    const ch = marker[0];
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i] === '\\') { i++; continue; }
+      if (inner[i] === ch) {
+        const run = countRunForward(inner, i, ch);
+        if (run % 2 === 1) return true;
+        i += run - 1;
+      }
+    }
+    return false;
+  }
+  for (let i = 0; i <= inner.length - marker.length; i++) {
+    if (inner[i] === '\\') { i++; continue; }
+    if (inner.startsWith(marker, i)) return true;
+  }
+  return false;
+}
+
+function canUnwrapSurroundingStar(
+  docText: string,
+  from: number,
+  to: number,
+  markerLen: 1 | 2,
+  starChar: string,
 ): boolean {
-  const sel = view.state.selection.main;
-  if (sel.empty) {
-    const insertText = `${markerStart}${markerEnd}`;
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert: insertText },
-      selection: { anchor: sel.from + markerStart.length },
-    });
-    view.focus();
-    return true;
+  const before = countRunBackward(docText, from, starChar);
+  const after = countRunForward(docText, to, starChar);
+  if (markerLen === 2) return before >= 2 && after >= 2;
+  return before >= 1 && after >= 1 && before % 2 === 1 && after % 2 === 1;
+}
+
+function computeInlineEdit(
+  docText: string,
+  from: number,
+  to: number,
+  markerStart: string,
+  markerEnd: string,
+): { from: number; to: number; insert: string; selFrom: number; selTo: number } {
+  if (from === to) {
+    return {
+      from,
+      to,
+      insert: `${markerStart}${markerEnd}`,
+      selFrom: from + markerStart.length,
+      selTo: from + markerStart.length,
+    };
   }
 
-  const selectedText = view.state.sliceDoc(sel.from, sel.to);
+  const selectedText = docText.slice(from, to);
   const isCriticComment = markerStart === '{>> ' && markerEnd === ' <<}';
 
   if (isCriticComment && selectedText.startsWith('{>>') && selectedText.endsWith('<<}') && selectedText.length >= 6) {
@@ -29,63 +85,90 @@ export function applyCmInlineFormat(
     if (unwrapped.startsWith(' ') && unwrapped.endsWith(' ') && unwrapped.length >= 2) {
       unwrapped = unwrapped.slice(1, -1);
     }
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert: unwrapped },
-      selection: { anchor: sel.from, head: sel.from + unwrapped.length },
-    });
-    view.focus();
-    return true;
+    return { from, to, insert: unwrapped, selFrom: from, selTo: from + unwrapped.length };
   }
 
-  // Check if selection itself starts and ends with the markers
+  // Self-wrapped single span toggle-off
   if (
     selectedText.startsWith(markerStart) &&
     selectedText.endsWith(markerEnd) &&
     selectedText.length >= markerStart.length + markerEnd.length
   ) {
-    const unwrapped = selectedText.slice(markerStart.length, -markerEnd.length);
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert: unwrapped },
-      selection: { anchor: sel.from, head: sel.from + unwrapped.length },
-    });
-    view.focus();
-    return true;
+    const inner = selectedText.slice(markerStart.length, -markerEnd.length);
+    const sameDelim = markerStart === markerEnd;
+    if (!sameDelim || !hasInnerDelimiter(inner, markerStart)) {
+      const starChar = markerStart[0];
+      const isStarDelim = (markerStart === '*' || markerStart === '**') && markerEnd === markerStart;
+      if (!isStarDelim || markerStart.length !== 1 || !inner.startsWith(starChar) && !inner.endsWith(starChar)) {
+        return { from, to, insert: inner, selFrom: from, selTo: from + inner.length };
+      }
+    }
   }
 
   if (isCriticComment) {
-    const before3 = view.state.sliceDoc(Math.max(0, sel.from - 3), sel.from);
-    const after3 = view.state.sliceDoc(sel.to, Math.min(view.state.doc.length, sel.to + 3));
+    const before3 = docText.slice(Math.max(0, from - 3), from);
+    const after3 = docText.slice(to, Math.min(docText.length, to + 3));
     if (before3 === '{>>' && after3 === '<<}') {
-      view.dispatch({
-        changes: { from: sel.from - 3, to: sel.to + 3, insert: selectedText },
-        selection: { anchor: sel.from - 3, head: sel.from - 3 + selectedText.length },
-      });
-      view.focus();
-      return true;
+      return {
+        from: from - 3,
+        to: to + 3,
+        insert: selectedText,
+        selFrom: from - 3,
+        selTo: from - 3 + selectedText.length,
+      };
     }
   }
 
   // Check if markers immediately surround the selection
-  const beforePos = Math.max(0, sel.from - markerStart.length);
-  const afterPos = Math.min(view.state.doc.length, sel.to + markerEnd.length);
-  const before = view.state.sliceDoc(beforePos, sel.from);
-  const after = view.state.sliceDoc(sel.to, afterPos);
+  const beforePos = Math.max(0, from - markerStart.length);
+  const afterPos = Math.min(docText.length, to + markerEnd.length);
+  const before = docText.slice(beforePos, from);
+  const after = docText.slice(to, afterPos);
 
   if (before === markerStart && after === markerEnd) {
-    view.dispatch({
-      changes: { from: beforePos, to: afterPos, insert: selectedText },
-      selection: { anchor: beforePos, head: beforePos + selectedText.length },
-    });
-    view.focus();
-    return true;
+    const isStarOrUnder = markerStart === markerEnd && (markerStart === '*' || markerStart === '**' || markerStart === '_' || markerStart === '__');
+    const canUnwrap = !isStarOrUnder || canUnwrapSurroundingStar(
+      docText,
+      from,
+      to,
+      markerStart.length as 1 | 2,
+      markerStart[0],
+    );
+    if (canUnwrap) {
+      return {
+        from: beforePos,
+        to: afterPos,
+        insert: selectedText,
+        selFrom: beforePos,
+        selTo: beforePos + selectedText.length,
+      };
+    }
   }
 
-  // Otherwise wrap
   const wrapped = `${markerStart}${selectedText}${markerEnd}`;
-  view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert: wrapped },
-    selection: { anchor: sel.from + markerStart.length, head: sel.from + markerStart.length + selectedText.length },
+  return {
+    from,
+    to,
+    insert: wrapped,
+    selFrom: from + markerStart.length,
+    selTo: from + markerStart.length + selectedText.length,
+  };
+}
+
+export function applyCmInlineFormat(
+  view: EditorView,
+  markerStart: string,
+  markerEnd = markerStart,
+): boolean {
+  const docText = view.state.doc.toString();
+  const tr = view.state.changeByRange((range: SelectionRange) => {
+    const edit = computeInlineEdit(docText, range.from, range.to, markerStart, markerEnd);
+    return {
+      changes: { from: edit.from, to: edit.to, insert: edit.insert },
+      range: EditorSelection.range(edit.selFrom, edit.selTo),
+    };
   });
+  view.dispatch(tr);
   view.focus();
   return true;
 }
@@ -114,15 +197,15 @@ export function applyCmHeading(view: EditorView, level: number): boolean {
         // Toggle off if already the same level
         newText = (indent + content).trimEnd();
       } else {
-        // Change level
-        newText = `${indent}${'#'.repeat(level)} ${content}`.trimEnd();
+        // Keep trailing space when heading has no title yet
+        newText = content ? `${indent}${'#'.repeat(level)} ${content}`.trimEnd() : `${indent}${'#'.repeat(level)} `;
       }
     } else {
       // Add heading prefix, preserving leading indentation if any
       const indentMatch = text.match(/^(\s*)(.*)$/);
       const indent = indentMatch ? indentMatch[1] : '';
       const content = indentMatch ? indentMatch[2] : text;
-      newText = `${indent}${'#'.repeat(level)} ${content}`.trimEnd();
+      newText = content ? `${indent}${'#'.repeat(level)} ${content}`.trimEnd() : `${indent}${'#'.repeat(level)} `;
     }
 
     if (newText !== text) {
@@ -131,7 +214,16 @@ export function applyCmHeading(view: EditorView, level: number): boolean {
   }
 
   if (changes.length > 0) {
-    view.dispatch({ changes });
+    const singleBlankHeading =
+      changes.length === 1 &&
+      sel.empty &&
+      startLine.number === endLine.number &&
+      level > 0 &&
+      changes[0].insert.endsWith('# ');
+    view.dispatch({
+      changes,
+      ...(singleBlankHeading ? { selection: { anchor: changes[0].from + changes[0].insert.length } } : {}),
+    });
     view.focus();
     return true;
   }
@@ -255,68 +347,9 @@ export function applyPlainInlineFormat(
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? 0;
   const val = el.value;
-
-  if (start === end) {
-    const next = val.slice(0, start) + markerStart + markerEnd + val.slice(end);
-    el.value = next;
-    const caret = start + markerStart.length;
-    el.setSelectionRange(caret, caret);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  const selected = val.slice(start, end);
-  const isCriticComment = markerStart === '{>> ' && markerEnd === ' <<}';
-
-  if (isCriticComment && selected.startsWith('{>>') && selected.endsWith('<<}') && selected.length >= 6) {
-    let unwrapped = selected.slice(3, -3);
-    if (unwrapped.startsWith(' ') && unwrapped.endsWith(' ') && unwrapped.length >= 2) {
-      unwrapped = unwrapped.slice(1, -1);
-    }
-    el.value = val.slice(0, start) + unwrapped + val.slice(end);
-    el.setSelectionRange(start, start + unwrapped.length);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  if (
-    selected.startsWith(markerStart) &&
-    selected.endsWith(markerEnd) &&
-    selected.length >= markerStart.length + markerEnd.length
-  ) {
-    const unwrapped = selected.slice(markerStart.length, -markerEnd.length);
-    el.value = val.slice(0, start) + unwrapped + val.slice(end);
-    el.setSelectionRange(start, start + unwrapped.length);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  if (isCriticComment) {
-    const before3 = val.slice(Math.max(0, start - 3), start);
-    const after3 = val.slice(end, Math.min(val.length, end + 3));
-    if (before3 === '{>>' && after3 === '<<}') {
-      el.value = val.slice(0, start - 3) + selected + val.slice(end + 3);
-      el.setSelectionRange(start - 3, start - 3 + selected.length);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      return;
-    }
-  }
-
-  // Check if markers immediately surround the selection
-  const beforePos = Math.max(0, start - markerStart.length);
-  const afterPos = Math.min(val.length, end + markerEnd.length);
-  const before = val.slice(beforePos, start);
-  const after = val.slice(end, afterPos);
-  if (before === markerStart && after === markerEnd) {
-    el.value = val.slice(0, beforePos) + selected + val.slice(afterPos);
-    el.setSelectionRange(beforePos, beforePos + selected.length);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    return;
-  }
-
-  const wrapped = markerStart + selected + markerEnd;
-  el.value = val.slice(0, start) + wrapped + val.slice(end);
-  el.setSelectionRange(start + markerStart.length, start + markerStart.length + selected.length);
+  const edit = computeInlineEdit(val, start, end, markerStart, markerEnd);
+  el.value = val.slice(0, edit.from) + edit.insert + val.slice(edit.to);
+  el.setSelectionRange(edit.selFrom, edit.selTo);
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
@@ -324,7 +357,7 @@ export function applyPlainHeading(el: HTMLTextAreaElement, level: number): void 
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? start;
   const val = el.value;
-  const blockStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', end);
   const blockEnd = nextNewline === -1 ? val.length : nextNewline;
   const blockText = val.slice(blockStart, blockEnd);
@@ -342,14 +375,21 @@ export function applyPlainHeading(el: HTMLTextAreaElement, level: number): void 
       if (curLevel === level) {
         return (indent + content).trimEnd();
       }
-      return `${indent}${'#'.repeat(level)} ${content}`.trimEnd();
+      return content ? `${indent}${'#'.repeat(level)} ${content}`.trimEnd() : `${indent}${'#'.repeat(level)} `;
     }
-    return `${'#'.repeat(level)} ${lineText}`.trimEnd();
+    const indentMatch = lineText.match(/^(\s*)(.*)$/);
+    const indent = indentMatch ? indentMatch[1] : '';
+    const content = indentMatch ? indentMatch[2] : lineText;
+    return content ? `${indent}${'#'.repeat(level)} ${content}`.trimEnd() : `${indent}${'#'.repeat(level)} `;
   });
 
   const newBlockText = newLines.join('\n');
   el.value = val.slice(0, blockStart) + newBlockText + val.slice(blockEnd);
-  el.setSelectionRange(blockStart, blockStart + newBlockText.length);
+  if (lines.length === 1 && start === end && level > 0 && newBlockText.endsWith('# ')) {
+    el.setSelectionRange(blockStart + newBlockText.length, blockStart + newBlockText.length);
+  } else {
+    el.setSelectionRange(blockStart, blockStart + newBlockText.length);
+  }
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
@@ -358,22 +398,25 @@ export function applyCmList(view: EditorView, type: 'ul' | 'ol' | 'task'): boole
   const startLine = view.state.doc.lineAt(sel.from);
   const endLine = view.state.doc.lineAt(sel.to);
   const changes: { from: number; to: number; insert: string }[] = [];
+  const multiLine = startLine.number < endLine.number;
+  let olSeq = 1;
 
   for (let lineNum = startLine.number; lineNum <= endLine.number; lineNum++) {
     const line = view.state.doc.line(lineNum);
     const text = line.text;
-    const taskMatch = text.match(/^(\s*)[-*+]\s+\[[ xX]\]\s+(.*)$/);
-    const ulMatch = text.match(/^(\s*)[-*+]\s+(.*)$/);
-    const olMatch = text.match(/^(\s*)\d+\.\s+(.*)$/);
+    if (multiLine && text.trim() === '') continue;
+    const taskMatch = text.match(/^(\s*)[-*+]\s+\[[ xX]\](?:\s+(.*)|\s*)$/);
+    const ulMatch = text.match(/^(\s*)[-*+](?:\s+(.*)|\s*)$/);
+    const olMatch = text.match(/^(\s*)\d+[.)](?:\s+(.*)|\s*)$/);
 
     let newText = text;
     if (type === 'task') {
       if (taskMatch) {
-        newText = `${taskMatch[1]}${taskMatch[2]}`;
+        newText = `${taskMatch[1]}${taskMatch[2] ?? ''}`;
       } else if (ulMatch) {
-        newText = `${ulMatch[1]}- [ ] ${ulMatch[2]}`;
+        newText = `${ulMatch[1]}- [ ] ${ulMatch[2] ?? ''}`;
       } else if (olMatch) {
-        newText = `${olMatch[1]}- [ ] ${olMatch[2]}`;
+        newText = `${olMatch[1]}- [ ] ${olMatch[2] ?? ''}`;
       } else {
         const indentMatch = text.match(/^(\s*)(.*)$/);
         const indent = indentMatch ? indentMatch[1] : '';
@@ -382,11 +425,11 @@ export function applyCmList(view: EditorView, type: 'ul' | 'ol' | 'task'): boole
       }
     } else if (type === 'ul') {
       if (taskMatch) {
-        newText = `${taskMatch[1]}- ${taskMatch[2]}`;
+        newText = `${taskMatch[1]}- ${taskMatch[2] ?? ''}`;
       } else if (ulMatch) {
-        newText = `${ulMatch[1]}${ulMatch[2]}`;
+        newText = `${ulMatch[1]}${ulMatch[2] ?? ''}`;
       } else if (olMatch) {
-        newText = `${olMatch[1]}- ${olMatch[2]}`;
+        newText = `${olMatch[1]}- ${olMatch[2] ?? ''}`;
       } else {
         const indentMatch = text.match(/^(\s*)(.*)$/);
         const indent = indentMatch ? indentMatch[1] : '';
@@ -394,13 +437,13 @@ export function applyCmList(view: EditorView, type: 'ul' | 'ol' | 'task'): boole
         newText = `${indent}- ${content}`;
       }
     } else if (type === 'ol') {
-      const idx = lineNum - startLine.number + 1;
+      const idx = olSeq++;
       if (olMatch) {
-        newText = `${olMatch[1]}${olMatch[2]}`;
+        newText = `${olMatch[1]}${olMatch[2] ?? ''}`;
       } else if (taskMatch) {
-        newText = `${taskMatch[1]}${idx}. ${taskMatch[2]}`;
+        newText = `${taskMatch[1]}${idx}. ${taskMatch[2] ?? ''}`;
       } else if (ulMatch) {
-        newText = `${ulMatch[1]}${idx}. ${ulMatch[2]}`;
+        newText = `${ulMatch[1]}${idx}. ${ulMatch[2] ?? ''}`;
       } else {
         const indentMatch = text.match(/^(\s*)(.*)$/);
         const indent = indentMatch ? indentMatch[1] : '';
@@ -462,35 +505,38 @@ export function applyPlainList(el: HTMLTextAreaElement, type: 'ul' | 'ol' | 'tas
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? start;
   const val = el.value;
-  const blockStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', end);
   const blockEnd = nextNewline === -1 ? val.length : nextNewline;
   const blockText = val.slice(blockStart, blockEnd);
 
   const lines = blockText.split('\n');
-  const newLines = lines.map((text, i) => {
-    const taskMatch = text.match(/^(\s*)[-*+]\s+\[[ xX]\]\s+(.*)$/);
-    const ulMatch = text.match(/^(\s*)[-*+]\s+(.*)$/);
-    const olMatch = text.match(/^(\s*)\d+\.\s+(.*)$/);
+  const multiLine = lines.length > 1;
+  let olSeq = 1;
+  const newLines = lines.map((text) => {
+    if (multiLine && text.trim() === '') return text;
+    const taskMatch = text.match(/^(\s*)[-*+]\s+\[[ xX]\](?:\s+(.*)|\s*)$/);
+    const ulMatch = text.match(/^(\s*)[-*+](?:\s+(.*)|\s*)$/);
+    const olMatch = text.match(/^(\s*)\d+[.)](?:\s+(.*)|\s*)$/);
     if (type === 'task') {
-      if (taskMatch) return `${taskMatch[1]}${taskMatch[2]}`;
-      if (ulMatch) return `${ulMatch[1]}- [ ] ${ulMatch[2]}`;
-      if (olMatch) return `${olMatch[1]}- [ ] ${olMatch[2]}`;
+      if (taskMatch) return `${taskMatch[1]}${taskMatch[2] ?? ''}`;
+      if (ulMatch) return `${ulMatch[1]}- [ ] ${ulMatch[2] ?? ''}`;
+      if (olMatch) return `${olMatch[1]}- [ ] ${olMatch[2] ?? ''}`;
       const im = text.match(/^(\s*)(.*)$/);
       return `${im ? im[1] : ''}- [ ] ${im ? im[2] : text}`;
     }
     if (type === 'ul') {
-      if (taskMatch) return `${taskMatch[1]}- ${taskMatch[2]}`;
-      if (ulMatch) return `${ulMatch[1]}${ulMatch[2]}`;
-      if (olMatch) return `${olMatch[1]}- ${olMatch[2]}`;
+      if (taskMatch) return `${taskMatch[1]}- ${taskMatch[2] ?? ''}`;
+      if (ulMatch) return `${ulMatch[1]}${ulMatch[2] ?? ''}`;
+      if (olMatch) return `${olMatch[1]}- ${olMatch[2] ?? ''}`;
       const im = text.match(/^(\s*)(.*)$/);
       return `${im ? im[1] : ''}- ${im ? im[2] : text}`;
     }
     if (type === 'ol') {
-      const idx = i + 1;
-      if (olMatch) return `${olMatch[1]}${olMatch[2]}`;
-      if (taskMatch) return `${taskMatch[1]}${idx}. ${taskMatch[2]}`;
-      if (ulMatch) return `${ulMatch[1]}${idx}. ${ulMatch[2]}`;
+      const idx = olSeq++;
+      if (olMatch) return `${olMatch[1]}${olMatch[2] ?? ''}`;
+      if (taskMatch) return `${taskMatch[1]}${idx}. ${taskMatch[2] ?? ''}`;
+      if (ulMatch) return `${ulMatch[1]}${idx}. ${ulMatch[2] ?? ''}`;
       const im = text.match(/^(\s*)(.*)$/);
       return `${im ? im[1] : ''}${idx}. ${im ? im[2] : text}`;
     }
@@ -507,7 +553,7 @@ export function applyPlainQuote(el: HTMLTextAreaElement): void {
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? start;
   const val = el.value;
-  const blockStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', end);
   const blockEnd = nextNewline === -1 ? val.length : nextNewline;
   const blockText = val.slice(blockStart, blockEnd);
@@ -532,13 +578,16 @@ export function stripMarkdownFormatting(text: string): string {
   while (prev !== cur) {
     prev = cur;
     cur = cur
+      .replace(/^(\s*)#{1,6}\s+/gm, '$1')
+      .replace(/^(\s*)>\s?/gm, '$1')
+      .replace(/!\[([^\]]*)\]\([^)\n\r]+\)/g, '$1')
+      .replace(/\[([^\]\n\r]+)\]\([^)\n\r]+\)/g, '$1')
       .replace(/([*_]{1,3})((?:[^\n\r]+?))\1/g, '$2')
       .replace(/~~((?:[^\n\r]+?))~~/g, '$1')
       .replace(/==((?:[^\n\r]+?))==/g, '$1')
-      .replace(/<\/?u>/gi, '')
+      .replace(/<\/?(?:u|mark|sub|sup|kbd)>/gi, '')
       .replace(/`([^`\n\r]+)`/g, '$1')
-      .replace(/\$([^$\n\r]+)\$/g, '$1')
-      .replace(/\[([^\]\n\r]+)\]\([^)\n\r]+\)/g, '$1');
+      .replace(/\$([^$\n\r]+)\$/g, '$1');
   }
   return cur;
 }
@@ -629,7 +678,7 @@ export function applyPlainHeadingStep(el: HTMLTextAreaElement, step: 1 | -1): vo
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? start;
   const val = el.value;
-  const blockStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', end);
   const blockEnd = nextNewline === -1 ? val.length : nextNewline;
   const blockText = val.slice(blockStart, blockEnd);
@@ -681,10 +730,47 @@ export function applyCmSelectLine(view: EditorView): boolean {
   return true;
 }
 
+interface WordSegment {
+  segment: string;
+  index: number;
+  isWordLike?: boolean;
+}
+interface WordSegmenter {
+  segment(input: string): Iterable<WordSegment>;
+}
+const IntlSegmenterCtor = (Intl as unknown as {
+  Segmenter?: new (locale?: string, opts?: { granularity: string }) => WordSegmenter;
+}).Segmenter;
+const wordSegmenter: WordSegmenter | null =
+  typeof IntlSegmenterCtor === 'function'
+    ? new IntlSegmenterCtor(undefined, { granularity: 'word' })
+    : null;
+
+function findWordRangeInLine(lineText: string, col: number): { from: number; to: number } | null {
+  if (wordSegmenter && /[^\x00-\x7F]/.test(lineText)) {
+    const segments: WordSegment[] = Array.from(wordSegmenter.segment(lineText));
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg.isWordLike) continue;
+      const from = seg.index;
+      const to = seg.index + seg.segment.length;
+      if (col >= from && col <= to) {
+        return { from, to };
+      }
+    }
+  }
+  const isWordChar = (c: string) => /[\p{L}\p{N}_]/u.test(c);
+  let ws = col;
+  let we = col;
+  while (ws > 0 && isWordChar(lineText[ws - 1])) ws--;
+  while (we < lineText.length && isWordChar(lineText[we])) we++;
+  return ws < we ? { from: ws, to: we } : null;
+}
+
 export function applyPlainSelectLine(el: HTMLTextAreaElement): void {
   const start = el.selectionStart ?? 0;
   const val = el.value;
-  const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const lineStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', start);
   const lineEnd = nextNewline === -1 ? val.length : nextNewline;
   el.setSelectionRange(lineStart, lineEnd);
@@ -692,6 +778,17 @@ export function applyPlainSelectLine(el: HTMLTextAreaElement): void {
 
 export function applyCmSelectWord(view: EditorView): boolean {
   const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
+  const segmented = /[^\x00-\x7F]/.test(line.text)
+    ? findWordRangeInLine(line.text, sel.head - line.from)
+    : null;
+  if (segmented) {
+    view.dispatch({
+      selection: { anchor: line.from + segmented.from, head: line.from + segmented.to },
+    });
+    view.focus();
+    return true;
+  }
   const word = view.state.wordAt(sel.head);
   if (word) {
     view.dispatch({
@@ -706,22 +803,31 @@ export function applyCmSelectWord(view: EditorView): boolean {
 export function applyPlainSelectWord(el: HTMLTextAreaElement): void {
   const start = el.selectionStart ?? 0;
   const val = el.value;
-  let wordStart = start;
-  let wordEnd = start;
-  const isWordChar = (c: string) => /[\p{L}\p{N}_]/u.test(c);
-  while (wordStart > 0 && isWordChar(val[wordStart - 1])) {
-    wordStart--;
-  }
-  while (wordEnd < val.length && isWordChar(val[wordEnd])) {
-    wordEnd++;
-  }
-  if (wordStart < wordEnd) {
-    el.setSelectionRange(wordStart, wordEnd);
+  const lineStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
+  const nl = val.indexOf('\n', start);
+  const lineEnd = nl < 0 ? val.length : nl;
+  const range = findWordRangeInLine(val.slice(lineStart, lineEnd), start - lineStart);
+  if (range) {
+    el.setSelectionRange(lineStart + range.from, lineStart + range.to);
   }
 }
 
 export function applyCmDeleteWord(view: EditorView): boolean {
   const sel = view.state.selection.main;
+  const line = view.state.doc.lineAt(sel.head);
+  const segmented = /[^\x00-\x7F]/.test(line.text)
+    ? findWordRangeInLine(line.text, sel.head - line.from)
+    : null;
+  if (segmented) {
+    const from = line.from + segmented.from;
+    const to = line.from + segmented.to;
+    view.dispatch({
+      changes: { from, to, insert: '' },
+      selection: { anchor: from },
+    });
+    view.focus();
+    return true;
+  }
   const word = view.state.wordAt(sel.head);
   if (word) {
     view.dispatch({
@@ -737,16 +843,13 @@ export function applyCmDeleteWord(view: EditorView): boolean {
 export function applyPlainDeleteWord(el: HTMLTextAreaElement): void {
   const start = el.selectionStart ?? 0;
   const val = el.value;
-  let wordStart = start;
-  let wordEnd = start;
-  const isWordChar = (c: string) => /[\p{L}\p{N}_]/u.test(c);
-  while (wordStart > 0 && isWordChar(val[wordStart - 1])) {
-    wordStart--;
-  }
-  while (wordEnd < val.length && isWordChar(val[wordEnd])) {
-    wordEnd++;
-  }
-  if (wordStart < wordEnd) {
+  const lineStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
+  const nl = val.indexOf('\n', start);
+  const lineEnd = nl < 0 ? val.length : nl;
+  const range = findWordRangeInLine(val.slice(lineStart, lineEnd), start - lineStart);
+  if (range) {
+    const wordStart = lineStart + range.from;
+    const wordEnd = lineStart + range.to;
     el.value = val.slice(0, wordStart) + val.slice(wordEnd);
     el.setSelectionRange(wordStart, wordStart);
     el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -782,7 +885,7 @@ export function applyPlainDeleteLine(el: HTMLTextAreaElement): void {
   const start = el.selectionStart ?? 0;
   const end = el.selectionEnd ?? start;
   const val = el.value;
-  const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+  const lineStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
   const nextNewline = val.indexOf('\n', end);
   let deleteEnd: number;
   let deleteStart = lineStart;

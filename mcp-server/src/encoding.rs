@@ -14,11 +14,10 @@
 //! reported, keeping the BOM the file carried.
 
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{Encoding, UTF_8};
+use encoding_rs::Encoding;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 // ---------------------------------------------------------------------------
 // atomic_write — crash/power-loss-safe overwrite.
@@ -29,36 +28,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // process so two concurrent writes can never interleave. Failed temp files are
 // removed best-effort; the target is never left truncated.
 // ---------------------------------------------------------------------------
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-
-    let file_name = path
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".to_string());
-    let tmp = path.with_file_name(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        seq
-    ));
-
-    let write_tmp = || -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        // fsync BEFORE rename — a power cut after the rename must not find
-        // the data blocks still in flight.
-        f.sync_all()?;
-        Ok(())
-        // `f` drops here, releasing the handle before the rename.
-    };
-    if let Err(e) = write_tmp() {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("atomic write failed (temp): {e}"));
+pub fn atomic_write(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".catstep-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+        if overwrite {
+            if let Ok(meta) = fs::metadata(path) {
+                builder.permissions(meta.permissions());
+            }
+        }
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("atomic write failed (rename): {e}"));
+    let mut temp = builder.tempfile_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    if overwrite {
+        temp.persist(path)?;
+    } else {
+        temp.persist_noclobber(path)?;
     }
     Ok(())
 }
@@ -77,19 +67,10 @@ pub fn atomic_write_encoded(
     content: &str,
     encoding_label: &str,
     had_bom: bool,
-) -> Result<(), String> {
-    let enc = Encoding::for_label(encoding_label.as_bytes()).unwrap_or(UTF_8);
-    let (cow, _, had_errors) = enc.encode(content);
-    if had_errors {
-        return Err(format!(
-            "Some characters cannot be represented in {}",
-            enc.name()
-        ));
-    }
-    // `encode()` never emits a BOM; re-add the one the original had.
-    // `had_bom` only ever comes from `sniff_bom`, so the encoding here is
-    // always one of these three; anything else just gets no BOM.
-    let mut bytes = Vec::with_capacity(cow.len() + 3);
+) -> Result<usize, String> {
+    let enc = Encoding::for_label(encoding_label.as_bytes())
+        .ok_or_else(|| format!("Unsupported text encoding: {encoding_label}"))?;
+    let mut bytes = Vec::with_capacity(content.len() + 3);
     if had_bom {
         match enc.name() {
             "UTF-8" => bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]),
@@ -98,8 +79,26 @@ pub fn atomic_write_encoded(
             _ => {}
         }
     }
-    bytes.extend_from_slice(cow.as_ref());
-    atomic_write(path, &bytes)
+    // encoding_rs emits UTF-8 for both UTF-16 labels. Serialize the code
+    // units explicitly, just as the desktop editor does.
+    if enc == encoding_rs::UTF_16LE || enc == encoding_rs::UTF_16BE {
+        for unit in content.encode_utf16() {
+            let pair = if enc == encoding_rs::UTF_16LE {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            bytes.extend_from_slice(&pair);
+        }
+    } else {
+        let (cow, output_encoding, had_errors) = enc.encode(content);
+        if had_errors || output_encoding != enc {
+            return Err(format!("Some characters cannot be represented in {}", enc.name()));
+        }
+        bytes.extend_from_slice(cow.as_ref());
+    }
+    atomic_write(path, &bytes, true).map_err(|e| e.to_string())?;
+    Ok(bytes.len())
 }
 
 /// Decoded text plus the metadata needed to write it back faithfully.
@@ -286,6 +285,24 @@ mod tests {
         atomic_write_encoded(&path, &det.content, &det.encoding, det.had_bom).unwrap();
         let written = fs::read(&path).unwrap();
         assert!(written.starts_with(&[0xEF, 0xBB, 0xBF]), "BOM lost");
+    }
+
+    #[test]
+    fn utf16_append_preserves_byte_order_bom_and_surrogate_pairs() {
+        let path = fresh_dir("utf16").join("note.md");
+        for (label, bom) in [("UTF-16LE", [0xff, 0xfe]), ("UTF-16BE", [0xfe, 0xff])] {
+            let mut original = bom.to_vec();
+            let units = |text: &str| text.encode_utf16().flat_map(|unit| {
+                if label == "UTF-16LE" { unit.to_le_bytes() } else { unit.to_be_bytes() }
+            }).collect::<Vec<_>>();
+            original.extend(units("笔记\r\n"));
+            fs::write(&path, &original).unwrap();
+            let det = read_text_detected(&path).unwrap();
+            let count = atomic_write_encoded(&path, &(det.content + "🐈"), &det.encoding, det.had_bom).unwrap();
+            original.extend(units("🐈"));
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(count, original.len());
+        }
     }
 
     /// Content the target encoding cannot represent must fail loudly — the

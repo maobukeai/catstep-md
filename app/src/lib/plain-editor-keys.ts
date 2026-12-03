@@ -26,7 +26,7 @@ export function computePlainTabEdit(
   if (!outdent && s === e) {
     return { value: v.slice(0, s) + INDENT + v.slice(e), selStart: s + INDENT.length, selEnd: s + INDENT.length };
   }
-  const lineStart = v.lastIndexOf('\n', s - 1) + 1;
+  const lineStart = s === 0 ? 0 : v.lastIndexOf('\n', s - 1) + 1;
   const nl = v.indexOf('\n', e);
   const lineEnd = nl < 0 ? v.length : nl;
   const region = v.slice(lineStart, lineEnd);
@@ -61,7 +61,7 @@ export function computeSmartEnter(el: TextAreaLike): { value: string; caret: num
   if (el.selectionStart !== el.selectionEnd) return null;
   const v = el.value;
   const caret = el.selectionStart ?? 0;
-  const lineStart = v.lastIndexOf('\n', caret - 1) + 1;
+  const lineStart = caret === 0 ? 0 : v.lastIndexOf('\n', caret - 1) + 1;
   const nl = v.indexOf('\n', caret);
   const lineEnd = nl < 0 ? v.length : nl;
   const line = v.slice(lineStart, lineEnd);

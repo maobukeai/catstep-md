@@ -9,7 +9,9 @@ import { initI18n, t } from './lib/i18n.js';
 import { loadSettings } from './lib/storage.js';
 
 async function applyI18n(): Promise<void> {
-  await initI18n();
+  document.documentElement.lang = await initI18n();
+  const badge = document.getElementById('pair-status');
+  if (badge) badge.title = t('clipper.popup.openOptions');
   document.title = t('clipper.popup.title');
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-i18n]'))) {
     const key = el.dataset.i18n;
@@ -53,12 +55,12 @@ async function refreshPairStatus(): Promise<void> {
 
   try {
     const res = await getHealth(settings);
-    if (res.ok) {
+    if (res.ok && res.data.workspace_open) {
       badge.classList.add('header__status--ok');
       statusText.textContent = `${t('clipper.popup.paired')} · v${res.data.version}`;
     } else {
       badge.classList.add('header__status--err');
-      statusText.textContent = t('clipper.popup.unpaired');
+      statusText.textContent = res.ok ? t('clipper.options.testNoWorkspace') : t('clipper.popup.unpaired');
     }
   } catch {
     badge.classList.add('header__status--err');

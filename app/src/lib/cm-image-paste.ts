@@ -47,6 +47,12 @@ export interface ImagePasteOptions {
    *  Supports `${filename}` (note stem). Relative templates resolve against
    *  the note's folder; absolute paths are used as-is. */
   getCustomPath?: () => string;
+  /** Fallback replacement handler when the originating tab is no longer active in `view`. */
+  replaceTokenInTab?: (token: string, finalText: string) => void;
+}
+
+function encodeMdPath(p: string): string {
+  return p.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
 }
 
 /** Minimal front-matter imageRoot parser (kept local to avoid import cycles). */
@@ -143,13 +149,17 @@ function resolveAssetsDir(
     // markdown URL; the on-disk dir is rebuilt with the platform separator.
     const stem = basenameNoExt(filePath);
     const raw = (customPath || './images/${filename}/').trim();
-    const urlPrefix = raw
-      .replace(/\$\{filename\}/g, stem)
+    const expanded = raw.replace(/\$\{filename\}/g, stem);
+    if (expanded.startsWith('~')) {
+      const fallback = `${stem}.assets`;
+      return { dir: joinPath(parent, fallback, sepCh) + sepCh, urlPrefix: fallback };
+    }
+    const urlPrefix = expanded
       .replace(/\\/g, '/')
       .replace(/\/+$/, ''); // drop trailing slash; `${urlPrefix}/${file}` re-adds it
-    // Absolute? (`/…`, `~…`, or `C:\…`) → use as-is; otherwise join onto the
+    // Absolute? (`/…` or `C:\…`) → use as-is; otherwise join onto the
     // note's folder. `./` and `.` segments are dropped when building the dir.
-    const isAbs = /^([/~]|[A-Za-z]:[\\/])/.test(raw);
+    const isAbs = /^(\/|[A-Za-z]:[\\/])/.test(expanded);
     let dir: string;
     if (isAbs) {
       dir = urlPrefix.replace(/\//g, sepCh);
@@ -213,7 +223,7 @@ async function prepareLocalTarget(
   if (imageRoot && filePath) {
     const rootAbs = imageRoot.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(imageRoot);
     const rootDir = rootAbs ? imageRoot : joinPath(dirnameOf(filePath, sepCh), imageRoot, sepCh);
-    return { fullPath: joinPath(rootDir, filename, sepCh), insertText: `![](${filename})` };
+    return { fullPath: joinPath(rootDir, filename, sepCh), insertText: `![](${encodeMdPath(filename)})` };
   }
   if (filePath) {
     const mode = opts.getAttachmentMode ? opts.getAttachmentMode() : 'shared';
@@ -222,14 +232,14 @@ async function prepareLocalTarget(
     const { dir: assetsDir, urlPrefix } = resolveAssetsDir(filePath, sepCh, mode, sharedDir, customPath);
     return {
       fullPath: joinPath(assetsDir, filename, sepCh),
-      insertText: `![](${urlPrefix}/${filename})`,
+      insertText: `![](${encodeMdPath(`${urlPrefix}/${filename}`)})`,
     };
   }
   const t = await resolveTempDir(opts.tempDir);
   const fullPath = joinPath(joinPath(t, 'solomd', sepCh), filename, sepCh);
   // Forward slashes in the markdown URL — markdown-it eats `\` as escapes on
   // Windows, mangling the preview src. (No-op on macOS/Linux.)
-  return { fullPath, insertText: `![](${fullPath.replace(/\\/g, '/')})` };
+  return { fullPath, insertText: `![](${encodeMdPath(fullPath.replace(/\\/g, '/'))})` };
 }
 
 /** Temp path for an image we only need transiently (upload source when not
@@ -262,13 +272,13 @@ async function writeBytes(fullPath: string, bytes: Uint8Array): Promise<boolean>
 export function insertSmartImage(view: EditorView, imageMarkdown: string): void {
   const sel = view.state.selection.main;
   const doc = view.state.doc;
-  const pos = sel.head;
+  const pos = sel.from;
   const line = doc.lineAt(pos);
   const lineText = line.text;
   const isLineBlank = lineText.trim().length === 0;
 
   let insertFrom = pos;
-  let insertTo = sel.empty ? pos : sel.to;
+  let insertTo = sel.to;
   let prefix = '';
   let suffix = '';
 
@@ -306,11 +316,21 @@ function insertAtCursor(view: EditorView, text: string): void {
 /** Replace the `![](token)` upload placeholder with `finalText`, locating it
  *  live in the current doc so concurrent typing doesn't desync the position.
  *  No-op if the user already deleted the placeholder. */
-function replaceToken(view: EditorView, token: string, finalText: string): void {
+function replaceToken(
+  view: EditorView,
+  token: string,
+  finalText: string,
+  opts?: ImagePasteOptions,
+): void {
   const needle = `![](${token})`;
   const idx = view.state.doc.toString().indexOf(needle);
-  if (idx < 0) return;
-  view.dispatch({ changes: { from: idx, to: idx + needle.length, insert: finalText } });
+  if (idx >= 0) {
+    try {
+      view.dispatch({ changes: { from: idx, to: idx + needle.length, insert: finalText } });
+      return;
+    } catch {}
+  }
+  opts?.replaceTokenInTab?.(token, finalText);
 }
 
 /**
@@ -368,6 +388,7 @@ async function saveAndInsert(
 
   if (!up || !up.onPaste) {
     if (await writeBytes(local.fullPath, bytes)) insertAtCursor(view, local.insertText);
+    else opts.notify?.('error', 'toast.imageSaveFailed');
     return;
   }
 
@@ -375,7 +396,7 @@ async function saveAndInsert(
   let srcPath: string;
   if (up.keepLocal) {
     if (!(await writeBytes(local.fullPath, bytes))) {
-      insertAtCursor(view, local.insertText);
+      opts.notify?.('error', 'toast.imageSaveFailed');
       return;
     }
     srcPath = local.fullPath;
@@ -384,6 +405,7 @@ async function saveAndInsert(
     if (!(await writeBytes(temp, bytes))) {
       // Temp write failed — fall back to a plain local save.
       if (await writeBytes(local.fullPath, bytes)) insertAtCursor(view, local.insertText);
+      else opts.notify?.('error', 'toast.imageSaveFailed');
       return;
     }
     srcPath = temp;
@@ -399,10 +421,10 @@ async function saveAndInsert(
       await copyFile(srcPath, local.fullPath);
       return local.insertText;
     } catch {
-      return `![](${srcPath.replace(/\\/g, '/')})`;
+      return `![](${encodeMdPath(srcPath.replace(/\\/g, '/'))})`;
     }
   });
-  replaceToken(view, token, finalText);
+  replaceToken(view, token, finalText, opts);
 }
 
 /**
@@ -572,10 +594,10 @@ export async function insertImageFromPath(
       await copyFile(srcPath, local.fullPath);
       return local.insertText;
     } catch {
-      return `![](${srcPath.replace(/\\/g, '/')})`;
+      return `![](${encodeMdPath(srcPath.replace(/\\/g, '/'))})`;
     }
   });
-  replaceToken(view, token, finalText);
+  replaceToken(view, token, finalText, opts);
 }
 
 export function imagePasteExtension(opts: ImagePasteOptions) {

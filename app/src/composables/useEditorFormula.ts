@@ -141,6 +141,7 @@ export function useEditorFormula(options: UseEditorFormulaOptions) {
       const sStart = base + (el?.selectionStart ?? 0);
       const sEnd = base + (el?.selectionEnd ?? sStart);
       const newText = docText.slice(0, sStart) + symbol + docText.slice(sEnd);
+      options.recordPlainHistory();
       options.replaceDocRange(0, docText.length, newText);
       nextTick(() => {
         options.plainSetCaret(sStart + (caretOffset ?? symbol.length));
@@ -168,12 +169,15 @@ export function useEditorFormula(options: UseEditorFormulaOptions) {
       const caret = options.plainCaretOffset();
       const span = findMathSpanAt(docText, caret);
       if (!span) return;
-      const newDelim = span.display ? '$' : '$$';
-      const newText = `${newDelim}${span.body}${newDelim}`;
+      const nextDisplay = !span.display;
+      const newText = formatMath(docText, span.from, span.to, span.body, nextDisplay);
       const updated = docText.slice(0, span.from) + newText + docText.slice(span.to);
+      options.recordPlainHistory();
       options.replaceDocRange(0, docText.length, updated);
       nextTick(() => {
-        options.plainSetCaret(span.from + newDelim.length + span.body.length);
+        const innerOff = newText.indexOf(span.body);
+        const caretTarget = span.from + (innerOff >= 0 ? innerOff + span.body.length : newText.length);
+        options.plainSetCaret(caretTarget);
         options.emitPlainCursorAndSelection();
         options.onFormulaChange?.();
       });
@@ -185,11 +189,13 @@ export function useEditorFormula(options: UseEditorFormulaOptions) {
     const caret = view.state.selection.main.head;
     const span = findMathSpanAt(docText, caret);
     if (!span) return;
-    const newDelim = span.display ? '$' : '$$';
-    const newText = `${newDelim}${span.body}${newDelim}`;
+    const nextDisplay = !span.display;
+    const newText = formatMath(docText, span.from, span.to, span.body, nextDisplay);
+    const innerOff = newText.indexOf(span.body);
+    const caretTarget = span.from + (innerOff >= 0 ? innerOff + span.body.length : newText.length);
     view.dispatch({
       changes: { from: span.from, to: span.to, insert: newText },
-      selection: { anchor: span.from + newDelim.length + span.body.length },
+      selection: { anchor: caretTarget },
     });
     view.focus();
     nextTick(() => {
@@ -208,13 +214,19 @@ export function useEditorFormula(options: UseEditorFormulaOptions) {
     const span = findMathSpanAt(source, caret);
     const from = span ? span.from : caret;
     const to = span ? span.to : caret;
+    const originalSlice = source.slice(from, to);
 
     openFormulaEditor({
       latex: span?.body ?? '',
       display: span?.display ?? false,
       labels: collectLabels(source),
-      apply: (latex: string, display: boolean) =>
-        options.replaceDocRange(from, to, formatMath(source, from, to, latex, display)),
+      apply: (latex: string, display: boolean) => {
+        const currentSource = options.isPlainWindowsEditor()
+          ? options.plainText.value || ''
+          : options.getView()?.state.doc.toString() ?? '';
+        if (currentSource.slice(from, to) !== originalSlice) return;
+        options.replaceDocRange(from, to, formatMath(currentSource, from, to, latex, display));
+      },
     });
   }
 

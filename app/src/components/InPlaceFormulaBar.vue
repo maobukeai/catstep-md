@@ -28,7 +28,7 @@ const style = computed(() => {
   const barWidth = Math.min(460, window.innerWidth - 24);
   const maxLeft = Math.max(12, window.innerWidth - barWidth - 12);
   const clampedLeft = Math.max(12, Math.min(maxLeft, props.left));
-  const clampedTop = Math.max(8, props.top);
+  const clampedTop = Math.max(8, Math.min(window.innerHeight - 160, props.top));
   return {
     top: `${clampedTop}px`,
     left: `${clampedLeft}px`,
@@ -37,7 +37,7 @@ const style = computed(() => {
 
 const rendered = computed<{ html: string; error: string }>(() => {
   const src = props.latex.trim();
-  if (!src) return { html: '<span class="katex-empty">LaTeX 实时预览</span>', error: '' };
+  if (!src) return { html: `<span class="katex-empty">${t('formulaEditor.livePreview')}</span>`, error: '' };
   try {
     const html = katex.renderToString(src, {
       displayMode: props.display,
@@ -61,15 +61,15 @@ interface PaletteItem {
 }
 
 const COMMON_SYMBOLS: PaletteItem[] = [
-  { label: 'a/b', insert: '\\frac{}{}', caret: 6, title: '分式' },
-  { label: '√', insert: '\\sqrt{}', caret: 6, title: '根号' },
-  { label: 'xⁿ', insert: '^{}', caret: 2, title: '上标' },
-  { label: 'xₙ', insert: '_{}', caret: 2, title: '下标' },
-  { label: '∑', insert: '\\sum_{i=1}^{n} ', caret: 15, title: '求和' },
-  { label: '∫', insert: '\\int_{a}^{b} ', caret: 13, title: '积分' },
-  { label: 'lim', insert: '\\lim_{x \\to 0} ', caret: 15, title: '极限' },
-  { label: '()', insert: '\\left( \\right)', caret: 7, title: '自适应括号' },
-  { label: 'matrix', insert: '\\begin{pmatrix}\n a & b \\\\\n c & d\n\\end{pmatrix}', caret: 17, title: '矩阵' },
+  { label: 'a/b', insert: '\\frac{}{}', caret: 6, title: 'a/b' },
+  { label: '√', insert: '\\sqrt{}', caret: 6, title: 'sqrt' },
+  { label: 'xⁿ', insert: '^{}', caret: 2, title: 'sup' },
+  { label: 'xₙ', insert: '_{}', caret: 2, title: 'sub' },
+  { label: '∑', insert: '\\sum_{i=1}^{n} ', caret: 15, title: 'sum' },
+  { label: '∫', insert: '\\int_{a}^{b} ', caret: 13, title: 'int' },
+  { label: 'lim', insert: '\\lim_{x \\to 0} ', caret: 15, title: 'lim' },
+  { label: '()', insert: '\\left( \\right)', caret: 7, title: '( )' },
+  { label: 'matrix', insert: '\\begin{pmatrix}\n a & b \\\\\n c & d\n\\end{pmatrix}', caret: 17, title: 'matrix' },
   { label: 'α', insert: '\\alpha ', title: 'alpha' },
   { label: 'β', insert: '\\beta ', title: 'beta' },
   { label: 'θ', insert: '\\theta ', title: 'theta' },
@@ -78,18 +78,26 @@ const COMMON_SYMBOLS: PaletteItem[] = [
   { label: 'σ', insert: '\\sigma ', title: 'sigma' },
   { label: 'ω', insert: '\\omega ', title: 'omega' },
   { label: 'Δ', insert: '\\Delta ', title: 'Delta' },
-  { label: '≤', insert: '\\le ', title: '小于等于' },
-  { label: '≥', insert: '\\ge ', title: '大于等于' },
-  { label: '≠', insert: '\\ne ', title: '不等于' },
-  { label: '≈', insert: '\\approx ', title: '约等于' },
-  { label: '±', insert: '\\pm ', title: '正负号' },
-  { label: '×', insert: '\\times ', title: '乘号' },
-  { label: '÷', insert: '\\div ', title: '除号' },
-  { label: '·', insert: '\\cdot ', title: '点乘' },
-  { label: '∞', insert: '\\infty ', title: '无穷' },
-  { label: '→', insert: '\\to ', title: '趋向于' },
-  { label: '∈', insert: '\\in ', title: '属于' },
+  { label: '≤', insert: '\\le ', title: '\\le' },
+  { label: '≥', insert: '\\ge ', title: '\\ge' },
+  { label: '≠', insert: '\\ne ', title: '\\ne' },
+  { label: '≈', insert: '\\approx ', title: '\\approx' },
+  { label: '±', insert: '\\pm ', title: '\\pm' },
+  { label: '×', insert: '\\times ', title: '\\times' },
+  { label: '÷', insert: '\\div ', title: '\\div' },
+  { label: '·', insert: '\\cdot ', title: '\\cdot' },
+  { label: '∞', insert: '\\infty ', title: '\\infty' },
+  { label: '→', insert: '\\to ', title: '\\to' },
+  { label: '∈', insert: '\\in ', title: '\\in' },
 ];
+
+function insertPaletteItem(item: PaletteItem) {
+  if (item.label === 'matrix' && !props.display) {
+    emit('insert', '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}', 16);
+    return;
+  }
+  emit('insert', item.insert, item.caret);
+}
 </script>
 
 <template>
@@ -98,7 +106,7 @@ const COMMON_SYMBOLS: PaletteItem[] = [
     <div class="formula-preview-strip">
       <div v-if="rendered.html" class="formula-render" v-html="rendered.html"></div>
       <div v-else class="formula-error" :title="rendered.error">
-        <span class="error-badge">⚠️ 语法错误</span>
+        <span class="error-badge">{{ t('formulaEditor.syntaxError') }}</span>
         <span class="error-text">{{ rendered.error }}</span>
       </div>
 
@@ -108,23 +116,28 @@ const COMMON_SYMBOLS: PaletteItem[] = [
             type="button"
             class="formula-mode-btn"
             :class="{ 'is-active': !display }"
-            :title="'切换为行内公式 ($)'" @click="display && emit('toggle-display')">{{ '行内 $' }}</button>
+            :title="t('formulaEditor.switchInline')"
+            @click="display && emit('toggle-display')"
+          >{{ t('formulaEditor.inline') }}</button>
           <button
             type="button"
             class="formula-mode-btn"
             :class="{ 'is-active': display }"
-            :title="'切换为独立公式块 ($$)'" @click="!display && emit('toggle-display')">{{ '块级 $$' }}</button>
+            :title="t('formulaEditor.switchBlock')"
+            @click="!display && emit('toggle-display')"
+          >{{ t('formulaEditor.block') }}</button>
         </div>
         <button
           class="formula-btn"
-          :title="t('formulaEditor.heading') || '打开完整公式编辑器'"
+          :title="t('formulaEditor.heading')"
           @click="emit('open-full')"
         >
           <span class="btn-icon">▦</span>
         </button>
         <button
           class="formula-btn formula-btn--close"
-          title="关闭浮动条"
+          :title="t('common.close')"
+          :aria-label="t('common.close')"
           @click="emit('close')"
         >
           ×
@@ -139,7 +152,7 @@ const COMMON_SYMBOLS: PaletteItem[] = [
         :key="item.label"
         class="palette-btn"
         :title="item.title || item.label"
-        @click="emit('insert', item.insert, item.caret)"
+        @click="insertPaletteItem(item)"
       >
         {{ item.label }}
       </button>

@@ -48,14 +48,12 @@ export function useGithubSync() {
   }
 
   let listening = false;
+  let stopFolderWatch: (() => void) | undefined;
+  let stopTimerWatch: (() => void) | undefined;
+  let bootTimer: ReturnType<typeof setTimeout> | undefined;
   let pulltimer: ReturnType<typeof setInterval> | null = null;
   // Debounce auto-push so a flurry of saves coalesces into one push.
   let pushTimer: ReturnType<typeof setTimeout> | null = null;
-
-  async function refreshIfLinked(folder: string | null): Promise<void> {
-    if (!folder) return;
-    await sync.refreshStatus(folder);
-  }
 
   /** Return the provider-specific i18n key for a toast message. */
   function syncToast(key: string): string {
@@ -82,11 +80,12 @@ export function useGithubSync() {
 
   function onSaved(): void {
     if (pushTimer) clearTimeout(pushTimer);
+    const savedFolder = workspace.currentFolder;
     // 5s debounce: AutoGit has just committed; give the user a moment in
     // case they ⌘S three more times before going to lunch.
     pushTimer = setTimeout(() => {
       pushTimer = null;
-      void pushIfWanted();
+      if (workspace.currentFolder === savedFolder) void pushIfWanted();
     }, 5000);
   }
 
@@ -204,14 +203,14 @@ export function useGithubSync() {
 
     // Whenever workspace changes, refresh the linked status. Whenever
     // the auto-pull interval changes, reschedule the timer.
-    watch(
+    stopFolderWatch = watch(
       () => workspace.currentFolder,
       (f) => {
-        void refreshIfLinked(f);
+        void sync.refreshStatus(f);
       },
       { immediate: true },
     );
-    watch(
+    stopTimerWatch = watch(
       () => [sync.status?.linked, sync.status?.auto_pull_minutes],
       () => rescheduleTimer(),
       { immediate: true },
@@ -223,12 +222,12 @@ export function useGithubSync() {
     // pull 2s after every launch (the old boot pull ignored the setting).
     // If the status hasn't landed yet, refresh it once so the decision
     // uses the real auto_pull_minutes, not "not loaded yet".
-    setTimeout(() => {
+    bootTimer = setTimeout(() => {
       void (async () => {
         const folder = workspace.currentFolder;
         if (!folder) return;
         if (!sync.status) await sync.refreshStatus(folder);
-        if ((sync.status?.auto_pull_minutes ?? 0) <= 0) return;
+        if (!listening || workspace.currentFolder !== folder || (sync.status?.auto_pull_minutes ?? 0) <= 0) return;
         await pullIfWanted();
       })();
     }, 2000);
@@ -237,6 +236,9 @@ export function useGithubSync() {
   function stop(): void {
     if (!listening) return;
     listening = false;
+    stopFolderWatch?.();
+    stopTimerWatch?.();
+    clearTimeout(bootTimer);
     window.removeEventListener('solomd:saved', onSaved as EventListener);
     if (pulltimer) {
       clearInterval(pulltimer);

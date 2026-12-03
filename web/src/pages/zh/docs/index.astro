@@ -14,9 +14,9 @@ const docs = [
   { slug: 'icloud', title: '用 iCloud 同步', lead: '不用注册、不用插件：把笔记文件夹放进 iCloud 云盘就行。含 Mac / iPhone 步骤与冲突注意事项。' },
   { slug: 'ai', title: 'AI 功能', lead: 'BYOK 接入 14+ 家模型或本地 Ollama;智能体面板、AI 改写、定时配方、RAG 语义搜索。' },
   { slug: 'settings', title: '设置参考', lead: '外观、字体、编辑器行为、文件与会话、隐私遥测 —— 每个选项都讲清楚。' },
-  { slug: 'shortcuts', title: '键盘快捷键', lead: '全部快捷键 —— 文件 / 视图 / 编辑 / 导出。' },
-  { slug: 'export', title: '导出与复制', lead: 'PDF / DOCX / HTML / PNG / 打印 / 富文本复制 —— 什么场景用哪个。' },
-  { slug: 'markdown-syntax', title: 'Markdown 语法参考', lead: '标题、列表、表格、公式、Mermaid —— 猫步 MD 支持的全部语法。' },
+  { slug: 'shortcuts', english: true, title: '键盘快捷键', lead: '全部快捷键 —— 文件 / 视图 / 编辑 / 导出。' },
+  { slug: 'export', english: true, title: '导出与复制', lead: 'PDF / DOCX / HTML / PNG / 打印 / 富文本复制 —— 什么场景用哪个。' },
+  { slug: 'markdown-syntax', english: true, title: 'Markdown 语法参考', lead: '标题、列表、表格、公式、Mermaid —— 猫步 MD 支持的全部语法。' },
   { slug: 'mcp', title: 'MCP 服务', lead: '让 Claude Desktop / Codex CLI / Cursor 等 AI 客户端直接读写你的笔记仓库。' },
   { slug: 'cli', title: '命令行工具', lead: 'solomd：open / new / list / search / cat —— 在 Shell 里管道处理 Markdown。' },
 ];
@@ -35,8 +35,8 @@ const docs = [
 
       <div class="docs-cards">
         {docs.map((d) => (
-          <a href={`/zh/docs/${d.slug}/`} class="docs-card">
-            <h2>{d.title}</h2>
+          <a href={`${d.english ? '' : '/zh'}/docs/${d.slug}/`} class="docs-card">
+            <h2>{d.title}{d.english && '（英文）'}</h2>
             <p>{d.lead}</p>
             <span class="arrow">→</span>
           </a>

@@ -194,8 +194,8 @@ async function extract(
   tabId: number,
   kind: 'extract-page' | 'extract-selection',
 ): Promise<ExtractResponse> {
-  await ensureContentScript(tabId);
   try {
+    await ensureContentScript(tabId);
     const reply = (await browser.tabs.sendMessage(tabId, { kind } as never)) as ExtractResponse;
     return reply ?? { ok: false, error: 'no reply from content script' };
   } catch (e) {
@@ -278,7 +278,7 @@ async function runCapture(
   }
 
   const url = linkUrl ?? tab.url ?? '';
-  const title = (tab.title ?? linkText ?? url).trim() || url;
+  const title = linkUrl ? (linkText?.trim() || url) : (tab.title?.trim() || url);
 
   let payload: CapturePayload;
 
@@ -299,7 +299,7 @@ async function runCapture(
       inbox: true,
     };
   } else if (kind === 'selection' || kind === 'page') {
-    if (!tab.id) {
+    if (tab.id == null) {
       return failNotify({ ok: false, kind: 'server', message: 'no tab id' });
     }
     let extracted = await extract(
@@ -308,6 +308,7 @@ async function runCapture(
     );
     // Selection mode falls back to full-page when the selection was empty.
     if (kind === 'selection' && !extracted.ok && extracted.error === 'no selection') {
+      kind = 'page';
       extracted = await extract(tab.id, 'extract-page');
     }
     if (!extracted.ok) {

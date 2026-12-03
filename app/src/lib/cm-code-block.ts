@@ -25,8 +25,7 @@ export class CodeBlockWidget extends WidgetType {
     this.label = label;
   }
   eq(other: CodeBlockWidget) {
-    return this.source === other.source && this.from === other.from &&
-      this.to === other.to && this.editFrom === other.editFrom && this.label === other.label;
+    return this.source === other.source && this.label === other.label;
   }
   private currentEditFrom(view: EditorView): number | null {
     // The IME/input quiet period maps decorations without rebuilding widget

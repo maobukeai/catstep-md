@@ -54,7 +54,7 @@ Shipped foundation (any v4.0 work assumes this is in place):
 
 - **Editor.** WYSIWYG live-edit (incl. image+table widgets in v3.6), tabs+splits, KaTeX+Mermaid, image paste to `_assets/`, slideshow (`⌘⌥P`), Vim mode, Hunspell+CJK proofread, semantic search (`⌘⇧F`), wikilinks+backlinks, Pandoc export, CJK encoding auto-detect (GBK / Big5 / Shift-JIS).
 - **AI.** 14 BYOK providers — OpenAI · Claude · Gemini · DeepSeek · Qwen · GLM · Kimi · Doubao · SiliconFlow · OpenRouter · Mistral · Groq · xAI · **Ollama**. Per-document rewrite, AI Settings + Toolbar AI button, real verified model lineups.
-- **Sync.** GitHub-backed push-on-save, optional E2EE (Argon2id + XChaCha20-Poly1305), GitLab/Gitea/any HTTPS git URL, public read-only share at `github.com/maobukeai/catstep-md/share/?repo=…&path=…`.
+- **Sync.** GitHub-backed push-on-save, optional E2EE (Argon2id + XChaCha20-Poly1305), GitLab/Gitea/any HTTPS git URL, and direct repository links for unencrypted notes.
 - **Agent endpoint.** `catstep-mcp` bundled (13 tools, 5 Catstep MD-only: `autogit_log` / `autogit_diff` / `autogit_rollback` / `sync_status` / `share_url`); `solomd agent <prompt>` CLI handoff to claude / codex.
 - **AutoGit.** Per-note libgit2 commits inside the workspace, `vendored-libgit2` (no system git needed), History panel + diff + rollback.
 - **Capture.** HTTP localhost endpoint (token auth, 127.0.0.1 only), browser web clipper (Chrome MV3 + Firefox MV2), iOS Shortcuts integration on iPad.

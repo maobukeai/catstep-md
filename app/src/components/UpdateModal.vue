@@ -10,6 +10,7 @@ import {
   cancelAutoInstall,
   installUpdateAndRestart,
   formatBytes,
+  formatUpdateError,
   openReleaseUrl,
   resolveMatchedAsset,
 } from '../lib/check-update';
@@ -102,7 +103,7 @@ async function handleStartDownload() {
   } catch (e) {
     if (sharedUpdaterState.status === 'cancelled') return;
     console.error('Update download error:', e);
-    toasts.error(String(e));
+    toasts.error(formatUpdateError(e));
   }
 }
 
@@ -131,7 +132,7 @@ async function handlePrimaryAction() {
 
 async function handleCancelDownload() {
   try { await cancelUpdateDownload(); }
-  catch (error) { toasts.error(String(error)); }
+  catch (error) { toasts.error(formatUpdateError(error)); }
 }
 
 async function handleInstall() {
@@ -152,7 +153,7 @@ async function handleInstall() {
   try {
     if (await installUpdateAndRestart(undefined, true)) toasts.info(t('settings.updateInstalling'));
   } catch (e) {
-    toasts.error(t('settings.installUpdateFailed', { error: String(e) }));
+    toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(e) }));
   }
 }
 
@@ -179,7 +180,7 @@ function handleNotesClick(e: MouseEvent) {
   <DsModal
     :model-value="modelValue"
     width="530px"
-    z-index="12000"
+    z-index="12500"
     @update:model-value="handleClose"
   >
     <div class="update-modal">
@@ -384,9 +385,16 @@ function handleNotesClick(e: MouseEvent) {
               {{ t('settings.cancelAutoRestart') }}
             </button>
           </div>
-          <p v-if="sharedUpdaterState.installError" class="is-error">
-            {{ t('settings.installUpdateFailed', { error: sharedUpdaterState.installError }) }}
-          </p>
+          <div v-if="sharedUpdaterState.installError" class="update-modal__install-error" role="alert">
+            <svg class="update-modal__install-error-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            <span class="update-modal__install-error-text">
+              {{ t('settings.installUpdateFailed', { error: sharedUpdaterState.installError }) }}
+            </span>
+          </div>
         </div>
 
         <!-- Automation Settings Toggles (Custom Styled Checkboxes) -->
@@ -1076,6 +1084,32 @@ function handleNotesClick(e: MouseEvent) {
 }
 .update-modal__countdown-cancel:hover {
   color: var(--text, #1e293b);
+}
+
+.update-modal__install-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #ef4444 9%, var(--bg-elev, transparent));
+  border: 1px solid color-mix(in srgb, #ef4444 26%, transparent);
+  color: color-mix(in srgb, #dc2626 88%, var(--text));
+  font-size: 12px;
+  line-height: 1.45;
+  user-select: text;
+}
+
+.update-modal__install-error-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #ef4444;
+}
+
+.update-modal__install-error-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
 }
 
 /* Custom Checkbox Design */

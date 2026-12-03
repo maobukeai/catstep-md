@@ -32,6 +32,7 @@ import { eastAsianWidthType } from 'get-east-asian-width';
 
 const ASTERISK = 42;
 const UNDERSCORE = 95;
+const TILDE = 126;
 
 // CommonMark counts both Unicode punctuation and symbols as "punctuation";
 // @lezer/markdown uses the same class.
@@ -90,13 +91,56 @@ function codePointFrom(text: string, pos: number): number {
   return text.codePointAt(pos) ?? -1;
 }
 
-/** The stock Emphasis inline parser, captured before we shadow it. */
-function builtinEmphasisParser(): ((cx: any, next: number, start: number) => number) | null {
+function lookupInlineParser(name: string): ((cx: any, next: number, start: number) => number) | null {
   const parser = markdownLanguage.parser as any;
-  const idx: number = parser.inlineNames?.indexOf('Emphasis') ?? -1;
+  const idx: number = parser.inlineNames?.indexOf(name) ?? -1;
   if (idx < 0) return null;
   const fn = parser.inlineParsers?.[idx];
   return typeof fn === 'function' ? fn : null;
+}
+
+const cachedEmphasisParser = lookupInlineParser('Emphasis');
+const cachedStrikethroughParser = lookupInlineParser('Strikethrough');
+
+function parseCjkDelimited(
+  builtin: ((cx: any, next: number, start: number) => number) | null,
+  expectedChar: number,
+  allowIntraword: boolean,
+  cx: any,
+  next: number,
+  start: number,
+): number {
+  if (next !== expectedChar || !builtin) return -1;
+  const before = cx.parts.length;
+  const result = builtin(cx, next, start);
+  if (result < 0) return result;
+  if (cx.parts.length !== before + 1) return result;
+  const part = cx.parts[before];
+  if (!part || typeof part.side !== 'number') return result;
+
+  let pos = start + 1;
+  while (cx.char(pos) === next) pos++;
+
+  const text: string = cx.text;
+  const offset: number = cx.offset;
+  const lastCp = codePointBefore(text, start - offset);
+  const nextCp = codePointFrom(text, pos - offset);
+
+  const lastSpace = isSpace(lastCp);
+  const nextSpace = isSpace(nextCp);
+  const lastNonCjkPunct = isNonCjkPunct(lastCp);
+  const nextNonCjkPunct = isNonCjkPunct(nextCp);
+
+  const leftFlanking =
+    !nextSpace && (!nextNonCjkPunct || lastSpace || lastNonCjkPunct || isCjk(lastCp));
+  const rightFlanking =
+    !lastSpace && (!lastNonCjkPunct || nextSpace || nextNonCjkPunct || isCjk(nextCp));
+
+  const canOpen = leftFlanking && (allowIntraword || !rightFlanking || isPunct(lastCp));
+  const canClose = rightFlanking && (allowIntraword || !leftFlanking || isPunct(nextCp));
+
+  part.side = (canOpen ? 1 : 0) | (canClose ? 2 : 0);
+  return result;
 }
 
 export const cjkFriendlyEmphasis: MarkdownExtension = {
@@ -106,43 +150,18 @@ export const cjkFriendlyEmphasis: MarkdownExtension = {
       name: 'Emphasis',
       parse(cx: any, next: number, start: number): number {
         if (next !== UNDERSCORE && next !== ASTERISK) return -1;
-        const builtin = builtinEmphasisParser();
-        if (!builtin) return -1;
-
-        const before = cx.parts.length;
-        const result = builtin(cx, next, start);
-        if (result < 0) return result;
-        // The built-in appends exactly one delimiter part; if that ever
-        // stops being true, leave its own flags alone rather than guess.
-        if (cx.parts.length !== before + 1) return result;
-        const part = cx.parts[before];
-        if (!part || typeof part.side !== 'number') return result;
-
-        let pos = start + 1;
-        while (cx.char(pos) === next) pos++;
-
-        const text: string = cx.text;
-        const offset: number = cx.offset;
-        const lastCp = codePointBefore(text, start - offset);
-        const nextCp = codePointFrom(text, pos - offset);
-
-        const lastSpace = isSpace(lastCp);
-        const nextSpace = isSpace(nextCp);
-        const lastNonCjkPunct = isNonCjkPunct(lastCp);
-        const nextNonCjkPunct = isNonCjkPunct(nextCp);
-
-        const leftFlanking =
-          !nextSpace && (!nextNonCjkPunct || lastSpace || lastNonCjkPunct || isCjk(lastCp));
-        const rightFlanking =
-          !lastSpace && (!lastNonCjkPunct || nextSpace || nextNonCjkPunct || isCjk(nextCp));
-
-        // `_` still refuses intra-word emphasis; `*` (next === 42) doesn't.
-        const canOpen = leftFlanking && (next === ASTERISK || !rightFlanking || isPunct(lastCp));
-        const canClose = rightFlanking && (next === ASTERISK || !leftFlanking || isPunct(nextCp));
-
-        part.side = (canOpen ? 1 : 0) | (canClose ? 2 : 0);
-        return result;
+        return parseCjkDelimited(cachedEmphasisParser, next, next === ASTERISK, cx, next, start);
       },
     },
+    ...(cachedStrikethroughParser
+      ? [
+          {
+            name: 'Strikethrough',
+            parse(cx: any, next: number, start: number): number {
+              return parseCjkDelimited(cachedStrikethroughParser, TILDE, true, cx, next, start);
+            },
+          },
+        ]
+      : []),
   ],
 };

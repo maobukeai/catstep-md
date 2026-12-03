@@ -149,7 +149,7 @@ export function toggleTaskLine(content: string, line1Based: number): string | nu
   const lines = content.split('\n');
   const idx = line1Based - 1;
   if (idx < 0 || idx >= lines.length) return null;
-  const m = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/.exec(lines[idx]);
+  const m = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\](?:\s+.*)?)$/.exec(lines[idx]);
   if (!m) return null;
   lines[idx] = `${m[1]}${m[2] === ' ' ? 'x' : ' '}${m[3]}`;
   return lines.join('\n');

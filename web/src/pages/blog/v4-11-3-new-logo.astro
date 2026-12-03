@@ -178,7 +178,7 @@ const lang = 'en' as const;
   @media (max-width: 640px) {
     .brand-stage { flex-direction: column; align-items: flex-start; padding: 28px; }
     .brand-stage img { width: 152px; height: 152px; border-radius: 32px; }
-    .before-after { grid-template-columns: 1fr; }
+    .before-after, .identity-pair { grid-template-columns: minmax(0, 1fr); }
     .before-after__arrow { transform: rotate(90deg); text-align: center; }
   }
 </style>

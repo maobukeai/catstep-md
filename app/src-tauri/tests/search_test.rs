@@ -1,32 +1,34 @@
 use app_lib::search::{search_in_dir_inner as search_in_dir, search_in_dir_scoped, MatchOptions, SearchHit};
 use std::fs;
-use std::sync::Once;
+use tempfile::TempDir;
 
-/// One-time fixture setup — older versions of these tests assumed an
-/// externally-populated `/tmp/solomd-search-test` and silently passed
-/// zero hits when the dir didn't exist. Always create it ourselves so the
-/// suite is deterministic.
-static FIXTURE: Once = Once::new();
-fn ensure_fixture() {
-    FIXTURE.call_once(|| {
-        let root = "/tmp/solomd-search-test";
-        let _ = fs::remove_dir_all(root);
-        fs::create_dir_all(root).unwrap();
-        fs::write(format!("{root}/search_test.md"),
-            "# Search Test\n\nThe needle in the haystack.\nNothing here.\n").unwrap();
-        fs::write(format!("{root}/other.md"),
-            "Some other note. The needle pops up again.\n").unwrap();
-        fs::write(format!("{root}/notes.txt"),
-            "plain text. needle should be findable here too.\n").unwrap();
-        fs::write(format!("{root}/binary.png"), b"fake png bytes").unwrap();
-    });
+fn fixture() -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("search_test.md"),
+        "# Search Test\n\nThe needle in the haystack.\nNothing here.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("other.md"),
+        "Some other note. The needle pops up again.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("notes.txt"),
+        "plain text. needle should be findable here too.\n",
+    )
+    .unwrap();
+    fs::write(root.join("binary.png"), b"fake png bytes").unwrap();
+    dir
 }
 
 #[test]
 fn finds_needle_across_files() {
-    ensure_fixture();
+    let dir = fixture();
     let hits: Vec<SearchHit> =
-        search_in_dir("/tmp/solomd-search-test".to_string(), "needle".to_string(), 100).unwrap();
+        search_in_dir(dir.path().to_string_lossy().into_owned(), "needle".to_string(), 100).unwrap();
     println!("hits: {:#?}", hits);
     assert!(hits.len() >= 3, "expected >=3 hits, got {}", hits.len());
     assert!(hits.iter().any(|h| h.file.ends_with("search_test.md")));
@@ -36,22 +38,37 @@ fn finds_needle_across_files() {
 
 #[test]
 fn case_insensitive() {
-    ensure_fixture();
-    let hits = search_in_dir("/tmp/solomd-search-test".to_string(), "NEEDLE".to_string(), 100).unwrap();
+    let dir = fixture();
+    let hits = search_in_dir(
+        dir.path().to_string_lossy().into_owned(),
+        "NEEDLE".to_string(),
+        100,
+    )
+    .unwrap();
     assert!(hits.len() >= 3);
 }
 
 #[test]
 fn empty_query_returns_empty() {
-    ensure_fixture();
-    let hits = search_in_dir("/tmp/solomd-search-test".to_string(), "".to_string(), 100).unwrap();
+    let dir = fixture();
+    let hits = search_in_dir(
+        dir.path().to_string_lossy().into_owned(),
+        "".to_string(),
+        100,
+    )
+    .unwrap();
     assert_eq!(hits.len(), 0);
 }
 
 #[test]
 fn respects_max_results() {
-    ensure_fixture();
-    let hits = search_in_dir("/tmp/solomd-search-test".to_string(), "the".to_string(), 2).unwrap();
+    let dir = fixture();
+    let hits = search_in_dir(
+        dir.path().to_string_lossy().into_owned(),
+        "the".to_string(),
+        2,
+    )
+    .unwrap();
     assert!(hits.len() <= 2);
 }
 
@@ -60,9 +77,9 @@ fn respects_max_results() {
 /// this flag. "the" matches well past 2 lines across the fixture files.
 #[test]
 fn truncated_flag_set_when_cap_binds() {
-    ensure_fixture();
+    let dir = fixture();
     let outcome = search_in_dir_scoped(
-        "/tmp/solomd-search-test".to_string(),
+        dir.path().to_string_lossy().into_owned(),
         "the".to_string(),
         2,
         &MatchOptions::default(),
@@ -77,9 +94,9 @@ fn truncated_flag_set_when_cap_binds() {
 /// not flag truncation — otherwise every query would read as "incomplete".
 #[test]
 fn truncated_flag_clear_below_cap() {
-    ensure_fixture();
+    let dir = fixture();
     let outcome = search_in_dir_scoped(
-        "/tmp/solomd-search-test".to_string(),
+        dir.path().to_string_lossy().into_owned(),
         "needle".to_string(),
         100,
         &MatchOptions::default(),

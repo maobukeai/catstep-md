@@ -91,6 +91,11 @@ fn read_note_round_trips_frontmatter_and_links() {
     let wl = res["wikilinks"].as_array().unwrap();
     assert_eq!(wl.len(), 1);
     assert_eq!(wl[0]["target"], "Daily/2026-04-30");
+    let raw_lines: Vec<_> = res["content"].as_str().unwrap().lines().collect();
+    let link_line = wl[0]["line"].as_u64().unwrap() as usize;
+    assert!(raw_lines[link_line - 1].contains("[[Daily/2026-04-30]]"));
+    let heading_line = res["headings"][0]["line"].as_u64().unwrap() as usize;
+    assert_eq!(raw_lines[heading_line - 1], "# Welcome");
     let _ = fs::remove_dir_all(&ws);
 }
 
@@ -346,6 +351,42 @@ fn write_note_default_encoding_stays_utf8() {
         "# 你好\n默认编码不变。\n".as_bytes()
     );
     let _ = fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn utf16_agent_write_is_readable_and_concurrent_appends_have_distinct_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    let first = dispatch_tool_inner(ws, "write_note", json!({
+        "path": "同步.md", "content": "开头", "encoding": "UTF-16BE"
+    })).unwrap();
+    assert_eq!(first["bytes_written"], fs::metadata(ws.join("同步.md")).unwrap().len());
+    let start = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for i in 0..6 {
+            let start = &start;
+            handles.push(scope.spawn(move || {
+                start.wait();
+                dispatch_tool_inner(ws, "append_to_note", json!({
+                    "path": "同步.md", "content": format!("\n追加 {i} 😀")
+                })).unwrap()
+            }));
+        }
+        let mut backups = std::collections::HashSet::new();
+        for handle in handles {
+            let result = handle.join().unwrap();
+            let backup = result["backup_path"].as_str().unwrap();
+            assert!(Path::new(backup).is_file());
+            assert!(backups.insert(backup.to_string()));
+        }
+    });
+    let note = read_text_detected(&ws.join("同步.md")).unwrap();
+    assert_eq!(note.encoding, "UTF-16BE");
+    assert!(note.had_bom && note.content.starts_with("开头"));
+    for i in 0..6 {
+        assert!(note.content.contains(&format!("追加 {i} 😀")));
+    }
 }
 
 /// Content the target encoding cannot represent fails loudly instead of

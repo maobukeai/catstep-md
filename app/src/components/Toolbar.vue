@@ -136,7 +136,11 @@ function onCleanAI() {
   }
 
   // 1. Find active CodeMirror editor and check if user selected text
+  const focusedPaneSel = tiles.focusedPaneId
+    ? document.querySelector<HTMLElement>(`[data-pane-id="${tiles.focusedPaneId}"] .cm-editor`)
+    : null;
   const editors = [
+    focusedPaneSel,
     document.querySelector<HTMLElement>('.cm-editor.cm-focused'),
     ...Array.from(document.querySelectorAll<HTMLElement>('.cm-editor')),
   ].filter((e): e is HTMLElement => e != null);
@@ -203,7 +207,11 @@ function onAIRewrite() {
     );
     return;
   }
+  const focusedPaneSel = tiles.focusedPaneId
+    ? document.querySelector<HTMLElement>(`[data-pane-id="${tiles.focusedPaneId}"] .cm-editor`)
+    : null;
   const editors = [
+    focusedPaneSel,
     document.querySelector<HTMLElement>('.cm-editor.cm-focused'),
     ...Array.from(document.querySelectorAll<HTMLElement>('.cm-editor')),
   ].filter((e): e is HTMLElement => e != null);
@@ -641,7 +649,7 @@ function menuAction(id: string) {
     void themesStore.openUserCss();
   }
   else if (id === 'themes.visualSettings') {
-    emit('open-settings', 'appearance');
+    emit('open-settings', 'basics');
   }
   else if (id.startsWith('theme:')) {
     const themeName = id.slice(6) as Theme;

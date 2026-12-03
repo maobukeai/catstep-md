@@ -61,9 +61,20 @@ const ALIGNS: Array<{ value: TableAlign; label: string }> = [
 ];
 
 function onCellInput(row: number, col: number, e: Event) {
-  const value = (e.target as HTMLElement).innerText;
+  const value = (e.target as HTMLElement).textContent ?? '';
   model.value = setCell(model.value, row, col, value);
 }
+
+const vCellText = {
+  mounted(el: HTMLElement, binding: { value: string }) {
+    el.textContent = binding.value ?? '';
+  },
+  updated(el: HTMLElement, binding: { value: string }) {
+    if (typeof document !== 'undefined' && document.activeElement === el) return;
+    const next = binding.value ?? '';
+    if (el.textContent !== next) el.textContent = next;
+  },
+};
 
 function focusCell(row: number, col: number) {
   focused.value = { row, col };
@@ -154,7 +165,26 @@ function onKeydown(e: KeyboardEvent) {
     emit('close');
     return;
   }
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+  if (e.key === 'Enter' && !e.isComposing) {
+    if (e.shiftKey) {
+      const target = e.target as HTMLElement | null;
+      if (target && target.classList.contains('tbl__cell')) {
+        e.preventDefault();
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const node = document.createTextNode('<br>');
+          range.insertNode(node);
+          range.setStartAfter(node);
+          range.setEndAfter(node);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      return;
+    }
     e.preventDefault();
     if (e.metaKey || e.ctrlKey) apply();
     return;
@@ -217,13 +247,14 @@ function onKeydown(e: KeyboardEvent) {
                 :class="{ 'tbl__focus': focused.row === -1 && focused.col === c }"
               >
                 <div
+                  v-cell-text="cell"
                   class="tbl__cell"
                   contenteditable="plaintext-only"
                   :data-cell="`-1:${c}`"
                   :style="{ textAlign: model.aligns[c] ?? 'left' }"
                   @focus="focusCell(-1, c)"
                   @input="(e) => onCellInput(-1, c, e)"
-                >{{ cell }}</div>
+                ></div>
               </th>
             </tr>
           </thead>
@@ -235,13 +266,14 @@ function onKeydown(e: KeyboardEvent) {
                 :class="{ 'tbl__focus': focused.row === r && focused.col === c }"
               >
                 <div
+                  v-cell-text="cell"
                   class="tbl__cell"
                   contenteditable="plaintext-only"
                   :data-cell="`${r}:${c}`"
                   :style="{ textAlign: model.aligns[c] ?? 'left' }"
                   @focus="focusCell(r, c)"
                   @input="(e) => onCellInput(r, c, e)"
-                >{{ cell }}</div>
+                ></div>
               </td>
             </tr>
           </tbody>

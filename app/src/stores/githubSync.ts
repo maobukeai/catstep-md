@@ -79,9 +79,12 @@ export interface SyncConfig {
   last_pull_at: number | null;
 }
 
+let statusRequest = 0;
+
 export interface SyncStatus {
   linked: boolean;
   remote_url: string;
+  branch?: string | null;
   auto_push: boolean;
   auto_pull_minutes: number;
   encrypted: boolean;
@@ -295,7 +298,7 @@ export const useGithubSyncStore = defineStore('githubSync', {
         encrypted: opts.encrypted ?? false,
         provider: opts.provider ?? 'github',
       });
-      await this.refreshStatus(folder);
+      if (this.folder === folder) await this.refreshStatus(folder);
     },
 
     async cryptoStatus(folder: string): Promise<CryptoStatus> {
@@ -324,7 +327,7 @@ export const useGithubSyncStore = defineStore('githubSync', {
 
     async enableEncryption(folder: string, passphrase: string): Promise<void> {
       await githubEnableEncryption(folder, passphrase);
-      await this.refreshStatus(folder);
+      if (this.folder === folder) await this.refreshStatus(folder);
     },
 
     async setConfig(
@@ -337,15 +340,19 @@ export const useGithubSyncStore = defineStore('githubSync', {
         autoPush,
         autoPullMinutes,
       });
-      await this.refreshStatus(folder);
+      if (this.folder === folder) await this.refreshStatus(folder);
     },
 
     async unlink(folder: string): Promise<void> {
       await githubUnlinkWorkspace(folder);
-      await this.refreshStatus(folder);
+      if (this.folder === folder) await this.refreshStatus(folder);
     },
 
     async refreshStatus(folder: string | null): Promise<void> {
+      // Clearing the cached remote immediately prevents a note in the new
+      // folder from being shared with the previous repository's URL.
+      if (this.folder !== folder) this.status = null;
+      const request = ++statusRequest;
       if (!isTauri() || !hasGitBackend()) {
         this.folder = folder;
         this.status = null;
@@ -358,8 +365,10 @@ export const useGithubSyncStore = defineStore('githubSync', {
       }
       this.folder = folder;
       try {
-        this.status = await githubSyncStatus<SyncStatus>(folder);
+        const status = await githubSyncStatus<SyncStatus>(folder);
+        if (request === statusRequest) this.status = status;
       } catch (e) {
+        if (request !== statusRequest) return;
         const s = String(e);
         if (!s.includes(SYNC_UNSUPPORTED) && !s.includes('invoke')) {
           this.lastError = s;
@@ -375,7 +384,7 @@ export const useGithubSyncStore = defineStore('githubSync', {
       this.pushErrorType = 'none';
       try {
         await githubPush(folder, commitMessage ?? null);
-        await this.refreshStatus(folder);
+        if (this.folder === folder) await this.refreshStatus(folder);
       } catch (e) {
         this.lastError = String(e);
         this.pushErrorType = classifyPushError(e);
@@ -390,7 +399,7 @@ export const useGithubSyncStore = defineStore('githubSync', {
       this.pullErrorType = 'none';
       try {
         const r = await githubPull<PullResult>(folder);
-        await this.refreshStatus(folder);
+        if (this.folder === folder) await this.refreshStatus(folder);
         return r;
       } catch (e) {
         this.lastError = String(e);
@@ -407,7 +416,7 @@ export const useGithubSyncStore = defineStore('githubSync', {
       choice: 'local' | 'remote' | 'both',
     ): Promise<void> {
       await githubResolveConflict({ folder, file, choice });
-      await this.refreshStatus(folder);
+      if (this.folder === folder) await this.refreshStatus(folder);
     },
 
     // ─── Gitea actions ─────────────────────────────────────────

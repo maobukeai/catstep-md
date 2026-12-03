@@ -48,8 +48,8 @@ const EMPTY_OUTCOME: SearchOutcome = {
   truncated: false,
 };
 
-  const { t } = useI18n();
 export function useGlobalSearch() {
+  const { t } = useI18n();
   const workspace = useWorkspaceStore();
   const toasts = useToastsStore();
 

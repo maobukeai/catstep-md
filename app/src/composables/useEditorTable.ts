@@ -83,8 +83,17 @@ export function useEditorTable(options: {
   } | null>(null);
 
   let tableSpotlightTimer: any = null;
+  let toolbarHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelToolbarHide() {
+    if (toolbarHideTimer) {
+      clearTimeout(toolbarHideTimer);
+      toolbarHideTimer = null;
+    }
+  }
 
   function closeInPlaceTable() {
+    cancelToolbarHide();
     inPlaceTableState.value.visible = false;
   }
 
@@ -94,6 +103,7 @@ export function useEditorTable(options: {
     // More than one Editor can be mounted (split panes). Window events must
     // never transfer a widget's write target to a different editor.
     if (d.view && d.view !== options.getView()) return;
+    cancelToolbarHide();
     activeTableWidgetInfo.value = d;
     inPlaceTableState.value = {
       visible: true,
@@ -121,7 +131,9 @@ export function useEditorTable(options: {
   }
 
   function onTableToolbarHide() {
-    setTimeout(() => {
+    cancelToolbarHide();
+    toolbarHideTimer = setTimeout(() => {
+      toolbarHideTimer = null;
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       if (active?.closest('.inplace-tbl-toolbar') || active?.closest('.cm-interactive-table')) {
         return;
@@ -255,13 +267,13 @@ export function useEditorTable(options: {
           }
           break;
         case 'alignLeft':
-          updatedModel = setAlign(model, info.col, 'left');
+          updatedModel = setAlign(model, info.col, model.aligns[info.col] === 'left' ? null : 'left');
           break;
         case 'alignCenter':
-          updatedModel = setAlign(model, info.col, 'center');
+          updatedModel = setAlign(model, info.col, model.aligns[info.col] === 'center' ? null : 'center');
           break;
         case 'alignRight':
-          updatedModel = setAlign(model, info.col, 'right');
+          updatedModel = setAlign(model, info.col, model.aligns[info.col] === 'right' ? null : 'right');
           break;
         case 'deleteTable':
           const reveal = prepareImeSafeReveal(view);
@@ -387,10 +399,17 @@ export function useEditorTable(options: {
     }
     const from = starts[span.startLine];
     const to = starts[span.endLine] + lines[span.endLine].length;
+    const originalTableSource = source.slice(from, to);
 
     options.openTableEditor({
-      source: source.slice(from, to),
-      apply: (markdown: string) => options.replaceDocRange(from, to, markdown),
+      source: originalTableSource,
+      apply: (markdown: string) => {
+        const currentSource = options.isPlainWindowsEditor()
+          ? options.plainText.value || ''
+          : options.getView()?.state.doc.toString() ?? '';
+        if (currentSource.slice(from, to) !== originalTableSource) return;
+        options.replaceDocRange(from, to, markdown);
+      },
     });
   }
 

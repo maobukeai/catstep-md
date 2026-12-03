@@ -88,7 +88,7 @@ const noindex = 'noindex,nofollow,noarchive,nosnippet';
       <header>
         <h1>Catstep MD analytics</h1>
         <div class="controls">
-          <select id="range">
+          <select id="range" aria-label="Time range">
             <option value="1h">1h</option>
             <option value="24h">24h</option>
             <option value="7d" selected>7d</option>
@@ -100,7 +100,7 @@ const noindex = 'noindex,nofollow,noarchive,nosnippet';
         </div>
       </header>
 
-      <div id="status"></div>
+      <div id="status" role="status"></div>
 
       <div class="grid" id="kpis"></div>
 
@@ -199,6 +199,7 @@ const noindex = 'noindex,nofollow,noarchive,nosnippet';
           })[c]);
         }
 
+        let lastRequest = 0;
         async function load() {
           const token = getToken();
           if (!token) {
@@ -207,25 +208,27 @@ const noindex = 'noindex,nofollow,noarchive,nosnippet';
           }
           $('status').innerHTML = '<div class="empty">Loading…</div>';
           const range = $('range').value;
-          let res;
+          const requestId = ++lastRequest;
+          let data;
           try {
-            res = await fetch('/api/admin/stats?range=' + encodeURIComponent(range), {
+            const res = await fetch('/api/admin/stats?range=' + encodeURIComponent(range), {
               headers: { Authorization: 'Bearer ' + token },
             });
+            if (requestId !== lastRequest) return;
+            if (res.status === 401) {
+              sessionStorage.removeItem(TOKEN_KEY);
+              throw new Error('Unauthorized — reload to re-enter token.');
+            }
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            data = await res.json();
+            if (!data?.totals) throw new Error('Invalid statistics response.');
           } catch (e) {
-            $('status').innerHTML = '<div class="err">Network error: ' + escapeHtml(String(e)) + '</div>';
+            if (requestId === lastRequest) {
+              $('status').innerHTML = '<div class="err">' + escapeHtml(String(e)) + '</div>';
+            }
             return;
           }
-          if (res.status === 401) {
-            sessionStorage.removeItem(TOKEN_KEY);
-            $('status').innerHTML = '<div class="err">Unauthorized — reload to re-enter token.</div>';
-            return;
-          }
-          if (!res.ok) {
-            $('status').innerHTML = '<div class="err">HTTP ' + res.status + '</div>';
-            return;
-          }
-          const data = await res.json();
+          if (requestId !== lastRequest) return;
           $('status').innerHTML = '';
           renderKpis(data.totals);
 

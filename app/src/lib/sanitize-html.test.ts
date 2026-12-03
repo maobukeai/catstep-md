@@ -267,3 +267,25 @@ test('renderMarkdown and renderInlineMarkdown always sanitize', () => {
   assert.ok(!renderInlineMarkdown('<script>alert(1)</script>').includes('script'));
   assert.ok(!renderMarkdown('<a href="javascript:alert(1)">x</a>').includes('javascript:'));
 });
+
+test('sanitizeHtml drops self-closing dangerous tags and overlay styles while keeping media/lists', () => {
+  const svgOut = sanitizeHtml('<p>a</p><svg/><iframe src="x"/><math/><p>b</p>');
+  assert.equal(svgOut, '<p>a</p><p>b</p>');
+
+  const svgLink = sanitizeHtml('<a href="data:image/svg+xml;utf8,<svg/>">x</a><img src="data:image/svg+xml;utf8,<svg/>">');
+  assert.ok(!svgLink.includes('href="data:image/svg+xml'), svgLink);
+  assert.ok(svgLink.includes('<img src="data:image/svg+xml'), svgLink);
+
+  const styled = sanitizeHtml('<div style="position:fixed;z-index:99;color:red">hi</div>');
+  assert.ok(!styled.includes('position'), styled);
+  assert.ok(!styled.includes('z-index'), styled);
+  assert.ok(styled.includes('color:red'), styled);
+
+  const imgSetStyled = sanitizeHtml('<div style="background:image-set(url(a));color:red">hi</div>');
+  assert.ok(!imgSetStyled.includes('image-set'), imgSetStyled);
+
+  const mediaList = sanitizeHtml('<ol start="3"><li value="5">item</li></ol><video src="demo.mp4" controls></video>');
+  assert.ok(mediaList.includes('start="3"'), mediaList);
+  assert.ok(mediaList.includes('value="5"'), mediaList);
+  assert.ok(mediaList.includes('<video'), mediaList);
+});
