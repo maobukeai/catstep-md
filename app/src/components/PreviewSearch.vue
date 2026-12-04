@@ -62,7 +62,7 @@ function doSearch(options: { preserveIndex?: boolean; scroll?: boolean } = {}) {
       acceptNode(node) {
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.closest('svg, style, script, noscript, .code-copy-button, .katex-mathml, .ps-bar')) {
+        if (parent.closest('svg, style, script, noscript, .code-copy-button, .diagram-zoom-btn, .katex-mathml, .ps-bar')) {
           return NodeFilter.FILTER_REJECT;
         }
         return NodeFilter.FILTER_ACCEPT;
@@ -202,12 +202,13 @@ defineExpose({ focusInput });
 </script>
 
 <template>
-  <div class="ps-bar" @click.stop @mousedown.stop>
+  <div class="ps-bar" role="search" @click.stop @mousedown.stop>
     <input
       ref="inputRef"
       class="ps-input"
       type="text"
       :placeholder="t('toolbar.previewSearchPlaceholder')"
+      :aria-label="t('toolbar.previewSearchPlaceholder')"
       v-model="query"
       @input="onInput"
       @keydown="onKeydown"
@@ -215,9 +216,29 @@ defineExpose({ focusInput });
     <span class="ps-count" v-if="query.trim()">
       {{ matchCount > 0 ? `${currentIdx + 1}/${matchCount}` : t('toolbar.noResults') }}
     </span>
-    <button class="ps-btn" :disabled="matchCount === 0" @click="goPrev" :title="t('find.previous')">&#9650;</button>
-    <button class="ps-btn" :disabled="matchCount === 0" @click="goNext" :title="t('find.next')">&#9660;</button>
-    <button class="ps-btn ps-btn--close" @click="close" :title="t('find.close')">&#10005;</button>
+    <button
+      type="button"
+      class="ps-btn"
+      :disabled="matchCount === 0"
+      @click="goPrev"
+      :title="t('find.previous')"
+      :aria-label="t('find.previous')"
+    >&#9650;</button>
+    <button
+      type="button"
+      class="ps-btn"
+      :disabled="matchCount === 0"
+      @click="goNext"
+      :title="t('find.next')"
+      :aria-label="t('find.next')"
+    >&#9660;</button>
+    <button
+      type="button"
+      class="ps-btn ps-btn--close"
+      @click="close"
+      :title="t('find.close')"
+      :aria-label="t('find.close')"
+    >&#10005;</button>
   </div>
 </template>
 
@@ -225,12 +246,14 @@ defineExpose({ focusInput });
 .ps-bar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 60;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 6px 10px;
-  background: var(--bg-elev);
+  padding: max(6px, env(safe-area-inset-top, 0px)) 10px 6px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-ui);
 }
@@ -252,20 +275,31 @@ defineExpose({ focusInput });
   white-space: nowrap;
   min-width: 40px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .ps-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  min-height: 26px;
   padding: 2px 6px;
   border: none;
-  border-radius: 3px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
 .ps-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
+}
+.ps-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 .ps-btn:disabled {
   opacity: 0.3;
@@ -274,5 +308,41 @@ defineExpose({ focusInput });
 .ps-btn--close {
   font-size: 14px;
   padding: 2px 4px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .ps-bar {
+    gap: 6px;
+    min-height: 44px;
+    padding: max(8px, env(safe-area-inset-top, 0px)) 10px 8px;
+  }
+  .ps-input {
+    font-size: 16px;
+    min-height: 32px;
+  }
+  .ps-btn {
+    min-width: 34px;
+    min-height: 34px;
+    border-radius: 8px;
+    font-size: 14px;
+  }
+}
+</style>
+
+<style>
+:root.narrow-viewport .ps-bar {
+  gap: 6px;
+  min-height: 44px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) 10px 8px;
+}
+:root.narrow-viewport .ps-bar .ps-input {
+  font-size: 16px;
+  min-height: 32px;
+}
+:root.narrow-viewport .ps-bar .ps-btn {
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 8px;
+  font-size: 14px;
 }
 </style>

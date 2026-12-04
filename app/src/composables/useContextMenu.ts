@@ -41,7 +41,7 @@ export interface UseContextMenuOptions {
   plainSelectionText: () => string;
   plainCaretOffset: () => number;
   plainEditor: Ref<HTMLTextAreaElement | null>;
-  applyFormat: (action: string) => boolean;
+  applyFormat: (action: string, options?: any) => boolean;
   insertMarkdown: (snippet: string) => void;
   plainInsertText: (snippet: string) => void;
   openTableAtCursor: () => void;
@@ -379,13 +379,33 @@ export function useContextMenu(options: UseContextMenuOptions) {
       case 'insertAction': {
         if (payload === 'hr') {
           options.insertMarkdown('\n---\n');
+        } else if (payload === 'todayDate') {
+          const now = new Date();
+          const y = now.getFullYear();
+          const m = String(now.getMonth() + 1).padStart(2, '0');
+          const d = String(now.getDate()).padStart(2, '0');
+          options.insertMarkdown(`${y}-${m}-${d}`);
+          options.toasts.success(options.t('ctxMenu.dateInserted'));
         } else if (payload === 'image') {
           void options.pickAndInsertImage();
         } else if (payload === 'imageUrl') {
           window.dispatchEvent(new CustomEvent('solomd:open-image-url-dialog'));
+        } else if (payload === 'numberedList') {
+          options.applyFormat('orderedList');
         } else {
           options.applyFormat(payload);
         }
+        break;
+      }
+      case 'calloutAction': {
+        const calloutType = typeof payload === 'string' && payload.trim()
+          ? payload.trim().toUpperCase()
+          : 'NOTE';
+        options.applyFormat('callout', calloutType);
+        break;
+      }
+      case 'cjkSpacing': {
+        options.applyFormat('cjkSpacing');
         break;
       }
       case 'formatAction': {

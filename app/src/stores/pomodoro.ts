@@ -27,6 +27,8 @@ import { cjkWordCount } from '../lib/chinese';
 const LS_STATE = 'solomd.pomodoro.state.v1';
 const LS_SESSIONS = 'solomd.pomodoro.sessions.v1';
 const LS_LAST_PRESET = 'solomd.pomodoro.lastPreset.v1';
+const LS_GOAL = 'solomd.pomodoro.goal.v1';
+const LS_DAILY = 'solomd.pomodoro.daily.v1';
 
 export type PomodoroPhase = 'focus' | 'break' | 'flash';
 
@@ -34,6 +36,11 @@ export interface PomodoroSessionRecord {
   date: string; // ISO date "YYYY-MM-DD"
   durationMin: number;
   wordsWritten: number;
+}
+
+interface PersistedDaily {
+  date: string; // local "YYYY-MM-DD"
+  count: number;
 }
 
 interface PersistedState {
@@ -58,6 +65,14 @@ interface PomodoroState extends Partial<PersistedState> {
   active: boolean;
   /** True while we're in the 5-second post-completion green flash. */
   flashing: boolean;
+  /** User's current focus mini-goal, persisted across sessions. */
+  focusGoal: string;
+  /** Local date ("YYYY-MM-DD") for which `completedCount` was recorded. */
+  completedDate: string;
+  /** Completed focus rounds on `completedDate`. */
+  completedCount: number;
+  /** Selected work preset duration in minutes (persisted). */
+  presetMinutes: number;
 }
 
 let tickHandle: ReturnType<typeof setInterval> | null = null;
@@ -81,7 +96,7 @@ function loadPersisted(): PersistedState | null {
 }
 
 const syncChannel =
-  typeof BroadcastChannel !== 'undefined'
+  typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
     ? new BroadcastChannel('solomd:pomodoro-sync')
     : null;
 
@@ -105,12 +120,68 @@ function clearPersisted() {
   } catch {}
 }
 
-function todayIso(): string {
-  const d = new Date();
+export function localDateIso(d: Date = new Date()): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+function todayIso(): string {
+  return localDateIso();
+}
+
+function loadFocusGoal(): string {
+  try {
+    const v = localStorage.getItem(LS_GOAL);
+    return typeof v === 'string' ? v : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveFocusGoal(goal: string) {
+  try {
+    if (goal) localStorage.setItem(LS_GOAL, goal);
+    else localStorage.removeItem(LS_GOAL);
+    broadcastSync();
+  } catch {}
+}
+
+function countSessionsForDate(dateStr: string): number {
+  try {
+    const raw = localStorage.getItem(LS_SESSIONS);
+    if (!raw) return 0;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return 0;
+    return arr.filter((r: any) => r && r.date === dateStr).length;
+  } catch {
+    return 0;
+  }
+}
+
+function saveDailyStats(daily: PersistedDaily) {
+  try {
+    localStorage.setItem(LS_DAILY, JSON.stringify(daily));
+    broadcastSync();
+  } catch {}
+}
+
+export function loadDailyStats(today: string = todayIso()): PersistedDaily {
+  try {
+    const raw = localStorage.getItem(LS_DAILY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedDaily>;
+      if (parsed && parsed.date === today && typeof parsed.count === 'number' && Number.isFinite(parsed.count) && parsed.count >= 0) {
+        return { date: today, count: Math.floor(parsed.count) };
+      }
+      // Stored date is from a previous day — roll over to 0 for the new local day.
+      const rolled: PersistedDaily = { date: today, count: 0 };
+      saveDailyStats(rolled);
+      return rolled;
+    }
+  } catch {}
+  return { date: today, count: countSessionsForDate(today) };
 }
 
 function totalWordCount(): number {
@@ -169,10 +240,15 @@ function fireNotification(title: string, body: string) {
 export const usePomodoroStore = defineStore('pomodoro', {
   state: (): PomodoroState => {
     const persisted = loadPersisted();
+    const daily = loadDailyStats();
     const base: PomodoroState = {
       now: Date.now(),
       active: false,
       flashing: false,
+      focusGoal: loadFocusGoal(),
+      completedDate: daily.date,
+      completedCount: daily.count,
+      presetMinutes: getLastPreset(),
     };
     if (persisted) {
       Object.assign(base, persisted);
@@ -189,6 +265,18 @@ export const usePomodoroStore = defineStore('pomodoro', {
       if (state.paused) return state.pausedRemainingMs ?? 0;
       const elapsed = state.now - state.startedAt;
       return Math.max(0, state.durationMs - elapsed);
+    },
+    /** Elapsed progress in [0, 1] for SVG circular ring & bars. */
+    progressRatio(state): number {
+      if (!state.active) return 0;
+      if (state.flashing) return 1;
+      if (!state.durationMs || state.durationMs <= 0) return 0;
+      const rem = (this as any).remainingMs as number;
+      return Math.min(1, Math.max(0, (state.durationMs - rem) / state.durationMs));
+    },
+    /** Completed focus rounds today; auto-resets to 0 on local date rollover. */
+    completedToday(state): number {
+      return state.completedDate === todayIso() ? state.completedCount : 0;
     },
     /**
      * MM:SS for the pill. Always shows zero-padded minutes + seconds.
@@ -282,9 +370,60 @@ export const usePomodoroStore = defineStore('pomodoro', {
       this.active = true;
       this.flashing = false;
       this.now = Date.now();
+      this.presetMinutes = minutes;
       setLastPreset(minutes);
       this._ensureTick();
       this._persist();
+    },
+    /** Persist and update the user's current focus mini-goal. */
+    setFocusGoal(goal: string) {
+      const normalized = typeof goal === 'string' ? goal.slice(0, 120) : '';
+      this.focusGoal = normalized;
+      saveFocusGoal(normalized);
+    },
+    /** Ensure daily completed counter rolls over to 0 when the local date changes. */
+    syncTodayCount(now: Date = new Date()) {
+      const today = localDateIso(now);
+      if (this.completedDate !== today) {
+        this.completedDate = today;
+        this.completedCount = 0;
+        saveDailyStats({ date: today, count: 0 });
+      }
+    },
+    /**
+     * Quick preset selector (e.g. 15m / 25m / 45m / 60m).
+     * Persists presetMinutes; if `opts.autoStart` is true, starts immediately.
+     * If a focus session is already running, updates its duration cleanly.
+     */
+    applyPreset(
+      workMinutes: number,
+      opts: { autoStart?: boolean; autoBreak?: boolean; notify?: boolean; engageFocusMode?: boolean } = {},
+    ): boolean {
+      if (typeof workMinutes !== 'number' || !Number.isFinite(workMinutes) || workMinutes <= 0) {
+        return false;
+      }
+      const clamped = Math.min(300, workMinutes);
+      this.presetMinutes = clamped;
+      setLastPreset(clamped);
+      if (opts.autoStart) {
+        this.start(clamped, {
+          autoBreak: opts.autoBreak,
+          notify: opts.notify,
+          engageFocusMode: opts.engageFocusMode,
+        });
+        return true;
+      }
+      if (this.active && !this.flashing && this.phase === 'focus') {
+        const durationMs = Math.max(1, Math.round(clamped * 60 * 1000));
+        this.durationMs = durationMs;
+        this.startedAt = Date.now();
+        if (this.paused) {
+          this.pausedRemainingMs = durationMs;
+        }
+        this.now = Date.now();
+        this._persist();
+      }
+      return true;
     },
     pause() {
       if (!this.active || this.flashing || this.paused) return;
@@ -354,7 +493,15 @@ export const usePomodoroStore = defineStore('pomodoro', {
       if (wasFocus) {
         const after = totalWordCount();
         const delta = Math.max(0, after - (this.startWordCount ?? after));
-        appendSession({ date: todayIso(), durationMin, wordsWritten: delta });
+        const today = todayIso();
+        appendSession({ date: today, durationMin, wordsWritten: delta });
+        if (this.completedDate !== today) {
+          this.completedDate = today;
+          this.completedCount = 1;
+        } else {
+          this.completedCount += 1;
+        }
+        saveDailyStats({ date: this.completedDate, count: this.completedCount });
       }
       const shouldNotify = !!this.notifyOnEnd && wasFocus;
       const willChainBreak = wasFocus && !!this.autoBreakNext;
@@ -411,6 +558,12 @@ export const usePomodoroStore = defineStore('pomodoro', {
      * app boot — see App.vue. Safe to call repeatedly.
      */
     rehydrate() {
+      this.focusGoal = loadFocusGoal();
+      const daily = loadDailyStats();
+      this.completedDate = daily.date;
+      this.completedCount = daily.count;
+      this.presetMinutes = getLastPreset();
+
       const persisted = loadPersisted();
       if (!persisted) {
         if (this.active) {
@@ -454,7 +607,7 @@ if (syncChannel) {
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key === LS_STATE) {
+    if (e.key === LS_STATE || e.key === LS_GOAL || e.key === LS_DAILY || e.key === LS_LAST_PRESET) {
       try {
         const store = usePomodoroStore();
         store.rehydrate();

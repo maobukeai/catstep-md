@@ -2,6 +2,66 @@ import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useWindowsStore } from '../stores/windows';
 import { isWindowsDesktop } from './platform';
 
+export const NEW_WINDOW_MIN_WIDTH = 900;
+export const NEW_WINDOW_MIN_HEIGHT = 580;
+
+const NEW_WINDOW_FALLBACK_WIDTH = 1200;
+const NEW_WINDOW_FALLBACK_HEIGHT = 780;
+
+function fitNewWindowAxis(
+  avail: number | undefined,
+  ratio: number,
+  preferredMin: number,
+  preferredMax: number,
+  hardMin: number,
+  fallback: number,
+): number {
+  if (typeof avail !== 'number' || !Number.isFinite(avail) || avail <= 0) {
+    return fallback;
+  }
+  const scaled = Math.round(avail * ratio);
+  const cappedAvail = Math.floor(avail);
+  if (cappedAvail < preferredMin) {
+    return Math.min(Math.max(scaled, hardMin), Math.max(hardMin, cappedAvail));
+  }
+  const upper = Math.min(preferredMax, cappedAvail);
+  return Math.min(Math.max(scaled, preferredMin), upper);
+}
+
+/**
+ * Compute adaptive dimensions for a newly opened desktop window based on the
+ * current screen's available work area (falling back to a comfortable default
+ * when `screen` is unavailable).
+ */
+export function computeNewWindowDimensions(
+  availWidth?: number,
+  availHeight?: number,
+): { width: number; height: number } {
+  const rawW =
+    availWidth ?? (typeof screen !== 'undefined' ? screen.availWidth : undefined);
+  const rawH =
+    availHeight ?? (typeof screen !== 'undefined' ? screen.availHeight : undefined);
+
+  return {
+    width: fitNewWindowAxis(
+      rawW,
+      0.78,
+      960,
+      1200,
+      NEW_WINDOW_MIN_WIDTH,
+      NEW_WINDOW_FALLBACK_WIDTH,
+    ),
+    height: fitNewWindowAxis(
+      rawH,
+      0.8,
+      640,
+      780,
+      NEW_WINDOW_MIN_HEIGHT,
+      NEW_WINDOW_FALLBACK_HEIGHT,
+    ),
+  };
+}
+
 /**
  * #280 — open a second Catstep MD window.
  *
@@ -46,12 +106,18 @@ export function openNewWindow(): Promise<void> {
     }
     let win: WebviewWindow;
     try {
+      const { width, height } = computeNewWindowDimensions();
+      const windowsDesktop = isWindowsDesktop();
       win = new WebviewWindow(label, {
         url: '/',
         title: 'Catstep MD',
-        width: 1000,
-        height: 700,
-        decorations: !isWindowsDesktop(),
+        width,
+        height,
+        minWidth: NEW_WINDOW_MIN_WIDTH,
+        minHeight: NEW_WINDOW_MIN_HEIGHT,
+        center: true,
+        decorations: !windowsDesktop,
+        ...(windowsDesktop ? {} : { titleBarStyle: 'overlay' as const, hiddenTitle: true }),
       });
     } catch (e) {
       try {

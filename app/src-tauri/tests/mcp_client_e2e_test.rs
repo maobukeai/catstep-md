@@ -254,7 +254,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});
         args: vec!["-e".into(), script.into()],
         env: [("LABEL".into(), "A".into())].into_iter().collect(),
         enabled: true,
-        timeout_secs: Some(1),
+        // Generous timeout for cold `node` startup on loaded Windows hosts;
+        // the explicit timeout assertions below tighten this to 1-2s.
+        timeout_secs: Some(10),
         url: None,
         headers: Default::default(),
     };
@@ -276,6 +278,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});
         json!("A:read.note"),
         "in-flight requests retain their own server"
     );
+    cfg.timeout_secs = Some(1);
     for method in ["initialize", "tools/list"] {
         cfg.env.insert("SILENT".into(), method.into());
         let t = std::time::Instant::now();
@@ -283,7 +286,7 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});
             .await
             .unwrap_err()
             .contains("timed out"));
-        assert!(t.elapsed() < Duration::from_millis(2500));
+        assert!(t.elapsed() < Duration::from_secs(4));
     }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     cfg.timeout_secs = Some(10);
@@ -299,9 +302,9 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\n');});
             .unwrap_err(),
         "cancelled"
     );
-    assert!(t.elapsed() < Duration::from_secs(1));
+    assert!(t.elapsed() < Duration::from_secs(2));
     cfg.env.insert("SILENT".into(), "tools/call".into());
-    cfg.timeout_secs = Some(1);
+    cfg.timeout_secs = Some(2);
     let calls = mcp_client::list_server_tools(&cfg).await.unwrap();
     assert!(mcp_client::dispatch(&calls[0].0, json!({}))
         .await

@@ -73,7 +73,13 @@ import {
   maskInlineCode,
   type LiveInlineHtmlKind,
 } from './html-live-render';
-import { copyPlainText, dedentFenced, dedentIndented } from './code-copy';
+import {
+  copyPlainText,
+  dedentFenced,
+  dedentIndented,
+  formatCopiedButtonText,
+  getCodeCopiedLabel,
+} from './code-copy';
 import { openExternalUrl } from './open-external';
 
 // ---------------------------------------------------------------------------
@@ -105,13 +111,89 @@ function findFrontmatterEndLine(doc: { lines: number; line(n: number): { text: s
   return 0;
 }
 
-const CALLOUT_KINDS: Record<string, string> = {
+export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
+
+export interface CalloutHeaderMatch {
+  kind: CalloutKind;
+  /** Start offset of `[!TYPE]` within the line. */
+  markerFrom: number;
+  /** End offset of `[!TYPE]` within the line. */
+  markerTo: number;
+}
+
+const CALLOUT_KINDS: Record<string, CalloutKind> = {
   NOTE: 'note',
   TIP: 'tip',
   IMPORTANT: 'important',
   WARNING: 'warning',
   CAUTION: 'caution',
 };
+
+const CALLOUT_HEADER_RE = /^(\s*>\s*)(\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\])(?:\s|$)/i;
+
+export function parseCalloutHeader(lineText: string): CalloutHeaderMatch | null {
+  const m = CALLOUT_HEADER_RE.exec(lineText);
+  if (!m) return null;
+  const kind = CALLOUT_KINDS[m[3].toUpperCase()];
+  if (!kind) return null;
+  const markerFrom = m[1].length;
+  const markerTo = markerFrom + m[2].length;
+  return { kind, markerFrom, markerTo };
+}
+
+const CALLOUT_META: Record<CalloutKind, { icon: string; label: string }> = {
+  note: { icon: 'ℹ️', label: 'Note' },
+  tip: { icon: '💡', label: 'Tip' },
+  important: { icon: '❗', label: 'Important' },
+  warning: { icon: '⚠️', label: 'Warning' },
+  caution: { icon: '🛑', label: 'Caution' },
+};
+
+class CalloutBadgeWidget extends WidgetType {
+  readonly kind: CalloutKind;
+
+  constructor(kind: CalloutKind) {
+    super();
+    this.kind = kind;
+  }
+
+  eq(other: CalloutBadgeWidget): boolean {
+    return other.kind === this.kind;
+  }
+
+  toDOM(): HTMLElement {
+    const meta = CALLOUT_META[this.kind];
+    const badge = document.createElement('span');
+    badge.className = `cm-md-callout-badge cm-md-callout-badge--${this.kind}`;
+    badge.setAttribute('data-callout', this.kind);
+    const iconEl = document.createElement('span');
+    iconEl.className = 'cm-md-callout-badge__icon';
+    iconEl.textContent = meta.icon;
+    iconEl.setAttribute('aria-hidden', 'true');
+    const labelEl = document.createElement('span');
+    labelEl.className = 'cm-md-callout-badge__label';
+    labelEl.textContent = meta.label;
+    badge.appendChild(iconEl);
+    badge.appendChild(labelEl);
+    return badge;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+const CALLOUT_BADGE_DECOS: Record<CalloutKind, Decoration> = {
+  note: Decoration.replace({ widget: new CalloutBadgeWidget('note') }),
+  tip: Decoration.replace({ widget: new CalloutBadgeWidget('tip') }),
+  important: Decoration.replace({ widget: new CalloutBadgeWidget('important') }),
+  warning: Decoration.replace({ widget: new CalloutBadgeWidget('warning') }),
+  caution: Decoration.replace({ widget: new CalloutBadgeWidget('caution') }),
+};
+
+export function calloutBadgeDeco(kind: CalloutKind): Decoration {
+  return CALLOUT_BADGE_DECOS[kind];
+}
 
 // `URL` nodes are special: inside `[label](url)` we want to hide them so
 // only the label shows; inside an Autolink (`<https://x.com>`) the URL
@@ -128,7 +210,8 @@ const strikeMark = Decoration.mark({ class: 'cm-md-strike' });
 const codeMark = Decoration.mark({ class: 'cm-md-code' });
 const linkMark = Decoration.mark({ class: 'cm-md-link' });
 const htmlUnderlineMark = Decoration.mark({ class: 'cm-md-html-u' });
-const htmlMarkMark = Decoration.mark({ class: 'cm-md-html-mark' });
+const htmlMarkMark = Decoration.mark({ class: 'cm-md-html-mark cm-md-highlight' });
+export const highlightMark = Decoration.mark({ class: 'cm-md-highlight' });
 const htmlSubMark = Decoration.mark({ class: 'cm-md-html-sub' });
 const htmlSupMark = Decoration.mark({ class: 'cm-md-html-sup' });
 const htmlKbdMark = Decoration.mark({ class: 'cm-md-html-kbd' });
@@ -150,7 +233,11 @@ function inlineHtmlMark(kind: LiveInlineHtmlKind): Decoration {
 // Block-level line decorations.
 const lineClass = (cls: string) => Decoration.line({ class: cls });
 const quoteLine = lineClass('cm-md-quote-line');
-const calloutLine = (kind: string) => lineClass(`cm-md-quote-line cm-md-callout cm-md-callout--${kind}`);
+const quoteStartLine = lineClass('cm-md-quote-line cm-md-quote-start');
+const quoteEndLine = lineClass('cm-md-quote-line cm-md-quote-end');
+const quoteSingleLine = lineClass('cm-md-quote-line cm-md-quote-start cm-md-quote-end');
+export const calloutLine = (kind: string, edge = '') =>
+  lineClass(`cm-md-quote-line cm-md-callout cm-md-callout--${kind}${edge}`);
 const frontmatterLine = lineClass('cm-md-frontmatter-line');
 const fencedLine = lineClass('cm-md-fenced-line');
 const fencedStartLine = lineClass('cm-md-fenced-line cm-md-fenced-start');
@@ -202,9 +289,10 @@ class HrWidget extends WidgetType {
     hr.style.display = 'inline-block';
     hr.style.width = '100%';
     hr.style.height = '0';
-    hr.style.margin = '0.2em 0';
+    hr.style.margin = '0.45em 0';
     hr.style.border = 'none';
-    hr.style.borderTop = '1px solid var(--md-hr, var(--border))';
+    hr.style.borderTop = '1.5px solid var(--md-hr, var(--border))';
+    hr.style.opacity = '0.85';
     hr.style.verticalAlign = 'middle';
     return hr;
   }
@@ -324,23 +412,43 @@ class CodeCopyWidget extends WidgetType {
     btn.textContent = label;
     btn.title = label;
     btn.setAttribute('aria-label', label);
+    btn.setAttribute('aria-live', 'polite');
     // Inside `.cm-content` (contenteditable) a plain button still steals the
-    // selection on mousedown — cancel that so clicking Copy never moves the
-    // caret or scrolls the block.
+    // selection on mousedown/pointerdown — cancel that so clicking Copy never
+    // moves the caret, scrolls the block, or pops the mobile soft keyboard.
     btn.contentEditable = 'false';
-    btn.addEventListener('mousedown', (ev) => {
+    const suppressSelection = (ev: Event) => {
       ev.preventDefault();
       ev.stopPropagation();
+    };
+    btn.addEventListener('mousedown', suppressSelection);
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      if (ev.pointerType !== 'touch') ev.preventDefault();
     });
+    let resetTimer: number | null = null;
     btn.addEventListener('click', async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       try {
         await copyPlainText(this.code);
-        btn.textContent = '✓';
-        window.setTimeout(() => {
-          if (btn.isConnected) btn.textContent = copyLabelGetter();
-        }, 1200);
+        const copiedLabel = getCodeCopiedLabel().trim();
+        btn.textContent = formatCopiedButtonText(copiedLabel);
+        btn.title = copiedLabel || label;
+        btn.setAttribute('aria-label', copiedLabel || label);
+        btn.classList.add('is-copied');
+        btn.dataset.copied = 'true';
+        if (resetTimer !== null) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          resetTimer = null;
+          if (!btn.isConnected) return;
+          const nextLabel = copyLabelGetter();
+          btn.textContent = nextLabel;
+          btn.title = nextLabel;
+          btn.setAttribute('aria-label', nextLabel);
+          btn.classList.remove('is-copied');
+          delete btn.dataset.copied;
+        }, 1500);
       } catch {
         /* clipboard denied — leave the label alone rather than toast from
            inside a CM widget. */
@@ -470,6 +578,10 @@ function buildDecorations(view: EditorView): DecorationSet {
   const ranges: Range<Decoration>[] = [];
 
   const seenQuoteLines = new Set<number>();
+  const seenCalloutHeaders = new Set<number>();
+  const calloutMarkerRanges: Array<{ from: number; to: number }> = [];
+  const isInsideCalloutMarker = (a: number, b: number) =>
+    calloutMarkerRanges.some((r) => a >= r.from && b <= r.to);
   const seenFencedLines = new Set<number>();
   const seenCopyBlocks = new Set<number>();
   const seenHeadingLines = new Set<number>();
@@ -559,6 +671,9 @@ function buildDecorations(view: EditorView): DecorationSet {
 
         // ---- Marker hiding (inline-specific off-caret, block-specific off-line) ----
         if (HIDDEN_MARK_NODES.has(name)) {
+          if (name === 'LinkMark' && isInsideCalloutMarker(nFrom, nTo)) {
+            return;
+          }
           const inlineContainer = getInlineContainer(node);
           // For ATX heading markers (#, ##), only reveal the marker when the caret
           // is placed directly at or touching the marker prefix itself, not when
@@ -656,6 +771,9 @@ function buildDecorations(view: EditorView): DecorationSet {
 
         // ---- Links ----
         if (name === 'Link' && nFrom < nTo) {
+          if (isInsideCalloutMarker(nFrom, nTo)) {
+            return false;
+          }
           ranges.push(linkMark.range(nFrom, nTo));
           return;
         }
@@ -666,16 +784,54 @@ function buildDecorations(view: EditorView): DecorationSet {
           const endLine = view.state.doc.lineAt(
             Math.min(nTo, view.state.doc.length),
           ).number;
-          const firstText = view.state.doc.line(startLine).text;
-          const calloutMatch = /^\s*>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i.exec(firstText);
-          const calloutKind = calloutMatch ? CALLOUT_KINDS[calloutMatch[1].toUpperCase()] : undefined;
+          const firstLine = view.state.doc.line(startLine);
+          const calloutHeader = parseCalloutHeader(firstLine.text);
+          const calloutKind = calloutHeader?.kind;
+          if (calloutHeader) {
+            const mFrom = firstLine.from + calloutHeader.markerFrom;
+            const mTo = firstLine.from + calloutHeader.markerTo;
+            calloutMarkerRanges.push({ from: mFrom, to: mTo });
+            const caretOnHeader =
+              !isMultiLineSelection && startLine >= fromLine && startLine <= toLine;
+            if (
+              !caretOnHeader &&
+              mFrom >= from &&
+              mTo <= to &&
+              !seenCalloutHeaders.has(firstLine.from)
+            ) {
+              seenCalloutHeaders.add(firstLine.from);
+              ranges.push(calloutBadgeDeco(calloutHeader.kind).range(mFrom, mTo));
+            }
+          }
           const lo = Math.max(startLine, firstVisLine);
           const hi = Math.min(endLine, lastVisLine);
           for (let ln = lo; ln <= hi; ln++) {
             const lineObj = view.state.doc.line(ln);
             if (!seenQuoteLines.has(lineObj.from)) {
               seenQuoteLines.add(lineObj.from);
-              ranges.push((calloutKind ? calloutLine(calloutKind) : quoteLine).range(lineObj.from));
+              const isStart = ln === startLine;
+              const isEnd = ln === endLine;
+              if (calloutKind) {
+                const edge =
+                  isStart && isEnd
+                    ? ' cm-md-quote-start cm-md-quote-end cm-md-callout-head'
+                    : isStart
+                      ? ' cm-md-quote-start cm-md-callout-head'
+                      : isEnd
+                        ? ' cm-md-quote-end'
+                        : '';
+                ranges.push(calloutLine(calloutKind, edge).range(lineObj.from));
+              } else {
+                const deco =
+                  isStart && isEnd
+                    ? quoteSingleLine
+                    : isStart
+                      ? quoteStartLine
+                      : isEnd
+                        ? quoteEndLine
+                        : quoteLine;
+                ranges.push(deco.range(lineObj.from));
+              }
             }
           }
           return;
@@ -785,6 +941,7 @@ function buildDecorations(view: EditorView): DecorationSet {
       Math.min(to, view.state.doc.length),
     ).number;
     for (let lineNo = firstVisibleLine; lineNo <= lastVisibleLine; lineNo += 1) {
+      if (fmEndLine > 0 && lineNo <= fmEndLine) continue;
       if (seenInlineHtmlLines.has(lineNo)) continue;
       seenInlineHtmlLines.add(lineNo);
       const line = view.state.doc.line(lineNo);
@@ -811,14 +968,16 @@ function buildDecorations(view: EditorView): DecorationSet {
       for (const span of findMarkSpans(scanText)) {
         const spanFrom = base + span.openFrom;
         const spanTo = base + span.closeTo;
-        if (caretTouchesInline(spanFrom, spanTo, sel.from, sel.to, line.from, line.to)) {
-          continue;
+        const touches = caretTouchesInline(spanFrom, spanTo, sel.from, sel.to, line.from, line.to);
+        if (!touches) {
+          ranges.push(hideDeco.range(base + span.openFrom, base + span.openTo));
         }
-        ranges.push(hideDeco.range(base + span.openFrom, base + span.openTo));
         ranges.push(
           htmlMarkMark.range(base + span.contentFrom, base + span.contentTo),
         );
-        ranges.push(hideDeco.range(base + span.closeFrom, base + span.closeTo));
+        if (!touches) {
+          ranges.push(hideDeco.range(base + span.closeFrom, base + span.closeTo));
+        }
       }
     }
   }
@@ -987,21 +1146,24 @@ const liveEditTheme = EditorView.theme({
     fontSize: '1.85em',
     fontWeight: '700',
     paddingTop: '0.4em',
-    paddingBottom: '0.15em',
+    paddingBottom: '0.22em',
+    borderBottom: '1px solid color-mix(in srgb, var(--border) 75%, transparent)',
   },
   '.cm-md-heading-line-2': {
     fontSize: '1.5em',
     fontWeight: '700',
-    paddingTop: '0.3em',
-    paddingBottom: '0.1em',
+    paddingTop: '0.32em',
+    paddingBottom: '0.18em',
+    borderBottom: '1px solid color-mix(in srgb, var(--border) 65%, transparent)',
   },
   '.cm-md-heading-line-3': {
     fontSize: '1.22em',
     fontWeight: '700',
+    paddingTop: '0.18em',
   },
   '.cm-md-heading-line-4': { fontSize: '1.1em', fontWeight: '700' },
   '.cm-md-heading-line-5': { fontWeight: '700' },
-  '.cm-md-heading-line-6': { fontWeight: '700', color: 'var(--text-muted)' },
+  '.cm-md-heading-line-6': { fontSize: '0.95em', fontWeight: '700', color: 'var(--text-muted)' },
 
   // Heading text color (from the heading mark). The line decoration sets
   // Heading text color (from the heading mark). Inherits clean body text color
@@ -1014,9 +1176,12 @@ const liveEditTheme = EditorView.theme({
   '.cm-md-em': { fontStyle: 'italic', color: 'inherit' },
   '.cm-md-strike': { textDecoration: 'line-through', color: 'var(--text-muted)' },
   '.cm-md-html-u': { textDecoration: 'underline' },
-  '.cm-md-html-mark': {
-    backgroundColor: 'color-mix(in srgb, var(--accent) 24%, transparent)',
-    borderRadius: '2px',
+  '.cm-md-html-mark, .cm-md-highlight': {
+    backgroundColor: 'var(--md-highlight-bg, rgba(251, 191, 36, 0.32))',
+    color: 'inherit',
+    padding: '0.04em 0.22em',
+    borderRadius: '3px',
+    boxDecorationBreak: 'clone',
   },
   '.cm-md-html-sub': { fontSize: '0.75em', verticalAlign: 'sub' },
   '.cm-md-html-sup': { fontSize: '0.75em', verticalAlign: 'super' },
@@ -1070,17 +1235,27 @@ const liveEditTheme = EditorView.theme({
     display: 'inline-block',
     width: '100%',
     height: '0',
-    margin: '0.2em 0',
+    margin: '0.45em 0',
     border: 'none',
-    borderTop: '1px solid var(--md-hr, var(--border))',
+    borderTop: '1.5px solid var(--md-hr, var(--border))',
+    opacity: '0.85',
     verticalAlign: 'middle',
   },
 
   '.cm-md-quote-line': {
-    borderLeft: '3px solid var(--md-quote-border, var(--md-quote, var(--accent)))',
-    paddingLeft: '12px',
+    borderLeft: '3.5px solid var(--md-quote-border, var(--md-quote, var(--border)))',
+    paddingLeft: '14px',
+    paddingRight: '10px',
     color: 'var(--md-quote-text, var(--text-muted))',
-    backgroundColor: 'var(--bg-elev, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--bg-hover) 42%, transparent)',
+  },
+  '.cm-md-quote-start': {
+    borderTopRightRadius: '4px',
+    paddingTop: '4px',
+  },
+  '.cm-md-quote-end': {
+    borderBottomRightRadius: '4px',
+    paddingBottom: '4px',
   },
   '.cm-md-frontmatter-line': {
     fontFamily: 'var(--font-mono)',
@@ -1089,24 +1264,37 @@ const liveEditTheme = EditorView.theme({
     backgroundColor: 'var(--bg-elev, rgba(127, 127, 127, 0.05))',
   },
   '.cm-md-callout--note': {
-    borderLeftColor: 'var(--accent, #3b82f6)',
-    backgroundColor: 'color-mix(in srgb, var(--accent, #3b82f6) 6%, transparent)',
+    borderLeftColor: 'var(--callout-note, #316dca)',
+    backgroundColor: 'color-mix(in srgb, var(--callout-note, #316dca) 8%, transparent)',
   },
   '.cm-md-callout--tip': {
-    borderLeftColor: '#10b981',
-    backgroundColor: 'color-mix(in srgb, #10b981 6%, transparent)',
+    borderLeftColor: 'var(--callout-tip, #347d39)',
+    backgroundColor: 'color-mix(in srgb, var(--callout-tip, #347d39) 8%, transparent)',
   },
   '.cm-md-callout--important': {
-    borderLeftColor: '#8b5cf6',
-    backgroundColor: 'color-mix(in srgb, #8b5cf6 6%, transparent)',
+    borderLeftColor: 'var(--callout-important, #8256d0)',
+    backgroundColor: 'color-mix(in srgb, var(--callout-important, #8256d0) 8%, transparent)',
   },
   '.cm-md-callout--warning': {
-    borderLeftColor: '#f59e0b',
-    backgroundColor: 'color-mix(in srgb, #f59e0b 6%, transparent)',
+    borderLeftColor: 'var(--callout-warning, #a8750a)',
+    backgroundColor: 'color-mix(in srgb, var(--callout-warning, #a8750a) 8%, transparent)',
   },
   '.cm-md-callout--caution': {
-    borderLeftColor: '#ef4444',
-    backgroundColor: 'color-mix(in srgb, #ef4444 6%, transparent)',
+    borderLeftColor: 'var(--callout-caution, #c93c37)',
+    backgroundColor: 'color-mix(in srgb, var(--callout-caution, #c93c37) 8%, transparent)',
+  },
+  '.cm-md-callout-badge': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    fontWeight: '600',
+    fontSize: '0.9em',
+    fontStyle: 'normal',
+    lineHeight: '1.35',
+    padding: '1px 8px 1px 6px',
+    borderRadius: '999px',
+    verticalAlign: 'baseline',
+    cursor: 'text',
   },
 
   '.cm-md-fenced-line': {
@@ -1156,20 +1344,27 @@ const liveEditTheme = EditorView.theme({
     height: '22px',
     padding: '0 8px',
     border: '1px solid var(--border)',
-    borderRadius: '4px',
+    borderRadius: '6px',
     background: 'var(--bg)',
     color: 'var(--text-muted)',
     font: '11px/1 var(--font-ui)',
     cursor: 'pointer',
     opacity: '0.85',
     userSelect: 'none',
-    transition: 'opacity 0.15s, color 0.15s, border-color 0.15s',
+    transition: 'opacity 0.16s ease, color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease',
   },
   '.cm-md-code-copy:hover, .cm-md-code-copy:focus-visible': {
     opacity: '1',
     color: 'var(--accent)',
-    borderColor: 'var(--accent)',
+    background: 'var(--accent-soft, var(--bg))',
+    borderColor: 'var(--accent-ring, var(--accent))',
     outline: 'none',
+  },
+  '.cm-md-code-copy.is-copied': {
+    opacity: '1',
+    color: 'var(--success, #16a34a)',
+    borderColor: 'color-mix(in srgb, var(--success, #16a34a) 55%, var(--border))',
+    background: 'color-mix(in srgb, var(--success, #16a34a) 10%, var(--bg))',
   },
 
   // #82 / #44 — selection highlight inside code was invisible in live-edit.
@@ -1221,11 +1416,78 @@ const liveEditTheme = EditorView.theme({
  * we just splice them into the bundle so they live in the same
  * compartment as the rest of the live-edit machinery.
  */
+/**
+ * Prevents tapping a live-rendered GFM task checkbox on touch screens from
+ * focusing `.cm-content`, opening the mobile soft keyboard, or jumping the
+ * caret onto that line (which would tear down the widget before `click`).
+ * Drag gestures (>= 10px) pass through undisturbed so scrolling stays fluid.
+ */
+export function taskCheckboxTouchGuard() {
+  let touchTarget: HTMLInputElement | null = null;
+  let startX = 0;
+  let startY = 0;
+  return EditorView.domEventHandlers({
+    mousedown(event) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.cm-task-checkbox')) {
+        event.preventDefault();
+        return true;
+      }
+      return false;
+    },
+    pointerdown(event) {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.cm-task-checkbox')) {
+        if (event.pointerType !== 'touch') {
+          event.preventDefault();
+        }
+        return true;
+      }
+      return false;
+    },
+    touchstart(event) {
+      const target = event.target as HTMLElement | null;
+      const cb = target?.closest('.cm-task-checkbox') as HTMLInputElement | null;
+      if (!cb || event.touches.length !== 1) {
+        touchTarget = null;
+        return false;
+      }
+      touchTarget = cb;
+      startX = event.touches[0].clientX;
+      startY = event.touches[0].clientY;
+      return true;
+    },
+    touchend(event) {
+      if (!touchTarget) return false;
+      const cb = touchTarget;
+      touchTarget = null;
+      const touch = event.changedTouches[0];
+      if (!touch) return false;
+      const dx = Math.abs(touch.clientX - startX);
+      const dy = Math.abs(touch.clientY - startY);
+      if (dx < 10 && dy < 10) {
+        // Cancel the synthetic mousedown/focus that would pop the soft keyboard,
+        // and directly toggle the checkbox via its registered click handler.
+        event.preventDefault();
+        event.stopPropagation();
+        cb.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        return true;
+      }
+      return false;
+    },
+    touchcancel() {
+      touchTarget = null;
+      return false;
+    },
+  });
+}
+
 export function liveEditExtension(blocks: any[] = [], opts?: LiveRenderOptions) {
   return [
     syntaxHighlighting(liveEditHighlightStyle),
     opts ? liveRenderConfig.of(opts) : [],
     liveRenderPlugin,
+    taskCheckboxTouchGuard(),
     liveEditTheme,
     ...blocks,
   ];
@@ -1259,12 +1521,15 @@ export const LIVE_EDIT_CLASSES = [
   'cm-md-strike',
   'cm-md-html-u',
   'cm-md-html-mark',
+  'cm-md-highlight',
   'cm-md-html-sub',
   'cm-md-html-sup',
   'cm-md-html-kbd',
   'cm-md-code',
   'cm-md-link',
   'cm-md-quote-line',
+  'cm-md-callout',
+  'cm-md-callout-badge',
   'cm-md-fenced-line',
   'cm-md-fenced-start',
   'cm-md-fenced-end',

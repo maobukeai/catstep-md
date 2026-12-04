@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * Catstep MD Theme Marketplace — 3-Tier Theme Ecosystem:
+ * Catstep MD Theme Marketplace 2.0 — 3-Tier Theme Ecosystem:
  *
- * 1. 🎨 本地精选 (Built-in) — 100% offline, official hand-crafted vector cards, zero external network dependency.
- * 2. 🌐 Typora 在线市场 (Typora Gallery) — Real-time GitHub community themes with star counts, direct repo links,
+ * 1. Built-in — 100% offline, official hand-crafted vector cards, zero external network dependency.
+ * 2. Typora Gallery — Real-time GitHub community themes with star counts, direct repo links,
  *    and dual-channel resilient CDN acceleration.
- * 3. 💾 已安装 (Installed) — Manage and inspect locally installed custom theme files in <config_dir>/themes.
+ * 3. Installed — Manage and inspect locally installed custom theme files in <config_dir>/themes.
  *
- * Plus: Direct GitHub URL installation (paste repo or raw CSS link).
+ * Plus: Aurora Live Markdown Preview Bar, Favorite pinning & filtering, Day/Night quick pairing,
+ * and Direct GitHub URL installation.
  */
 import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -33,19 +34,23 @@ const settings = useSettingsStore();
 const toasts = useToastsStore();
 const { t } = useI18n();
 
-const isZh = computed(() => (settings.language || 'zh').startsWith('zh'));
-
-// 1. Top-Level Mode: 'builtin' (本地精选) | 'typora' (Typora在线市场) | 'github' (全网实时探索) | 'installed' (已安装)
+// 1. Top-Level Mode: 'builtin' | 'typora' | 'github' | 'installed'
 type MarketMode = 'builtin' | 'typora' | 'github' | 'installed';
 const marketMode = ref<MarketMode>('builtin');
 
+// Live Preview Bar state (default expanded for instant visual feedback)
+const showLivePreview = ref(true);
+const previewTaskOpenChecked = ref(false);
+
 // 2. Sub-category and Search filters
 const searchQuery = ref('');
-type BuiltinCategory = 'all' | 'light' | 'dark';
+type BuiltinCategory = 'all' | 'favorites' | 'light' | 'dark';
 const builtinCategory = ref<BuiltinCategory>('all');
 
-type TyporaCategory = 'all' | 'light' | 'dark' | 'stars' | 'chinese' | 'developer' | 'reading';
+type TyporaCategory = 'all' | 'favorites' | 'light' | 'dark' | 'stars' | 'chinese' | 'developer' | 'reading';
 const typoraCategory = ref<TyporaCategory>('all');
+
+const installedFavoritesOnly = ref(false);
 
 // GitHub Live Exploration state
 const githubSearchInput = ref('');
@@ -91,21 +96,100 @@ const builtinCount = computed(() => themes.manifest?.themes?.length || 9);
 const typoraCount = computed(() => themes.typoraManifest?.themes?.length || 36);
 const installedCount = computed(() => themes.installed.length);
 
+const builtinFavoriteCount = computed(() =>
+  (themes.manifest?.themes ?? []).filter((th) => themes.isFavorite(th.id)).length
+);
+const typoraFavoriteCount = computed(() =>
+  (themes.typoraManifest?.themes ?? []).filter((th) => themes.isFavorite(th.id)).length
+);
+const installedFavoriteCount = computed(() =>
+  themes.installed.filter((th) => themes.isFavorite(th.id)).length
+);
+
+// Active theme display name for the Live Preview Bar
+const activeThemeLabel = computed(() => {
+  const activeId = settings.activeCustomThemeId || settings.theme;
+  const builtin = themes.manifest?.themes?.find((th) => th.id === activeId);
+  if (builtin) return builtin.name;
+  const typora = themes.typoraManifest?.themes?.find((th) => th.id === activeId);
+  if (typora) return typora.name;
+  const installed = themes.installedById[activeId];
+  if (installed?.name) return installed.name;
+  return activeId || 'github-light';
+});
+
+// Parse inline `code` and ==highlight== inside the localized preview body safely (no v-html)
+interface PreviewSegment {
+  type: 'text' | 'code' | 'mark';
+  value: string;
+}
+
+const previewBodySegments = computed<PreviewSegment[]>(() => {
+  const raw = t('themeMarketPro.previewBody');
+  const out: PreviewSegment[] = [];
+  const regex = /(==[^=]+==|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      out.push({ type: 'text', value: raw.slice(lastIndex, match.index) });
+    }
+    const token = match[0];
+    if (token.startsWith('==') && token.endsWith('==')) {
+      out.push({ type: 'mark', value: token.slice(2, -2) });
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      out.push({ type: 'code', value: token.slice(1, -1) });
+    } else {
+      out.push({ type: 'text', value: token });
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < raw.length) {
+    out.push({ type: 'text', value: raw.slice(lastIndex) });
+  }
+  return out;
+});
+
+// Stable favorite-first sorter
+function sortFavoritesFirst<T extends { id: string }>(items: T[]): T[] {
+  if (themes.favoriteThemeIds.length === 0) return items;
+  const favSet = new Set(themes.favoriteThemeIds);
+  const favs: T[] = [];
+  const rest: T[] = [];
+  for (const item of items) {
+    if (favSet.has(item.id)) favs.push(item);
+    else rest.push(item);
+  }
+  return [...favs, ...rest];
+}
+
 // Helpers
 function isThemeActive(id: string): boolean {
+  if (settings.activeCustomThemeId === id) return true;
+  if (isValidTheme(id) && settings.theme === id && !settings.customCssPath) return true;
   const installed = themes.installedById[id];
   if (!installed) return false;
-  return settings.activeCustomThemeId === id || settings.customCssPath === installed.path;
+  return settings.customCssPath === installed.path;
 }
 
 function isThemeInstalled(id: string): boolean {
   return themes.installedById[id] !== undefined;
 }
 
-// Filtered Local Built-in themes
+function getBuiltinTone(theme: ThemeManifestEntry): 'light' | 'dark' {
+  return (theme.tags ?? []).includes('dark') ? 'dark' : 'light';
+}
+
+function onToggleFavorite(id: string) {
+  themes.toggleFavorite(id);
+}
+
+// Filtered Local Built-in themes (favorites pinned to top)
 const filteredBuiltinThemes = computed(() => {
   let list = themes.manifest?.themes ?? [];
-  if (builtinCategory.value === 'light') {
+  if (builtinCategory.value === 'favorites') {
+    list = list.filter((th) => themes.isFavorite(th.id));
+  } else if (builtinCategory.value === 'light') {
     list = list.filter((th) => th.tags?.includes('light'));
   } else if (builtinCategory.value === 'dark') {
     list = list.filter((th) => th.tags?.includes('dark'));
@@ -122,18 +206,19 @@ const filteredBuiltinThemes = computed(() => {
       );
     });
   }
-  return list;
+  return sortFavoritesFirst(list);
 });
 
-// Filtered Typora Online themes
+// Filtered Typora Online themes (favorites pinned to top)
 const filteredTyporaThemes = computed(() => {
   let list = themes.typoraManifest?.themes ?? [];
-  if (typoraCategory.value === 'light') {
+  if (typoraCategory.value === 'favorites') {
+    list = list.filter((th) => themes.isFavorite(th.id));
+  } else if (typoraCategory.value === 'light') {
     list = list.filter((th) => th.tone === 'light' || th.tags?.includes('light'));
   } else if (typoraCategory.value === 'dark') {
     list = list.filter((th) => th.tone === 'dark' || th.tags?.includes('dark'));
   } else if (typoraCategory.value === 'stars') {
-    // Sort by star numbers descending
     list = [...list].sort((a, b) => {
       const parseStars = (s?: string) => {
         if (!s) return 0;
@@ -161,14 +246,14 @@ const filteredTyporaThemes = computed(() => {
       );
     });
   }
-  return list;
+  return sortFavoritesFirst(list);
 });
 
-// Filtered Installed themes list
+// Filtered Installed themes list (favorites pinned to top)
 const filteredInstalledThemes = computed(() => {
   let list = themes.installed.map((inst) => {
-    const builtin = themes.manifest?.themes?.find((t) => t.id === inst.id);
-    const typora = themes.typoraManifest?.themes?.find((t) => t.id === inst.id);
+    const builtin = themes.manifest?.themes?.find((tItem) => tItem.id === inst.id);
+    const typora = themes.typoraManifest?.themes?.find((tItem) => tItem.id === inst.id);
     const isDarkHint = inst.id.toLowerCase().includes('dark') || inst.id.toLowerCase().includes('night');
     return {
       id: inst.id,
@@ -177,7 +262,7 @@ const filteredInstalledThemes = computed(() => {
       description:
         builtin?.description ||
         typora?.description ||
-        (isZh.value ? '本地自定义安装主题' : 'Locally installed theme'),
+        t('themeMarketPro.localCustomDesc'),
       preview: builtin?.preview || typora?.preview,
       tags: builtin?.tags || typora?.tags || ['installed'],
       path: inst.path,
@@ -190,6 +275,10 @@ const filteredInstalledThemes = computed(() => {
     };
   });
 
+  if (installedFavoritesOnly.value) {
+    list = list.filter((th) => themes.isFavorite(th.id));
+  }
+
   const q = searchQuery.value.trim().toLowerCase();
   if (q) {
     list = list.filter(
@@ -199,7 +288,7 @@ const filteredInstalledThemes = computed(() => {
         th.description.toLowerCase().includes(q)
     );
   }
-  return list;
+  return sortFavoritesFirst(list);
 });
 
 // Error message sanitizer for Tauri IPC Err(String) rejections
@@ -208,7 +297,7 @@ function formatErrorMessage(e: unknown): string {
   if (e && typeof e === 'object' && 'message' in e && typeof (e as any).message === 'string') {
     return (e as any).message;
   }
-  return String(e || '未知错误');
+  return String(e || t('themeMarketPro.unknownError'));
 }
 
 // Activate an installed theme
@@ -224,22 +313,57 @@ function onActivateInstalled(id: string, path: string, tone?: 'light' | 'dark') 
   toasts.success(t('themes.activated'));
 }
 
-// Built-in install & apply
-async function onInstallBuiltin(theme: ThemeManifestEntry) {
+// Core helper to apply a built-in theme (works in both Tauri desktop & browser preview)
+async function applyBuiltinTheme(theme: ThemeManifestEntry, opts?: { silent?: boolean }) {
   try {
-    const path = await themes.install(theme);
+    const installed = themes.installedById[theme.id];
+    const path = installed ? installed.path : await themes.install(theme);
     settings.setActiveCustomThemeId(theme.id);
     settings.setCustomCssPath(path);
     if (isValidTheme(theme.id)) {
       settings.setTheme(theme.id as Theme);
     } else {
-      const tone = (theme.tags ?? []).includes('dark') ? 'dark' : 'light';
+      const tone = getBuiltinTone(theme);
       settings.setTheme(tone === 'dark' ? 'night' : 'github-light');
     }
-    toasts.success(t('themes.activatedName', { name: theme.name }));
+    if (!opts?.silent) {
+      toasts.success(t('themes.activatedName', { name: theme.name }));
+    }
   } catch (e) {
     toasts.error(t('themes.installFailed', { error: formatErrorMessage(e) }));
   }
+}
+
+// Built-in install & apply
+async function onInstallBuiltin(theme: ThemeManifestEntry) {
+  await applyBuiltinTheme(theme);
+}
+
+// Clicking any built-in card switches immediately so Live Preview reflects the new theme
+async function onSelectBuiltinCard(theme: ThemeManifestEntry) {
+  if (themes.installingId === theme.id) return;
+  if (isThemeActive(theme.id)) return;
+  await applyBuiltinTheme(theme);
+}
+
+// Quick Day / Night default theme pairing
+async function onPairDayNight(theme: ThemeManifestEntry, tone: 'light' | 'dark') {
+  const mode = tone === 'dark' ? 'night' : 'day';
+  themes.setPairedTheme(mode, theme.id);
+
+  // Sync with settings.lastLightTheme / lastDarkTheme if supported by settings store
+  const settingsRecord = settings as unknown as Record<string, unknown>;
+  const targetKey = tone === 'dark' ? 'lastDarkTheme' : 'lastLightTheme';
+  if (targetKey in settingsRecord && isValidTheme(theme.id)) {
+    settingsRecord[targetKey] = theme.id;
+    if (typeof settings.persist === 'function') {
+      settings.persist();
+    }
+  }
+
+  // Safely apply the theme directly so Live Preview updates immediately
+  await applyBuiltinTheme(theme, { silent: true });
+  toasts.success(t(tone === 'dark' ? 'themeMarketPro.setNightDone' : 'themeMarketPro.setDayDone'));
 }
 
 // Typora theme online download & apply
@@ -325,15 +449,15 @@ async function onOpenRepo(url?: string) {
   if (!url) return;
   try {
     await openUrl(url);
-  } catch (e) {
+  } catch {
     window.open(url, '_blank');
   }
 }
 
 // GitHub Live Discovery Handlers
-let githubSearchTimer: any = null;
+let githubSearchTimer: ReturnType<typeof setTimeout> | null = null;
 function onGitHubSearchInput() {
-  clearTimeout(githubSearchTimer);
+  if (githubSearchTimer) clearTimeout(githubSearchTimer);
   githubSearchTimer = setTimeout(() => {
     void triggerGitHubSearch();
   }, 400);
@@ -459,6 +583,10 @@ function onKeydown(e: KeyboardEvent) {
       showUrlModal.value = false;
       return;
     }
+    if (variantModalOpen.value) {
+      variantModalOpen.value = false;
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     emit('close');
@@ -479,51 +607,27 @@ watch(
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown, true);
+  if (githubSearchTimer) clearTimeout(githubSearchTimer);
 });
 
-// Tag mappings
+const KNOWN_TAG_KEYS = new Set([
+  'official', 'light', 'dark', 'serif', 'literature', 'warm', 'minimal',
+  'catppuccin', 'pastel', 'nature', 'dracula', 'developer', 'reading',
+  'sepia', 'clean', 'vue', 'contrast', 'rounded', 'modern', 'popular',
+  'indigo', 'bear', 'nord', 'cool', 'material', 'google', 'cyan',
+  'chinese', 'orange', 'creative', 'documentation', 'monokai', 'red', 'zen',
+]);
+
+// Localized tag display
 function getDisplayTags(tags?: string[]): string[] {
   if (!tags) return [];
-  const tagMap: Record<string, string> = {
-    official: '官方精选',
-    light: '浅色',
-    dark: '深色',
-    serif: '宋体',
-    literature: '人文随笔',
-    warm: '温润护眼',
-    minimal: '极简',
-    catppuccin: '马卡龙',
-    pastel: '柔和',
-    nature: '竹林绿意',
-    dracula: '德古拉',
-    developer: '极客高亮',
-    reading: '阅读纸感',
-    sepia: '羊皮纸',
-    clean: '纯净白底',
-    vue: 'VitePress',
-    contrast: '高对比',
-    rounded: '圆润卡片',
-    modern: '现代',
-    popular: '高赞热度',
-    indigo: '墨蓝书写',
-    bear: '熊掌记',
-    nord: '冰川极夜',
-    cool: '冷蓝',
-    material: '质感设计',
-    google: '谷歌风',
-    cyan: '天青琉璃',
-    chinese: '中文考究',
-    orange: '暖阳橙心',
-    creative: '创意活力',
-    documentation: '技术手册',
-    monokai: '经典黄绿',
-    red: '赤墨几何',
-    zen: '禅意深林',
-  };
   return tags
-    .filter((t) => t !== 'official' && t !== 'typora')
+    .filter((tag) => tag !== 'official' && tag !== 'typora')
     .slice(0, 3)
-    .map((t) => (isZh.value && tagMap[t.toLowerCase()] ? tagMap[t.toLowerCase()] : t));
+    .map((tag) => {
+      const key = tag.toLowerCase();
+      return KNOWN_TAG_KEYS.has(key) ? t(`themeMarketPro.tag_${key}`) : tag;
+    });
 }
 </script>
 
@@ -540,7 +644,7 @@ function getDisplayTags(tags?: string[]): string[] {
         class="tm"
         role="dialog"
         aria-modal="true"
-        aria-label="Theme marketplace"
+        :aria-label="t('themes.title')"
         data-no-drag
         @mousedown.stop
         @click.stop
@@ -549,11 +653,17 @@ function getDisplayTags(tags?: string[]): string[] {
         <header class="tm__header">
           <div class="tm__header-main">
             <div class="tm__title-row">
-              <span class="tm__logo-icon">🎨</span>
-              <h2 class="tm__title">{{ isZh ? '主题市场' : 'Theme Marketplace' }}</h2>
+              <svg class="tm__logo-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+                <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+                <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+                <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+                <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+              </svg>
+              <h2 class="tm__title">{{ t('themes.title') }}</h2>
             </div>
             <p class="tm__subtitle">
-              {{ isZh ? '安全沙箱 CSS 隔离渲染，支持官方精选与 GitHub Typora 生态' : 'Sandboxed CSS theming with official & GitHub Typora ecosystems' }}
+              {{ t('themeMarketPro.subtitle') }}
             </p>
           </div>
 
@@ -569,7 +679,7 @@ function getDisplayTags(tags?: string[]): string[] {
                 <circle cx="8.5" cy="8.5" r="1.5"/>
                 <polyline points="21 15 16 10 5 21"/>
               </svg>
-              <span>{{ isZh ? '本地精选' : 'Built-in' }}</span>
+              <span>{{ t('themeMarketPro.modeBuiltin') }}</span>
               <span class="tm__mode-badge">{{ builtinCount }}</span>
             </button>
 
@@ -583,7 +693,7 @@ function getDisplayTags(tags?: string[]): string[] {
                 <line x1="2" y1="12" x2="22" y2="12"/>
                 <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
               </svg>
-              <span>{{ isZh ? 'Typora 在线市场' : 'Typora Store' }}</span>
+              <span>{{ t('themeMarketPro.modeTypora') }}</span>
               <span class="tm__mode-badge tm__mode-badge--github">{{ typoraCount }}</span>
             </button>
 
@@ -595,7 +705,7 @@ function getDisplayTags(tags?: string[]): string[] {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
               </svg>
-              <span>{{ isZh ? '🌐 GitHub 探索' : 'Live GitHub' }}</span>
+              <span>{{ t('themeMarketPro.modeGithub') }}</span>
               <span class="tm__mode-badge tm__mode-badge--live">700+</span>
             </button>
 
@@ -609,27 +719,41 @@ function getDisplayTags(tags?: string[]): string[] {
                 <polyline points="7 10 12 15 17 10"/>
                 <line x1="12" y1="15" x2="12" y2="3"/>
               </svg>
-              <span>{{ isZh ? '已安装' : 'Installed' }}</span>
+              <span>{{ t('themeMarketPro.modeInstalled') }}</span>
               <span v-if="installedCount > 0" class="tm__mode-badge tm__mode-badge--accent">{{ installedCount }}</span>
             </button>
           </div>
 
-          <!-- Actions: Refresh & Close -->
+          <!-- Actions: Live Preview Toggle, Refresh & Close -->
           <div class="tm__header-actions">
+            <button
+              type="button"
+              class="tm__icon-btn tm__preview-toggle-btn"
+              :class="{ 'is-active': showLivePreview }"
+              :aria-pressed="showLivePreview"
+              @click="showLivePreview = !showLivePreview"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+              <span>{{ showLivePreview ? t('themeMarketPro.hidePreview') : t('themeMarketPro.livePreview') }}</span>
+            </button>
+
             <button
               class="tm__icon-btn"
               :disabled="isRefreshing || themes.loading || themes.typoraLoading"
-              :title="isZh ? '刷新市场列表' : 'Refresh'"
+              :title="t('themeMarketPro.refreshTitle')"
               @click="onRefresh"
             >
               <svg :class="{ 'is-spinning': isRefreshing || themes.loading || themes.typoraLoading }" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
                 <path d="M21 3v5h-5" />
               </svg>
-              <span>{{ isZh ? '刷新' : 'Refresh' }}</span>
+              <span>{{ t('themes.refresh') }}</span>
             </button>
 
-            <button class="tm__close-btn" @click="emit('close')" :title="isZh ? '关闭' : 'Close'">
+            <button class="tm__close-btn" @click="emit('close')" :title="t('themeMarketPro.close')">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18" />
                 <line x1="6" y1="6" x2="18" y2="18" />
@@ -638,72 +762,105 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
         </header>
 
-        <!-- 2. Controls Bar: Sub-filters + Search + Quick GitHub Import Action -->
+        <!-- 2. Controls Bar: Sub-filters (incl. Starred Filter) + Search + Quick GitHub Import Action -->
         <div class="tm__controls">
           <!-- Builtin Sub-Filters -->
           <div v-if="marketMode === 'builtin'" key="tm-builtin" v-jelly-glider="'pill'" class="tm__tabs">
             <button class="tm__tab" :class="{ 'is-active': builtinCategory === 'all' }" @click="builtinCategory = 'all'">
-              {{ isZh ? '全部风格' : 'All' }}
+              {{ t('themeMarketPro.allStyles') }}
+            </button>
+            <button
+              class="tm__tab tm__tab--fav"
+              :class="{ 'is-active': builtinCategory === 'favorites' }"
+              @click="builtinCategory = 'favorites'"
+            >
+              <svg class="tm__star-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
+              <span>{{ t('themeMarketPro.favoritesOnly', { n: builtinFavoriteCount }) }}</span>
             </button>
             <button class="tm__tab" :class="{ 'is-active': builtinCategory === 'light' }" @click="builtinCategory = 'light'">
-              {{ isZh ? '浅色' : 'Light' }}
+              {{ t('themeMarketPro.light') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': builtinCategory === 'dark' }" @click="builtinCategory = 'dark'">
-              {{ isZh ? '深色' : 'Dark' }}
+              {{ t('themeMarketPro.dark') }}
             </button>
           </div>
 
           <!-- Typora Online Sub-Filters -->
           <div v-else-if="marketMode === 'typora'" key="tm-typora" v-jelly-glider="'pill'" class="tm__tabs">
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'all' }" @click="typoraCategory = 'all'">
-              {{ isZh ? '全部 (36)' : 'All (36)' }}
+              {{ t('themeMarketPro.allCount', { n: typoraCount }) }}
+            </button>
+            <button
+              class="tm__tab tm__tab--fav"
+              :class="{ 'is-active': typoraCategory === 'favorites' }"
+              @click="typoraCategory = 'favorites'"
+            >
+              <svg class="tm__star-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
+              <span>{{ t('themeMarketPro.favoritesOnly', { n: typoraFavoriteCount }) }}</span>
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'light' }" @click="typoraCategory = 'light'">
-              {{ isZh ? '浅色' : 'Light' }}
+              {{ t('themeMarketPro.light') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'dark' }" @click="typoraCategory = 'dark'">
-              {{ isZh ? '深色' : 'Dark' }}
+              {{ t('themeMarketPro.dark') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'stars' }" @click="typoraCategory = 'stars'">
-              <span class="tm__star-icon">⭐</span>
-              {{ isZh ? 'GitHub 高赞' : 'Popular' }}
+              <svg class="tm__star-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
+              <span>{{ t('themeMarketPro.popular') }}</span>
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'chinese' }" @click="typoraCategory = 'chinese'">
-              {{ isZh ? '中文学术' : 'Academic & CN' }}
+              {{ t('themeMarketPro.academicCn') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'developer' }" @click="typoraCategory = 'developer'">
-              {{ isZh ? '极客代码' : 'Geek & Code' }}
+              {{ t('themeMarketPro.geekCode') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': typoraCategory === 'reading' }" @click="typoraCategory = 'reading'">
-              {{ isZh ? '清新阅读' : 'Clean Reading' }}
+              {{ t('themeMarketPro.cleanReading') }}
             </button>
           </div>
 
           <!-- GitHub Live Sub-Filters -->
           <div v-else-if="marketMode === 'github'" key="tm-github" v-jelly-glider="'pill'" class="tm__tabs tm__tabs--gh">
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === '' }" @click="onSelectGitHubTopic('')">
-              {{ isZh ? '🔥 热门全部' : 'Top All' }}
+              {{ t('themeMarketPro.ghTopAll') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === 'latex' }" @click="onSelectGitHubTopic('latex')">
-              🎓 {{ isZh ? '学术 LaTeX' : 'LaTeX' }}
+              {{ t('themeMarketPro.ghLatex') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === 'code' }" @click="onSelectGitHubTopic('code')">
-              💻 {{ isZh ? '极客代码' : 'Code' }}
+              {{ t('themeMarketPro.ghCode') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === 'minimal' }" @click="onSelectGitHubTopic('minimal')">
-              🌿 {{ isZh ? '极简清新' : 'Minimal' }}
+              {{ t('themeMarketPro.ghMinimal') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === 'notion' }" @click="onSelectGitHubTopic('notion')">
-              🗂️ {{ isZh ? 'Notion 风' : 'Notion' }}
+              {{ t('themeMarketPro.ghNotion') }}
             </button>
             <button class="tm__tab" :class="{ 'is-active': githubSearchTopic === 'sakura' }" @click="onSelectGitHubTopic('sakura')">
-              🌸 {{ isZh ? '日系樱花' : 'Sakura' }}
+              {{ t('themeMarketPro.ghSakura') }}
             </button>
           </div>
 
-          <!-- Installed Mode Info -->
-          <div v-else class="tm__installed-hint">
-            <span>{{ isZh ? '已在本地安装的主题，离线随时启用' : 'Themes locally installed and ready for offline use' }}</span>
+          <!-- Installed Mode Filters -->
+          <div v-else class="tm__installed-left">
+            <div class="tm__tabs">
+              <button class="tm__tab" :class="{ 'is-active': !installedFavoritesOnly }" @click="installedFavoritesOnly = false">
+                {{ t('themes.allTags') }}
+              </button>
+              <button class="tm__tab tm__tab--fav" :class="{ 'is-active': installedFavoritesOnly }" @click="installedFavoritesOnly = true">
+                <svg class="tm__star-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                </svg>
+                <span>{{ t('themeMarketPro.favoritesOnly', { n: installedFavoriteCount }) }}</span>
+              </button>
+            </div>
+            <span class="tm__installed-hint">{{ t('themeMarketPro.installedHint') }}</span>
           </div>
 
           <!-- Search & External Action Buttons -->
@@ -714,17 +871,24 @@ function getDisplayTags(tags?: string[]): string[] {
                 class="tm__sort-pill"
                 :class="{ 'is-active': githubSortMode === 'stars' }"
                 @click="onToggleGitHubSort('stars')"
-                :title="isZh ? '按星标数量降序排列' : 'Sort by stars'"
+                :title="t('themeMarketPro.sortStarsTitle')"
               >
-                ⭐ {{ isZh ? '最多星标' : 'Stars' }}
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                </svg>
+                <span>{{ t('themeMarketPro.sortStars') }}</span>
               </button>
               <button
                 class="tm__sort-pill"
                 :class="{ 'is-active': githubSortMode === 'updated' }"
                 @click="onToggleGitHubSort('updated')"
-                :title="isZh ? '按最近更新时间排列' : 'Sort by recently updated'"
+                :title="t('themeMarketPro.sortUpdatedTitle')"
               >
-                🕒 {{ isZh ? '最新更新' : 'Updated' }}
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9" />
+                  <polyline points="12 7 12 12 15 14" />
+                </svg>
+                <span>{{ t('themeMarketPro.sortUpdated') }}</span>
               </button>
             </div>
 
@@ -737,23 +901,23 @@ function getDisplayTags(tags?: string[]): string[] {
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
               </svg>
-              <span>{{ isZh ? '从 GitHub 链接安装' : 'Install from GitHub URL' }}</span>
+              <span>{{ t('themeMarketPro.installFromGithubUrl') }}</span>
             </button>
 
             <!-- Installed Mode: Open Folder & Edit User CSS -->
             <template v-if="marketMode === 'installed'">
-              <button class="tm__aux-btn" @click="themes.openThemeFolder" :title="isZh ? '在资源管理器中查看主题文件' : 'Open themes folder'">
+              <button class="tm__aux-btn" @click="themes.openThemeFolder" :title="t('themeMarketPro.openFolderTitle')">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                 </svg>
-                <span>{{ isZh ? '主题文件夹' : 'Open Folder' }}</span>
+                <span>{{ t('themeMarketPro.openFolder') }}</span>
               </button>
-              <button class="tm__aux-btn" @click="themes.openUserCss" :title="isZh ? '打开全局 user.css 自定义样式文件' : 'Edit user.css'">
+              <button class="tm__aux-btn" @click="themes.openUserCss" :title="t('themeMarketPro.editUserCssTitle')">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
                   <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
                 </svg>
-                <span>{{ isZh ? '编辑 user.css' : 'user.css' }}</span>
+                <span>{{ t('themeMarketPro.editUserCss') }}</span>
               </button>
             </template>
 
@@ -768,7 +932,7 @@ function getDisplayTags(tags?: string[]): string[] {
                 v-model="githubSearchInput"
                 type="text"
                 class="tm__search-input"
-                :placeholder="isZh ? '实时搜索 GitHub 700+ 主题 (例如: latex, dracula)...' : 'Search 700+ GitHub theme repos...'"
+                :placeholder="t('themeMarketPro.searchGithubPlaceholder')"
                 spellcheck="false"
                 @input="onGitHubSearchInput"
                 @keydown.enter="triggerGitHubSearch"
@@ -778,7 +942,7 @@ function getDisplayTags(tags?: string[]): string[] {
                 v-model="searchQuery"
                 type="text"
                 class="tm__search-input"
-                :placeholder="isZh ? '搜索主题、风格、作者...' : 'Search themes or author...'"
+                :placeholder="t('themeMarketPro.searchPlaceholder')"
                 spellcheck="false"
               />
               <button
@@ -793,20 +957,95 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
         </div>
 
+        <!-- 2.5. Aurora Live Markdown Typography Preview Bar -->
+        <section v-if="showLivePreview" class="tm__live-preview" aria-live="polite">
+          <div class="tm__lp-card">
+            <div class="tm__lp-bar">
+              <div class="tm__lp-bar-left">
+                <span class="tm__lp-dot" />
+                <span class="tm__lp-active-label">
+                  {{ t('themeMarketPro.previewCurrent', { name: activeThemeLabel }) }}
+                </span>
+                <span v-if="themes.pairedDayThemeId" class="tm__lp-pair-chip tm__lp-pair-chip--day">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                  </svg>
+                  <span>{{ themes.pairedDayThemeId }}</span>
+                </span>
+                <span v-if="themes.pairedNightThemeId" class="tm__lp-pair-chip tm__lp-pair-chip--night">
+                  <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                  </svg>
+                  <span>{{ themes.pairedNightThemeId }}</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                class="tm__lp-hide-btn"
+                @click="showLivePreview = false"
+              >
+                {{ t('themeMarketPro.hidePreview') }}
+              </button>
+            </div>
+
+            <div class="tm__lp-grid">
+              <div class="tm__lp-prose-col">
+                <h1 class="tm__lp-h1">{{ t('themeMarketPro.previewHeading') }}</h1>
+                <p class="tm__lp-body">
+                  <template v-for="(seg, idx) in previewBodySegments" :key="idx">
+                    <code v-if="seg.type === 'code'" class="tm__lp-code">{{ seg.value }}</code>
+                    <mark v-else-if="seg.type === 'mark'" class="tm__lp-mark">{{ seg.value }}</mark>
+                    <span v-else>{{ seg.value }}</span>
+                  </template>
+                </p>
+              </div>
+
+              <div class="tm__lp-side-col">
+                <div class="tm__lp-callout">
+                  <span class="tm__lp-callout-icon">✦</span>
+                  <span class="tm__lp-callout-text">{{ t('themeMarketPro.previewCallout') }}</span>
+                </div>
+                <div class="tm__lp-tasks">
+                  <label class="tm__lp-task is-done">
+                    <input type="checkbox" checked disabled class="tm__lp-checkbox" />
+                    <span>{{ t('themeMarketPro.previewTaskDone') }}</span>
+                  </label>
+                  <label class="tm__lp-task" :class="{ 'is-done': previewTaskOpenChecked }">
+                    <input
+                      v-model="previewTaskOpenChecked"
+                      type="checkbox"
+                      class="tm__lp-checkbox"
+                    />
+                    <span>{{ t('themeMarketPro.previewTaskOpen') }}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- 3. Scrollable Body -->
         <div class="tm__body">
           <!-- MODE 1: Built-in Themes -->
           <div v-if="marketMode === 'builtin'">
             <div v-if="filteredBuiltinThemes.length === 0" class="tm__state-box">
-              <p class="tm__state-desc">{{ isZh ? '没有找到匹配的精选主题' : 'No matching themes found' }}</p>
-              <button class="tm__action-btn" @click="searchQuery = ''; builtinCategory = 'all'">{{ isZh ? '重置筛选' : 'Reset' }}</button>
+              <p class="tm__state-desc">
+                {{ builtinCategory === 'favorites' ? t('themeMarketPro.noFavorites') : t('themeMarketPro.noMatchBuiltin') }}
+              </p>
+              <button class="tm__action-btn" @click="searchQuery = ''; builtinCategory = 'all'">{{ t('themeMarketPro.resetFilter') }}</button>
             </div>
             <div v-else class="tm__grid">
               <article
                 v-for="theme in filteredBuiltinThemes"
                 :key="theme.id"
-                class="tm__card"
-                :class="{ 'is-active': isThemeActive(theme.id), 'is-installed': isThemeInstalled(theme.id) }"
+                class="tm__card tm__card--clickable"
+                :class="{
+                  'is-active': isThemeActive(theme.id),
+                  'is-installed': isThemeInstalled(theme.id),
+                  'is-starred': themes.isFavorite(theme.id),
+                }"
+                @click="onSelectBuiltinCard(theme)"
               >
                 <div class="tm__preview">
                   <img
@@ -817,22 +1056,39 @@ function getDisplayTags(tags?: string[]): string[] {
                     class="tm__preview-img"
                   />
                   <div class="tm__preview-badges">
-                    <span class="tm__badge tm__badge--official">{{ isZh ? '官方精选' : 'Official' }}</span>
-                    <span v-if="theme.tags?.includes('light')" class="tm__badge tm__badge--tone">{{ isZh ? '浅色' : 'Light' }}</span>
-                    <span v-else-if="theme.tags?.includes('dark')" class="tm__badge tm__badge--tone">{{ isZh ? '深色' : 'Dark' }}</span>
+                    <span class="tm__badge tm__badge--official">{{ t('themeMarketPro.badgeOfficial') }}</span>
+                    <span v-if="theme.tags?.includes('light')" class="tm__badge tm__badge--tone">{{ t('themeMarketPro.light') }}</span>
+                    <span v-else-if="theme.tags?.includes('dark')" class="tm__badge tm__badge--tone">{{ t('themeMarketPro.dark') }}</span>
+                    <span v-if="themes.pairedDayThemeId === theme.id" class="tm__badge tm__badge--day">{{ t('themeMarketPro.dayDefault') }}</span>
+                    <span v-if="themes.pairedNightThemeId === theme.id" class="tm__badge tm__badge--night">{{ t('themeMarketPro.nightDefault') }}</span>
                   </div>
-                  <div v-if="isThemeActive(theme.id)" class="tm__badge tm__badge--active">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                    <span>{{ isZh ? '正在使用' : 'Active' }}</span>
+
+                  <div class="tm__preview-top-right">
+                    <div v-if="isThemeActive(theme.id)" class="tm__badge tm__badge--active">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                      <span>{{ t('themes.activeBadge') }}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="tm__star-btn"
+                      :class="{ 'is-starred': themes.isFavorite(theme.id) }"
+                      :aria-pressed="themes.isFavorite(theme.id)"
+                      :title="themes.isFavorite(theme.id) ? t('themeMarketPro.unstarTheme') : t('themeMarketPro.starTheme')"
+                      @click.stop="onToggleFavorite(theme.id)"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" :fill="themes.isFavorite(theme.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                    </button>
                   </div>
                 </div>
 
                 <div class="tm__meta">
                   <div class="tm__card-header">
                     <h3 class="tm__name" :title="theme.name">{{ theme.name }}</h3>
-                    <span class="tm__author">by {{ theme.author }}</span>
+                    <span class="tm__author">{{ t('themes.byAuthor', { author: theme.author }) }}</span>
                   </div>
                   <p class="tm__desc" :title="theme.description">{{ theme.description }}</p>
                   <div class="tm__tags">
@@ -844,26 +1100,56 @@ function getDisplayTags(tags?: string[]): string[] {
                       type="button"
                       class="tm__action-btn tm__action-btn--active"
                       disabled
+                      @click.stop
                     >
-                      ✓ {{ isZh ? '正在使用' : 'Active' }}
+                      ✓ {{ t('themes.activeBadge') }}
                     </button>
                     <button
                       v-else-if="isThemeInstalled(theme.id)"
                       type="button"
                       class="tm__action-btn tm__action-btn--primary"
-                      @click="onActivateInstalled(theme.id, themes.installedById[theme.id].path, (theme.tags?.includes('dark') ? 'dark' : 'light'))"
+                      @click.stop="onActivateInstalled(theme.id, themes.installedById[theme.id].path, getBuiltinTone(theme))"
                     >
-                      {{ isZh ? '启用主题' : 'Apply Theme' }}
+                      {{ t('themeMarketPro.applyTheme') }}
                     </button>
                     <button
                       v-else
                       type="button"
                       class="tm__action-btn tm__action-btn--primary"
                       :disabled="themes.installingId === theme.id"
-                      @click="onInstallBuiltin(theme)"
+                      @click.stop="onInstallBuiltin(theme)"
                     >
                       <span v-if="themes.installingId === theme.id" class="tm__btn-spinner"></span>
-                      <span>{{ themes.installingId === theme.id ? (isZh ? '正在启用...' : 'Applying...') : (isZh ? '一键安装并启用' : 'Install & Apply') }}</span>
+                      <span>{{ themes.installingId === theme.id ? t('themeMarketPro.applying') : t('themeMarketPro.installAndApply') }}</span>
+                    </button>
+
+                    <!-- Quick Day / Night Default Pairing Button -->
+                    <button
+                      v-if="getBuiltinTone(theme) === 'light'"
+                      type="button"
+                      class="tm__pair-btn tm__pair-btn--day"
+                      :class="{ 'is-paired': themes.pairedDayThemeId === theme.id }"
+                      :title="t('themeMarketPro.setAsDay')"
+                      @click.stop="onPairDayNight(theme, 'light')"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="4" />
+                        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+                      </svg>
+                      <span>{{ t('themeMarketPro.setAsDay') }}</span>
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="tm__pair-btn tm__pair-btn--night"
+                      :class="{ 'is-paired': themes.pairedNightThemeId === theme.id }"
+                      :title="t('themeMarketPro.setAsNight')"
+                      @click.stop="onPairDayNight(theme, 'dark')"
+                    >
+                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+                      </svg>
+                      <span>{{ t('themeMarketPro.setAsNight') }}</span>
                     </button>
                   </div>
                 </div>
@@ -875,23 +1161,29 @@ function getDisplayTags(tags?: string[]): string[] {
           <div v-else-if="marketMode === 'typora'">
             <div v-if="themes.typoraLoading && !themes.typoraManifest" class="tm__state-box">
               <div class="tm__state-spinner"></div>
-              <p class="tm__state-desc">{{ isZh ? '正在同步 GitHub 社区 Typora 主题列表...' : 'Connecting to Typora community on GitHub...' }}</p>
+              <p class="tm__state-desc">{{ t('themeMarketPro.typoraLoading') }}</p>
             </div>
             <div v-else-if="themes.typoraError && !themes.typoraManifest" class="tm__state-box tm__state-box--error">
-              <p class="tm__state-title">{{ isZh ? '获取在线主题失败' : 'Failed to load online themes' }}</p>
+              <p class="tm__state-title">{{ t('themeMarketPro.typoraErrorTitle') }}</p>
               <p class="tm__state-desc">{{ themes.typoraError }}</p>
-              <button class="tm__action-btn tm__action-btn--primary" @click="themes.loadTyporaManifest(true)">{{ isZh ? '重试连接' : 'Retry' }}</button>
+              <button class="tm__action-btn tm__action-btn--primary" @click="themes.loadTyporaManifest(true)">{{ t('themeMarketPro.retryConnect') }}</button>
             </div>
             <div v-else-if="filteredTyporaThemes.length === 0" class="tm__state-box">
-              <p class="tm__state-desc">{{ isZh ? '未找到符合条件的 Typora 主题' : 'No matching Typora themes' }}</p>
-              <button class="tm__action-btn" @click="searchQuery = ''; typoraCategory = 'all'">{{ isZh ? '重置筛选' : 'Reset' }}</button>
+              <p class="tm__state-desc">
+                {{ typoraCategory === 'favorites' ? t('themeMarketPro.noFavorites') : t('themeMarketPro.noMatchTypora') }}
+              </p>
+              <button class="tm__action-btn" @click="searchQuery = ''; typoraCategory = 'all'">{{ t('themeMarketPro.resetFilter') }}</button>
             </div>
             <div v-else class="tm__grid">
               <article
                 v-for="theme in filteredTyporaThemes"
                 :key="theme.id"
                 class="tm__card tm__card--typora"
-                :class="{ 'is-active': isThemeActive(theme.id), 'is-installed': isThemeInstalled(theme.id) }"
+                :class="{
+                  'is-active': isThemeActive(theme.id),
+                  'is-installed': isThemeInstalled(theme.id),
+                  'is-starred': themes.isFavorite(theme.id),
+                }"
               >
                 <div class="tm__preview">
                   <img
@@ -901,30 +1193,45 @@ function getDisplayTags(tags?: string[]): string[] {
                     loading="lazy"
                     class="tm__preview-img"
                   />
-                  <!-- Typora Brand Badge + Stars -->
+                  <!-- Typora Brand Badge + Tone -->
                   <div class="tm__preview-badges">
-                    <span class="tm__badge tm__badge--typora">Typora 社区</span>
-                    <span v-if="theme.tone === 'light'" class="tm__badge tm__badge--tone">{{ isZh ? '浅色' : 'Light' }}</span>
-                    <span v-else-if="theme.tone === 'dark'" class="tm__badge tm__badge--tone">{{ isZh ? '深色' : 'Dark' }}</span>
+                    <span class="tm__badge tm__badge--typora">{{ t('themeMarketPro.badgeTypora') }}</span>
+                    <span v-if="theme.tone === 'light'" class="tm__badge tm__badge--tone">{{ t('themeMarketPro.light') }}</span>
+                    <span v-else-if="theme.tone === 'dark'" class="tm__badge tm__badge--tone">{{ t('themeMarketPro.dark') }}</span>
                   </div>
 
                   <div class="tm__preview-top-right">
                     <span v-if="theme.stars" class="tm__badge tm__badge--stars">
-                      ⭐ {{ theme.stars }}
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                      <span>{{ theme.stars }}</span>
                     </span>
                     <div v-if="isThemeActive(theme.id)" class="tm__badge tm__badge--active">
                       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
-                      <span>{{ isZh ? '使用中' : 'Active' }}</span>
+                      <span>{{ t('themes.activeBadge') }}</span>
                     </div>
+                    <button
+                      type="button"
+                      class="tm__star-btn"
+                      :class="{ 'is-starred': themes.isFavorite(theme.id) }"
+                      :aria-pressed="themes.isFavorite(theme.id)"
+                      :title="themes.isFavorite(theme.id) ? t('themeMarketPro.unstarTheme') : t('themeMarketPro.starTheme')"
+                      @click.stop="onToggleFavorite(theme.id)"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" :fill="themes.isFavorite(theme.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                    </button>
                   </div>
                 </div>
 
                 <div class="tm__meta">
                   <div class="tm__card-header">
                     <h3 class="tm__name" :title="theme.name">{{ theme.name }}</h3>
-                    <button class="tm__author-link" :title="isZh ? '在 GitHub 打开作者仓库' : 'Open GitHub repo'" @click.stop="onOpenRepo(theme.repo)">
+                    <button class="tm__author-link" :title="t('themeMarketPro.openRepoTitle')" @click.stop="onOpenRepo(theme.repo)">
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
                       </svg>
@@ -950,7 +1257,7 @@ function getDisplayTags(tags?: string[]): string[] {
                       class="tm__action-btn tm__action-btn--active"
                       disabled
                     >
-                      ✓ {{ isZh ? '正在使用' : 'Active' }}
+                      ✓ {{ t('themes.activeBadge') }}
                     </button>
                     <button
                       v-else-if="isThemeInstalled(theme.id)"
@@ -958,7 +1265,7 @@ function getDisplayTags(tags?: string[]): string[] {
                       class="tm__action-btn tm__action-btn--primary"
                       @click="onActivateInstalled(theme.id, themes.installedById[theme.id].path, theme.tone)"
                     >
-                      {{ isZh ? '启用主题' : 'Apply Theme' }}
+                      {{ t('themeMarketPro.applyTheme') }}
                     </button>
                     <button
                       v-else
@@ -973,16 +1280,16 @@ function getDisplayTags(tags?: string[]): string[] {
                         <polyline points="7 10 12 15 17 10"/>
                         <line x1="12" y1="15" x2="12" y2="3"/>
                       </svg>
-                      <span>{{ themes.installingId === theme.id ? (isZh ? '从 GitHub 下载中...' : 'Downloading...') : (isZh ? '从 GitHub 安装' : 'Install from GitHub') }}</span>
+                      <span>{{ themes.installingId === theme.id ? t('themeMarketPro.downloading') : t('themeMarketPro.installFromGithub') }}</span>
                     </button>
 
                     <button
                       type="button"
                       class="tm__action-btn tm__action-btn--ghost"
-                      :title="isZh ? '在浏览器中查看 GitHub 源码仓库' : 'View on GitHub'"
+                      :title="t('themeMarketPro.viewRepoTitle')"
                       @click="onOpenRepo(theme.repo)"
                     >
-                      {{ isZh ? '仓库 ↗' : 'Repo ↗' }}
+                      {{ t('themeMarketPro.repoLink') }}
                     </button>
                   </div>
                 </div>
@@ -994,27 +1301,27 @@ function getDisplayTags(tags?: string[]): string[] {
           <div v-else-if="marketMode === 'github'">
             <!-- Rate limit hint banner if applicable -->
             <div v-if="themes.githubRateLimited" class="tm__gh-banner tm__gh-banner--warn">
-              <span>⚠️ {{ isZh ? '当前处于 GitHub 匿名访问模式（受每小时 60 次频控限制）。如需无限制探索，可在【设置 → GitHub 同步】绑定 GitHub Token。' : 'GitHub anonymous rate limit active (60 req/h). Add a GitHub Token in Settings to lift limit to 5000 req/h.' }}</span>
+              <span>{{ t('themeMarketPro.ghRateLimitBanner') }}</span>
             </div>
 
             <!-- Loading State -->
             <div v-if="themes.githubLoading" class="tm__state-box">
               <div class="tm__state-spinner"></div>
-              <p class="tm__state-desc">{{ isZh ? '正在从 GitHub 实时检索 Typora 社区主题仓库...' : 'Querying GitHub live for Typora themes...' }}</p>
+              <p class="tm__state-desc">{{ t('themeMarketPro.ghLoading') }}</p>
             </div>
 
             <!-- Error State -->
             <div v-else-if="themes.githubError && themes.githubRepos.length === 0" class="tm__state-box tm__state-box--error">
-              <p class="tm__state-title">{{ isZh ? 'GitHub 实时检索失败' : 'GitHub Live Search Failed' }}</p>
+              <p class="tm__state-title">{{ t('themeMarketPro.ghErrorTitle') }}</p>
               <p class="tm__state-desc">{{ themes.githubError }}</p>
-              <button class="tm__action-btn tm__action-btn--primary" @click="triggerGitHubSearch">{{ isZh ? '重试搜索' : 'Retry' }}</button>
+              <button class="tm__action-btn tm__action-btn--primary" @click="triggerGitHubSearch">{{ t('themeMarketPro.retrySearch') }}</button>
             </div>
 
             <!-- Empty Results -->
             <div v-else-if="themes.githubRepos.length === 0" class="tm__state-box">
-              <p class="tm__state-title">{{ isZh ? '未在 GitHub 找到相关主题' : 'No themes found on GitHub' }}</p>
-              <p class="tm__state-desc">{{ isZh ? '尝试更换搜索关键词，例如: latex, dark, notion, code...' : 'Try another keyword like latex, dark, notion, code...' }}</p>
-              <button class="tm__action-btn" @click="githubSearchInput = ''; githubSearchTopic = ''; triggerGitHubSearch()">{{ isZh ? '查看全部高赞主题' : 'View Top Themes' }}</button>
+              <p class="tm__state-title">{{ t('themeMarketPro.ghEmptyTitle') }}</p>
+              <p class="tm__state-desc">{{ t('themeMarketPro.ghEmptyDesc') }}</p>
+              <button class="tm__action-btn" @click="githubSearchInput = ''; githubSearchTopic = ''; triggerGitHubSearch()">{{ t('themeMarketPro.ghViewTop') }}</button>
             </div>
 
             <!-- Repos Grid -->
@@ -1039,14 +1346,19 @@ function getDisplayTags(tags?: string[]): string[] {
                       <span class="tm__author">{{ repo.owner_login }}</span>
                     </div>
                     <div class="tm__gh-badges">
-                      <span class="tm__badge tm__badge--stars">⭐ {{ formatStars(repo.stars) }}</span>
+                      <span class="tm__badge tm__badge--stars">
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+                          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                        </svg>
+                        <span>{{ formatStars(repo.stars) }}</span>
+                      </span>
                     </div>
                   </div>
                 </div>
 
                 <div class="tm__meta">
-                  <p class="tm__desc" :title="repo.description || 'GitHub Community Theme'">
-                    {{ repo.description || (isZh ? 'GitHub 社区开源 Typora 主题' : 'GitHub community Typora theme') }}
+                  <p class="tm__desc" :title="repo.description || t('themeMarketPro.ghDefaultDesc')">
+                    {{ repo.description || t('themeMarketPro.ghDefaultDesc') }}
                   </p>
 
                   <div class="tm__tags">
@@ -1054,7 +1366,7 @@ function getDisplayTags(tags?: string[]): string[] {
                       #{{ tag }}
                     </span>
                     <span v-if="repo.updated_at" class="tm__tag tm__tag--time">
-                      🕒 {{ formatDate(repo.updated_at) }}
+                      {{ formatDate(repo.updated_at) }}
                     </span>
                   </div>
 
@@ -1070,16 +1382,16 @@ function getDisplayTags(tags?: string[]): string[] {
                         <circle cx="11" cy="11" r="8"/>
                         <line x1="21" y1="21" x2="16.65" y2="16.65"/>
                       </svg>
-                      <span>{{ isSniffingRepo[repo.full_name] ? (isZh ? '正在嗅探安装...' : 'Sniffing...') : (isZh ? '嗅探并安装' : 'Sniff & Install') }}</span>
+                      <span>{{ isSniffingRepo[repo.full_name] ? t('themeMarketPro.sniffing') : t('themeMarketPro.sniffAndInstall') }}</span>
                     </button>
 
                     <button
                       type="button"
                       class="tm__action-btn tm__action-btn--ghost"
-                      :title="isZh ? '在浏览器中打开 GitHub 仓库' : 'View on GitHub'"
+                      :title="t('themeMarketPro.viewRepoTitle')"
                       @click="onOpenRepo(repo.html_url)"
                     >
-                      {{ isZh ? '仓库 ↗' : 'Repo ↗' }}
+                      {{ t('themeMarketPro.repoLink') }}
                     </button>
                   </div>
                 </div>
@@ -1090,10 +1402,19 @@ function getDisplayTags(tags?: string[]): string[] {
           <!-- MODE 4: Locally Installed Themes -->
           <div v-else-if="marketMode === 'installed'">
             <div v-if="filteredInstalledThemes.length === 0" class="tm__state-box">
-              <p class="tm__state-title">{{ isZh ? '暂无已安装的主题' : 'No Installed Themes' }}</p>
-              <p class="tm__state-desc">{{ isZh ? '前往「本地精选」或「Typora 在线市场」挑选你喜爱的主题一键安装' : 'Browse Built-in or Typora Store to install themes' }}</p>
-              <button class="tm__action-btn tm__action-btn--primary" @click="marketMode = 'builtin'">
-                {{ isZh ? '探索本地精选' : 'Explore Built-in' }}
+              <p class="tm__state-title">
+                {{ installedFavoritesOnly ? t('themeMarketPro.noFavorites') : t('themeMarketPro.installedEmptyTitle') }}
+              </p>
+              <p class="tm__state-desc">{{ t('themeMarketPro.installedEmptyDesc') }}</p>
+              <button
+                v-if="installedFavoritesOnly"
+                class="tm__action-btn"
+                @click="installedFavoritesOnly = false"
+              >
+                {{ t('themeMarketPro.resetFilter') }}
+              </button>
+              <button v-else class="tm__action-btn tm__action-btn--primary" @click="marketMode = 'builtin'">
+                {{ t('themeMarketPro.exploreBuiltin') }}
               </button>
             </div>
             <div v-else class="tm__grid">
@@ -1101,7 +1422,10 @@ function getDisplayTags(tags?: string[]): string[] {
                 v-for="theme in filteredInstalledThemes"
                 :key="theme.id"
                 class="tm__card tm__card--installed"
-                :class="{ 'is-active': isThemeActive(theme.id) }"
+                :class="{
+                  'is-active': isThemeActive(theme.id),
+                  'is-starred': themes.isFavorite(theme.id),
+                }"
               >
                 <div class="tm__preview">
                   <img
@@ -1168,14 +1492,28 @@ function getDisplayTags(tags?: string[]): string[] {
 
                   <div class="tm__preview-badges">
                     <span v-if="theme.isTypora" class="tm__badge tm__badge--typora">Typora</span>
-                    <span v-else class="tm__badge tm__badge--official">{{ isZh ? '本地' : 'Local' }}</span>
+                    <span v-else class="tm__badge tm__badge--official">{{ t('themeMarketPro.badgeLocal') }}</span>
                   </div>
 
-                  <div v-if="isThemeActive(theme.id)" class="tm__badge tm__badge--active">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                      <polyline points="20 6 9 17 4 12" />
-                    </svg>
-                    <span>{{ isZh ? '正在使用' : 'Active' }}</span>
+                  <div class="tm__preview-top-right">
+                    <div v-if="isThemeActive(theme.id)" class="tm__badge tm__badge--active">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
+                      <span>{{ t('themes.activeBadge') }}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="tm__star-btn"
+                      :class="{ 'is-starred': themes.isFavorite(theme.id) }"
+                      :aria-pressed="themes.isFavorite(theme.id)"
+                      :title="themes.isFavorite(theme.id) ? t('themeMarketPro.unstarTheme') : t('themeMarketPro.starTheme')"
+                      @click.stop="onToggleFavorite(theme.id)"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" :fill="themes.isFavorite(theme.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                    </button>
                   </div>
                 </div>
 
@@ -1196,7 +1534,7 @@ function getDisplayTags(tags?: string[]): string[] {
                       class="tm__action-btn tm__action-btn--active"
                       disabled
                     >
-                      ✓ {{ isZh ? '正在使用' : 'Active' }}
+                      ✓ {{ t('themes.activeBadge') }}
                     </button>
                     <button
                       v-else
@@ -1204,16 +1542,16 @@ function getDisplayTags(tags?: string[]): string[] {
                       class="tm__action-btn tm__action-btn--primary"
                       @click="onActivateInstalled(theme.id, theme.path, theme.tone)"
                     >
-                      {{ isZh ? '启用此主题' : 'Activate' }}
+                      {{ t('themes.activate') }}
                     </button>
 
                     <button
                       type="button"
                       class="tm__action-btn tm__action-btn--ghost tm__action-btn--danger"
-                      :title="isZh ? '卸载并删除该本地 CSS 文件' : 'Uninstall file'"
+                      :title="t('themeMarketPro.uninstallTitle')"
                       @click="onUninstall(theme.id, theme.name)"
                     >
-                      {{ isZh ? '卸载' : 'Uninstall' }}
+                      {{ t('themes.uninstall') }}
                     </button>
                   </div>
                 </div>
@@ -1225,11 +1563,11 @@ function getDisplayTags(tags?: string[]): string[] {
         <!-- 4. Footer -->
         <footer class="tm__footer">
           <span class="tm__footer-hint">
-            {{ isZh ? '✨ 完美兼容 Typora 原生 CSS 格式与语法，沙箱隔离绝不污染界面' : '✨ Sandboxed Typora CSS support with zero global UI interference' }}
+            {{ t('themeMarketPro.footerHint') }}
           </span>
           <span class="tm__footer-dot">·</span>
           <button class="tm__footer-btn" @click="showUrlModal = true">
-            {{ isZh ? '🔗 粘贴 GitHub 链接快速安装' : 'Install via GitHub URL' }}
+            {{ t('themeMarketPro.footerUrlBtn') }}
           </button>
         </footer>
       </div>
@@ -1242,37 +1580,37 @@ function getDisplayTags(tags?: string[]): string[] {
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
               </svg>
-              <span>{{ isZh ? '从 GitHub 链接安装 Typora 主题' : 'Install Typora Theme via GitHub URL' }}</span>
+              <span>{{ t('themeMarketPro.urlModalTitle') }}</span>
             </h3>
             <button class="tm__close-btn" @click="showUrlModal = false">✕</button>
           </div>
 
           <div class="tm__url-modal-body">
             <p class="tm__url-modal-desc">
-              {{ isZh ? '输入任意公开的 GitHub Typora 主题仓库链接或 raw.githubusercontent.com 原始 CSS 链接，猫步 MD 将自动解析并拉取安装。' : 'Enter any public GitHub Typora repository or raw CSS URL. Catstep MD will fetch and sandbox it.' }}
+              {{ t('themeMarketPro.urlModalDesc') }}
             </p>
             <input
               v-model="customUrlInput"
               type="text"
               class="tm__url-input"
-              :placeholder="isZh ? '例如: https://github.com/huchenlei/typora-vue-theme' : 'e.g. https://github.com/huchenlei/typora-vue-theme'"
+              :placeholder="t('themeMarketPro.urlModalPlaceholder')"
               spellcheck="false"
               @keydown.enter="onInstallCustomUrl"
             />
             <div class="tm__url-hint">
-              🛡️ {{ isZh ? '安全沙箱：自动重写 #write 与 body 作用域，确保纯净安全。' : 'Sandboxed: Auto scopes #write and body tags to prevent leaking.' }}
+              {{ t('themeMarketPro.urlModalHint') }}
             </div>
           </div>
 
           <div class="tm__url-modal-footer">
-            <button class="tm__action-btn" @click="showUrlModal = false">{{ isZh ? '取消' : 'Cancel' }}</button>
+            <button class="tm__action-btn" @click="showUrlModal = false">{{ t('themeMarketPro.cancel') }}</button>
             <button
               class="tm__action-btn tm__action-btn--primary"
               :disabled="!customUrlInput.trim() || isInstallingUrl"
               @click="onInstallCustomUrl"
             >
               <span v-if="isInstallingUrl" class="tm__btn-spinner"></span>
-              <span>{{ isInstallingUrl ? (isZh ? '正在拉取...' : 'Fetching...') : (isZh ? '一键解析并安装' : 'Fetch & Install') }}</span>
+              <span>{{ isInstallingUrl ? t('themeMarketPro.fetching') : t('themeMarketPro.fetchAndInstall') }}</span>
             </button>
           </div>
         </div>
@@ -1283,14 +1621,14 @@ function getDisplayTags(tags?: string[]): string[] {
         <div class="tm__url-modal tm__variant-modal" @click.stop>
           <div class="tm__url-modal-header">
             <h3 class="tm__url-modal-title">
-              <span>🎨 {{ isZh ? '选择要安装的主题变体' : 'Select Theme Variant' }}</span>
+              <span>{{ t('themeMarketPro.variantModalTitle') }}</span>
             </h3>
             <button class="tm__close-btn" @click="variantModalOpen = false">✕</button>
           </div>
 
           <div class="tm__url-modal-body">
             <p class="tm__url-modal-desc">
-              {{ isZh ? `在仓库中探查到以下 ${variantModalFiles.length} 款可用主题变体，请选择您要安装的版本：` : `Detected ${variantModalFiles.length} CSS variants, please select one to install:` }}
+              {{ t('themeMarketPro.variantModalDesc', { n: variantModalFiles.length }) }}
             </p>
             <div class="tm__variant-list">
               <label
@@ -1310,7 +1648,7 @@ function getDisplayTags(tags?: string[]): string[] {
                   <div class="tm__variant-name-row">
                     <span class="tm__variant-name">{{ file.name }}</span>
                     <span class="tm__badge" :class="file.is_dark ? 'tm__badge--tone' : 'tm__badge--light'">
-                      {{ file.is_dark ? (isZh ? '深色' : 'Dark') : (isZh ? '浅色' : 'Light') }}
+                      {{ file.is_dark ? t('themeMarketPro.dark') : t('themeMarketPro.light') }}
                     </span>
                   </div>
                   <span class="tm__variant-file">{{ file.file_name }} <span v-if="file.size">({{ (file.size / 1024).toFixed(1) }} KB)</span></span>
@@ -1320,14 +1658,14 @@ function getDisplayTags(tags?: string[]): string[] {
           </div>
 
           <div class="tm__url-modal-footer">
-            <button class="tm__action-btn" @click="variantModalOpen = false">{{ isZh ? '取消' : 'Cancel' }}</button>
+            <button class="tm__action-btn" @click="variantModalOpen = false">{{ t('themeMarketPro.cancel') }}</button>
             <button
               class="tm__action-btn tm__action-btn--primary"
               :disabled="!variantModalSelected || isInstallingVariant"
               @click="onConfirmVariantInstall"
             >
               <span v-if="isInstallingVariant" class="tm__btn-spinner"></span>
-              <span>{{ isInstallingVariant ? (isZh ? '正在安装...' : 'Installing...') : (isZh ? '确认安装并启用' : 'Install Selected') }}</span>
+              <span>{{ isInstallingVariant ? t('themes.installing') : t('themeMarketPro.installSelected') }}</span>
             </button>
           </div>
         </div>
@@ -1353,26 +1691,15 @@ function getDisplayTags(tags?: string[]): string[] {
 .tm {
   position: relative;
   background: var(--bg-elev);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  border-radius: 16px;
   width: min(1080px, 95vw);
   height: min(850px, 92vh);
   display: flex;
   flex-direction: column;
-  box-shadow: 0 28px 80px -12px rgba(0, 0, 0, 0.45), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 24px 68px -12px rgba(0, 0, 0, 0.42);
   overflow: hidden;
   animation: tm-fade-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.tm::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 120px;
-  background:
-    radial-gradient(520px 120px at 18% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%),
-    radial-gradient(460px 110px at 84% 0%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 70%);
-  pointer-events: none;
-  z-index: 0;
 }
 
 @keyframes tm-fade-in {
@@ -1414,7 +1741,9 @@ function getDisplayTags(tags?: string[]): string[] {
 }
 
 .tm__logo-icon {
-  font-size: 18px;
+  color: var(--accent);
+  flex-shrink: 0;
+  display: block;
 }
 
 .tm__title {
@@ -1614,7 +1943,8 @@ function getDisplayTags(tags?: string[]): string[] {
 }
 
 .tm__star-icon {
-  font-size: 11px;
+  flex-shrink: 0;
+  display: block;
 }
 
 .tm__installed-hint {
@@ -1715,13 +2045,232 @@ function getDisplayTags(tags?: string[]): string[] {
   font-size: 11px;
 }
 
+/* Preview Toggle Active */
+.tm__preview-toggle-btn.is-active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+}
+
+.tm__installed-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tm__tab--fav .tm__star-icon {
+  color: #f59e0b;
+}
+
+/* 2.5 Compact Live Markdown Typography Preview Bar */
+.tm__live-preview {
+  position: relative;
+  z-index: 1;
+  padding: 8px 22px 0;
+  flex-shrink: 0;
+}
+
+.tm__lp-card {
+  position: relative;
+  background: color-mix(in srgb, var(--bg) 94%, var(--bg-elev));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px 9px;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  overflow: hidden;
+}
+
+.tm__lp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+.tm__lp-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tm__lp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.tm__lp-active-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tm__lp-pair-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tm__lp-pair-chip--day {
+  border-color: color-mix(in srgb, #f59e0b 40%, transparent);
+  background: color-mix(in srgb, #f59e0b 12%, var(--bg));
+  color: #d97706;
+}
+
+.tm__lp-pair-chip--night {
+  border-color: color-mix(in srgb, #6366f1 40%, transparent);
+  background: color-mix(in srgb, #6366f1 12%, var(--bg));
+  color: #818cf8;
+}
+
+.tm__lp-hide-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 1px 6px;
+  border-radius: 5px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.tm__lp-hide-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.tm__lp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.tm__lp-prose-col {
+  min-width: 0;
+}
+
+.tm__lp-h1 {
+  margin: 0 0 3px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+  letter-spacing: -0.015em;
+}
+
+.tm__lp-body {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text-muted);
+}
+
+.tm__lp-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--md-code-bg, var(--bg-hover));
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.tm__lp-mark {
+  background: color-mix(in srgb, #f59e0b 28%, transparent);
+  color: var(--text);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.tm__lp-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tm__lp-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elev));
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.38;
+}
+
+.tm__lp-callout-icon {
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+.tm__lp-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tm__lp-task {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tm__lp-task.is-done span {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.tm__lp-checkbox {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
 /* Body & Grid */
 .tm__body {
   position: relative;
   z-index: 1;
   flex: 1;
   overflow-y: auto;
-  padding: 20px 22px;
+  overflow-x: hidden;
+  padding: 16px 22px 22px;
 }
 
 .tm__grid {
@@ -1730,23 +2279,38 @@ function getDisplayTags(tags?: string[]): string[] {
   gap: 18px;
 }
 
-/* Cards */
+/* Cards — Aurora Glass Grid */
 .tm__card {
-  background: var(--bg-elev);
+  background: color-mix(in srgb, var(--bg-elev) 90%, var(--bg));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   border-radius: 14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.22s ease;
+  transition:
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.2s ease,
+    box-shadow 0.24s ease;
   position: relative;
-  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 2px 12px -3px rgba(15, 23, 42, 0.06);
+}
+
+.tm__card--clickable {
+  cursor: pointer;
 }
 
 .tm__card:hover {
   transform: translateY(-3px);
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--border));
-  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.18);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+  box-shadow:
+    0 14px 30px -10px color-mix(in srgb, var(--accent) 20%, rgba(15, 23, 42, 0.2)),
+    0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.tm__card.is-starred {
+  border-color: color-mix(in srgb, #f59e0b 42%, var(--border));
 }
 
 .tm__card.is-active {
@@ -1878,8 +2442,86 @@ function getDisplayTags(tags?: string[]): string[] {
   top: 8px;
   right: 8px;
   display: flex;
+  align-items: center;
   gap: 5px;
   z-index: 2;
+}
+
+.tm__star-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: rgba(255, 255, 255, 0.9);
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.16s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.tm__star-btn svg {
+  display: block;
+}
+
+.tm__star-btn:hover {
+  transform: scale(1.08);
+  background: rgba(15, 23, 42, 0.78);
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.6);
+}
+
+.tm__star-btn.is-starred {
+  background: rgba(245, 158, 11, 0.92);
+  border-color: rgba(254, 243, 199, 0.78);
+  color: #ffffff;
+}
+
+.tm__badge--day {
+  background: rgba(245, 158, 11, 0.86);
+  color: #ffffff;
+}
+
+.tm__badge--night {
+  background: rgba(99, 102, 241, 0.88);
+  color: #ffffff;
+}
+
+.tm__pair-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s ease;
+}
+
+.tm__pair-btn--day:hover,
+.tm__pair-btn--day.is-paired {
+  background: color-mix(in srgb, #f59e0b 14%, var(--bg));
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+  color: #d97706;
+}
+
+.tm__pair-btn--night:hover,
+.tm__pair-btn--night.is-paired {
+  background: color-mix(in srgb, #6366f1 14%, var(--bg));
+  border-color: color-mix(in srgb, #6366f1 45%, transparent);
+  color: #818cf8;
 }
 
 .tm__badge {
@@ -1908,6 +2550,9 @@ function getDisplayTags(tags?: string[]): string[] {
 }
 
 .tm__badge--stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   background: rgba(0, 0, 0, 0.72);
   color: #fbbf24;
   font-family: monospace;
@@ -2326,6 +2971,9 @@ function getDisplayTags(tags?: string[]): string[] {
 }
 
 .tm__sort-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -2424,8 +3072,59 @@ function getDisplayTags(tags?: string[]): string[] {
   font-family: monospace;
 }
 
+@media (max-width: 780px) {
+  .tm__header {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 16px;
+  }
+  .tm__mode-switcher {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tm__mode-switcher::-webkit-scrollbar {
+    display: none;
+  }
+  .tm__controls {
+    padding: 8px 16px;
+    gap: 8px;
+  }
+  .tm__tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tm__tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .tm__controls-right {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .tm__search-wrap {
+    flex: 1;
+    min-width: 150px;
+  }
+  .tm__live-preview {
+    padding: 10px 16px 2px;
+  }
+  .tm__lp-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .tm__body {
+    padding: 12px 16px 18px;
+  }
+  .tm__grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+  }
+}
+
 @media (max-width: 640px) {
-  .tm-backdrop {
+  .tm__backdrop {
     padding: 0;
   }
   .tm {
@@ -2436,8 +3135,123 @@ function getDisplayTags(tags?: string[]): string[] {
     border: none;
   }
   .tm__header {
-    padding: 12px 14px;
+    padding: 10px 12px;
+  }
+  .tm__subtitle {
+    display: none;
+  }
+  .tm__footer {
+    padding: 8px 12px;
     flex-wrap: wrap;
+    text-align: center;
+  }
+  .tm__grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+<style>
+/* Unscoped responsive overrides for mobile and narrow viewports */
+:root.narrow-viewport .tm__backdrop {
+  padding: 0;
+}
+
+:root.narrow-viewport .tm {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  border-radius: 0;
+  border: none;
+}
+
+:root.narrow-viewport .tm__header {
+  padding: 10px 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+:root.narrow-viewport .tm__subtitle {
+  display: none;
+}
+
+:root.narrow-viewport .tm__mode-switcher {
+  order: 3;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root.narrow-viewport .tm__mode-switcher::-webkit-scrollbar {
+  display: none;
+}
+
+:root.narrow-viewport .tm__controls {
+  padding: 8px 12px;
+  gap: 8px;
+}
+
+:root.narrow-viewport .tm__tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root.narrow-viewport .tm__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+:root.narrow-viewport .tm__controls-right {
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+:root.narrow-viewport .tm__search-wrap {
+  flex: 1;
+  width: auto;
+  min-width: 140px;
+}
+
+:root.narrow-viewport .tm__live-preview {
+  padding: 8px 12px 2px;
+}
+
+:root.narrow-viewport .tm__lp-card {
+  padding: 10px 12px;
+}
+
+:root.narrow-viewport .tm__lp-grid {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+:root.narrow-viewport .tm__lp-h1 {
+  font-size: 15px;
+}
+
+:root.narrow-viewport .tm__body {
+  padding: 10px 12px 16px;
+}
+
+:root.narrow-viewport .tm__grid {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+:root.narrow-viewport .tm__footer {
+  padding: 8px 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-height: 460px) {
+  :root.narrow-viewport .tm__lp-card {
+    padding: 8px 10px;
+  }
+  :root.narrow-viewport .tm__lp-side-col {
+    display: none;
   }
 }
 </style>

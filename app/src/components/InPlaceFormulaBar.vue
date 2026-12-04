@@ -4,7 +4,7 @@
  * symbol palette, error status, and quick actions directly adjacent to
  * the math formula being edited.
  */
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import katex from 'katex';
 import { useI18n } from '../i18n';
 
@@ -24,14 +24,43 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+const viewportW = ref(typeof window !== 'undefined' ? window.innerWidth : 1024);
+const viewportH = ref(typeof window !== 'undefined' ? window.innerHeight : 768);
+
+function syncViewport() {
+  if (typeof window === 'undefined') return;
+  viewportW.value = window.visualViewport?.width ?? window.innerWidth;
+  viewportH.value = window.visualViewport?.height ?? window.innerHeight;
+}
+
+onMounted(() => {
+  syncViewport();
+  window.addEventListener('resize', syncViewport, { passive: true });
+  window.addEventListener('orientationchange', syncViewport, { passive: true });
+  window.visualViewport?.addEventListener('resize', syncViewport, { passive: true });
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncViewport);
+  window.removeEventListener('orientationchange', syncViewport);
+  window.visualViewport?.removeEventListener('resize', syncViewport);
+});
+
 const style = computed(() => {
-  const barWidth = Math.min(460, window.innerWidth - 24);
-  const maxLeft = Math.max(12, window.innerWidth - barWidth - 12);
+  const vw = Math.max(240, viewportW.value);
+  const vh = Math.max(200, viewportH.value);
+  const maxWidth = Math.max(120, vw - 24);
+  const barWidth = Math.min(460, maxWidth);
+  const maxLeft = Math.max(12, vw - barWidth - 12);
   const clampedLeft = Math.max(12, Math.min(maxLeft, props.left));
-  const clampedTop = Math.max(8, Math.min(window.innerHeight - 160, props.top));
+  const minTop = 52;
+  const estHeight = vh <= 440 ? 112 : 160;
+  const maxTop = Math.max(minTop, vh - estHeight);
+  const clampedTop = Math.max(minTop, Math.min(maxTop, props.top));
   return {
     top: `${clampedTop}px`,
     left: `${clampedLeft}px`,
+    maxWidth: `${maxWidth}px`,
   };
 });
 
@@ -128,19 +157,30 @@ function insertPaletteItem(item: PaletteItem) {
           >{{ t('formulaEditor.block') }}</button>
         </div>
         <button
+          type="button"
           class="formula-btn"
           :title="t('formulaEditor.heading')"
+          :aria-label="t('formulaEditor.heading')"
           @click="emit('open-full')"
         >
-          <span class="btn-icon">▦</span>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9.5 2.5h4v4" />
+            <path d="M6.5 13.5h-4v-4" />
+            <path d="M13.5 2.5L9 7" />
+            <path d="M2.5 13.5L7 9" />
+          </svg>
         </button>
         <button
+          type="button"
           class="formula-btn formula-btn--close"
           :title="t('common.close')"
           :aria-label="t('common.close')"
           @click="emit('close')"
         >
-          ×
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="4" x2="12" y2="12" />
+            <line x1="12" y1="4" x2="4" y2="12" />
+          </svg>
         </button>
       </div>
     </div>
@@ -166,29 +206,27 @@ function insertPaletteItem(item: PaletteItem) {
   z-index: 1200;
   display: flex;
   flex-direction: column;
-  width: min(460px, 92vw);
-  background: var(--glass-popover, var(--bg-elev, #ffffff));
-  border: 1px solid var(--glass-border, var(--border, #dedad0));
-  border-radius: 12px;
-  box-shadow: var(--glass-shadow-pop, 0 4px 18px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
+  width: min(440px, 92vw);
+  background: var(--bg-elev, #f7f6f3);
+  border: 1px solid var(--border, #e9e9e7);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   font-family: var(--font-ui, sans-serif);
   font-size: 12px;
   color: var(--text, #333);
   user-select: none;
-  backdrop-filter: blur(22px) saturate(175%);
-  -webkit-backdrop-filter: blur(22px) saturate(175%);
-  animation: fadeIn 0.22s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
+  animation: fadeIn 0.16s var(--ease, ease-out);
   overflow: hidden;
 }
 
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.95);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -197,18 +235,18 @@ function insertPaletteItem(item: PaletteItem) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
-  background: color-mix(in srgb, var(--bg) 75%, transparent);
-  border-bottom: 1px solid var(--border, #dedad0);
-  min-height: 38px;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border, #e9e9e7);
+  min-height: 34px;
 }
 
 .formula-render {
   flex: 1;
   overflow-x: auto;
   overflow-y: hidden;
-  font-size: 14px;
-  max-height: 48px;
+  font-size: 13.5px;
+  max-height: 46px;
   display: flex;
   align-items: center;
 }
@@ -253,21 +291,20 @@ function insertPaletteItem(item: PaletteItem) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 24px;
   height: 24px;
-  padding: 0 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border, #dedad0);
-  background: var(--bg);
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .formula-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
-  border-color: var(--accent);
 }
 
 .formula-mode-seg {
@@ -275,29 +312,29 @@ function insertPaletteItem(item: PaletteItem) {
   align-items: center;
   padding: 2px;
   gap: 1px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--bg-hover) 78%, transparent);
-  border: 1px solid var(--glass-border, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-hover) 72%, var(--bg-elev));
+  border: 1px solid var(--border);
   --jelly-bg: var(--bg);
-  --jelly-radius: 5px;
+  --jelly-radius: 4px;
 }
 
 .formula-mode-btn {
   height: 20px;
   padding: 0 7px;
   border: none;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   font-size: 10.5px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.15s ease;
+  transition: color 0.14s ease;
 }
 
 .formula-mode-btn.is-active {
-  color: var(--accent);
+  color: var(--text);
   font-weight: 600;
 }
 
@@ -307,10 +344,7 @@ function insertPaletteItem(item: PaletteItem) {
 }
 
 .formula-btn--close {
-  width: 24px;
-  padding: 0;
-  font-size: 14px;
-  line-height: 1;
+  color: var(--text-muted);
 }
 
 .formula-palette {
@@ -318,7 +352,7 @@ function insertPaletteItem(item: PaletteItem) {
   flex-wrap: wrap;
   gap: 2px;
   padding: 4px 6px;
-  max-height: 68px;
+  max-height: 64px;
   overflow-y: auto;
   background: var(--bg-elev);
 }
@@ -337,16 +371,93 @@ function insertPaletteItem(item: PaletteItem) {
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   cursor: pointer;
-  transition: all 0.14s var(--ease-spring, ease);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .palette-btn:hover {
-  background: var(--accent-soft);
-  border-color: var(--accent-ring);
+  background: var(--bg-hover);
+  border-color: var(--border);
   color: var(--accent);
-  transform: translateY(-1px);
 }
-.palette-btn:active {
-  transform: scale(0.92);
+</style>
+
+<style>
+:root.narrow-viewport .inplace-formula-bar {
+  width: min(460px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+}
+
+:root.narrow-viewport .inplace-formula-bar .formula-preview-strip {
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+:root.narrow-viewport .inplace-formula-bar .formula-btn,
+:root.narrow-viewport .inplace-formula-bar .formula-btn--close {
+  min-width: 28px;
+  height: 28px;
+}
+
+:root.narrow-viewport .inplace-formula-bar .formula-mode-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+:root.narrow-viewport .inplace-formula-bar .formula-palette {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 4px;
+  padding: 6px 8px;
+  max-height: none;
+}
+
+:root.narrow-viewport .inplace-formula-bar .formula-palette::-webkit-scrollbar {
+  display: none;
+}
+
+:root.narrow-viewport .inplace-formula-bar .palette-btn {
+  flex-shrink: 0;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+@media (max-height: 440px) {
+  .inplace-formula-bar {
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 64px);
+    box-sizing: border-box;
+  }
+
+  .inplace-formula-bar .formula-preview-strip {
+    padding: 5px 8px;
+    min-height: 34px;
+  }
+
+  .inplace-formula-bar .formula-palette {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 4px 6px;
+    max-height: 40px;
+  }
+
+  .inplace-formula-bar .formula-palette::-webkit-scrollbar {
+    display: none;
+  }
+
+  .inplace-formula-bar .palette-btn {
+    flex-shrink: 0;
+    min-width: 28px;
+    height: 28px;
+  }
 }
 </style>

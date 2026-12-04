@@ -44,6 +44,7 @@ export interface Tab {
   // without edits because content drifts from savedContent).
   lineEnding?: 'lf' | 'crlf';
   showOutline?: boolean;
+  pinned?: boolean;
 }
 
 export interface FileReadResult {

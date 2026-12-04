@@ -30,8 +30,8 @@ function withChord(key: string, actionId: string): string {
           </div>
           <div class="sync-notice-meta">
             <div class="sync-notice-title-row">
-              <span class="sync-notice-title">{{ isAndroid() ? 'Android 平台同步说明' : t('settings.groupSyncGit') }}</span>
-              <span class="sync-notice-badge">{{ isAndroid() ? '本地存储优先' : '环境受限' }}</span>
+              <span class="sync-notice-title">{{ isAndroid() ? t('settingsPreview.syncAndroidTitle') : t('settings.groupSyncGit') }}</span>
+              <span class="sync-notice-badge">{{ isAndroid() ? t('settingsPreview.syncBadgeLocalFirst') : t('settingsPreview.syncBadgeLimited') }}</span>
             </div>
             <p class="sync-notice-desc">
               {{ isAndroid() ? t('settings.syncUnsupportedAndroid') : (!isTauri() ? t('settings.syncUnsupportedWeb') : t('settings.syncUnsupportedAndroid')) }}
@@ -42,7 +42,7 @@ function withChord(key: string, actionId: string): string {
         <div v-if="isAndroid()" class="sync-notice-tips">
           <div class="sync-notice-tips__icon">💡</div>
           <div class="sync-notice-tips__content">
-            <div class="sync-notice-tips__title">推荐同步方案</div>
+            <div class="sync-notice-tips__title">{{ t('settingsPreview.syncRecommendedTitle') }}</div>
             <p class="sync-notice-tips__body">
               {{ t('settings.syncUnsupportedAndroidTip') }}
             </p>
@@ -97,6 +97,9 @@ function withChord(key: string, actionId: string): string {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  background:
+    radial-gradient(ellipse at top right, color-mix(in srgb, var(--accent) 7%, transparent) 0%, transparent 62%),
+    var(--bg-elev);
 }
 
 .sync-notice-head {
@@ -106,10 +109,11 @@ function withChord(key: string, actionId: string): string {
 }
 
 .sync-notice-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
   color: var(--accent);
   display: flex;
   align-items: center;
@@ -125,12 +129,13 @@ function withChord(key: string, actionId: string): string {
 .sync-notice-title-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 4px;
 }
 
 .sync-notice-title {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text);
 }
@@ -138,9 +143,10 @@ function withChord(key: string, actionId: string): string {
 .sync-notice-badge {
   font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   color: var(--accent);
 }
 
@@ -156,9 +162,9 @@ function withChord(key: string, actionId: string): string {
   align-items: flex-start;
   gap: 10px;
   padding: 12px 14px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
+  border-radius: 10px;
 }
 
 .sync-notice-tips__icon {
@@ -182,5 +188,16 @@ function withChord(key: string, actionId: string): string {
 .sync-notice-tips__body {
   color: var(--text-muted);
   margin: 0;
+}
+</style>
+
+<style>
+:root.narrow-viewport .sync-notice-card {
+  padding: 14px 12px;
+  gap: 12px;
+}
+
+:root.narrow-viewport .sync-notice-tips {
+  padding: 10px 12px;
 }
 </style>

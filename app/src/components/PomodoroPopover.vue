@@ -1,45 +1,50 @@
 <script setup lang="ts">
 /**
- * v3.0 — Enhanced Floating Draggable & Pinnable Pomodoro Popover.
- *
- * Requirements & Features:
- * - Teleport to body: floats freely without clipping.
- * - Draggable: Grip dots (⋮⋮), smooth dragging across screen, bounds clamped to viewport, position saved to localStorage.
- * - Pinnable (可置顶) & Pinned by default (默认固定):
- *   Default isPinned = true. When pinned, outside clicks in editor do not dismiss it.
- *   Pin button toggles between pinned dock & auto-dismiss popover.
- * - Minimizable: Collapse into a sleek mini capsule (240px) to save editor space.
- * - Dual-mode dashboard:
- *   1. Setup Mode: Preset cards (25m ⚡ / 50m 🎯 / 90m 🚀), Stepper [- 15 +], quick chips (10m, 15m, 30m, 45m, 60m),
- *      auto-break toggle, notification toggle, start button.
- *   2. Active Mode: Monospace countdown clock (MM:SS), phase status badge (专注中/休息中/已暂停),
- *      live progress bar, [⏸ 暂停 / ▶ 继续], [+5 分钟] quick extend, [⏹ 结束].
- * - Project Signature Blue Theme:
- *   Consistent with Catstep MD primary blue branding in both Light (github-light) and Dark themes.
+ * v4.14 — Aurora Glass Pomodoro Popover with SVG Progress Ring,
+ * Quick Duration Presets (15m / 25m / 45m / 60m), Daily Sessions Badge,
+ * and Persistent Focus Mini-Goal.
  */
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useSettingsStore } from '../stores/settings';
 import { usePomodoroStore } from '../stores/pomodoro';
+import { useToastsStore } from '../stores/toasts';
 import { useI18n } from '../i18n';
 import { isDarkTheme } from '../lib/themes';
-import { openPipFocusTimer } from '../lib/pip-window';
+import { isNativePipAvailable, openPipFocusTimer } from '../lib/pip-window';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
 
 const pomodoro = usePomodoroStore();
+const toasts = useToastsStore();
 const { t } = useI18n();
 const settings = useSettingsStore();
 
 const isDark = computed(() => isDarkTheme(settings.theme));
-const isZh = computed(() => settings.language?.startsWith('zh') ?? true);
+const nativePip = isNativePipAvailable();
+
+function activateInlineMiniCapsule() {
+  isPinned.value = true;
+  isMinimized.value = true;
+  initPosition();
+  toasts.info(t('pomo.minimizePanel'));
+}
 
 async function switchToPiP() {
+  if (!isNativePipAvailable()) {
+    activateInlineMiniCapsule();
+    return;
+  }
   try {
-    await openPipFocusTimer();
-    emit('close');
+    const mode = await openPipFocusTimer();
+    if (mode === 'native') {
+      emit('close');
+    } else {
+      activateInlineMiniCapsule();
+    }
   } catch (e) {
     console.error('Failed to open desktop PiP window:', e);
+    activateInlineMiniCapsule();
   }
 }
 
@@ -53,38 +58,84 @@ const dragStartY = ref(0);
 const initialX = ref(0);
 const initialY = ref(0);
 
-// ── Pin & Minimize State (Pinned by default as requested) ───────────────────
+// ── Pin & Minimize State ────────────────────────────────────────────────────
 const isPinned = ref<boolean>(true);
 const isMinimized = ref<boolean>(false);
 
 // ── Setup Options ───────────────────────────────────────────────────────────
-const customMin = ref<number>(15);
+const quickPresets = [15, 25, 45, 60] as const;
+const customMin = ref<number>(pomodoro.presetMinutes || 25);
 const autoBreak = ref<boolean>(true);
 const notify = ref<boolean>(true);
 
-const presets = computed(() => [
-  { min: 25, title: '25 分钟', desc: '经典番茄 · 短周期聚焦', icon: '⚡' },
-  { min: 50, title: '50 分钟', desc: '深度专注 · 常规沉浸', icon: '🎯' },
-  { min: 90, title: '90 分钟', desc: '极限心流 · 长篇创作', icon: '🚀' },
-]);
+watch(
+  () => pomodoro.presetMinutes,
+  (val) => {
+    if (Number.isFinite(val) && val > 0) {
+      customMin.value = Math.round(val);
+    }
+  },
+);
 
-const quickChips = [10, 15, 30, 45, 60];
+const focusGoalModel = computed({
+  get: () => pomodoro.focusGoal,
+  set: (v: string) => pomodoro.setFocusGoal(v),
+});
+
+// ── SVG Ring Geometry ───────────────────────────────────────────────────────
+const CARD_WIDTH = 252;
+const MINI_CARD_WIDTH = 224;
+const RING_SIZE = 88;
+const RING_STROKE = 6;
+const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const progressPercent = computed(() => Math.round(pomodoro.progressRatio * 100));
+
+const ringDashOffset = computed(() => {
+  if (!pomodoro.active) return RING_CIRCUMFERENCE;
+  return RING_CIRCUMFERENCE * (1 - pomodoro.progressRatio);
+});
+
+const centerClockDisplay = computed(() => {
+  if (pomodoro.active) {
+    return pomodoro.flashing ? t('pomodoro.done') : pomodoro.countdown;
+  }
+  const mins = Math.max(1, Math.min(300, Math.round(Number(customMin.value) || 25)));
+  return `${String(mins).padStart(2, '0')}:00`;
+});
+
+const phaseSubText = computed(() => {
+  if (!pomodoro.active) return t('pomo.idleReady');
+  if (pomodoro.isBreak) return t('pomo.subBreak');
+  if (pomodoro.isPaused) return t('pomo.subPaused');
+  return t('pomo.subFocusing');
+});
+
+const statusTagText = computed(() => {
+  if (pomodoro.isPaused) return t('pomo.statusPaused');
+  if (pomodoro.isBreak) return t('pomo.statusBreak');
+  return t('pomo.statusFocusing');
+});
 
 function initPosition() {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const targetW = isMinimized.value ? MINI_CARD_WIDTH : CARD_WIDTH;
+  const cardW = Math.min(targetW, vw - 16);
   try {
     const raw = localStorage.getItem(LS_POS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        posX.value = Math.max(10, Math.min(window.innerWidth - 340, parsed.x));
-        posY.value = Math.max(10, Math.min(window.innerHeight - 120, parsed.y));
+        posX.value = Math.max(8, Math.min(vw - cardW - 8, parsed.x));
+        posY.value = Math.max(8, Math.min(vh - 120, parsed.y));
         return;
       }
     }
   } catch {}
-  // Default: upper right corner below toolbar
-  posX.value = Math.max(16, window.innerWidth - 350);
-  posY.value = 68;
+  posX.value = Math.max(8, vw - cardW - 16);
+  posY.value = 56;
 }
 
 function savePosition() {
@@ -116,8 +167,8 @@ function onDragMove(e: MouseEvent) {
   const targetX = initialX.value + dx;
   const targetY = initialY.value + dy;
 
-  const cardWidth = isMinimized.value ? 240 : 320;
-  const cardHeight = isMinimized.value ? 44 : 380;
+  const cardWidth = isMinimized.value ? MINI_CARD_WIDTH : Math.min(CARD_WIDTH, window.innerWidth - 16);
+  const cardHeight = isMinimized.value ? 78 : 310;
   posX.value = Math.max(8, Math.min(window.innerWidth - cardWidth - 8, targetX));
   posY.value = Math.max(8, Math.min(window.innerHeight - cardHeight - 8, targetY));
 }
@@ -137,15 +188,18 @@ function startWith(min: number) {
 }
 
 function startCustom() {
-  startWith(Number(customMin.value) || 15);
+  startWith(Number(customMin.value) || 25);
 }
 
 function adjustCustom(delta: number) {
-  customMin.value = Math.max(1, Math.min(300, (customMin.value || 15) + delta));
+  const next = Math.max(1, Math.min(300, (Number(customMin.value) || 25) + delta));
+  customMin.value = next;
+  pomodoro.applyPreset(next);
 }
 
-function setQuickChip(min: number) {
+function selectPresetChip(min: number) {
   customMin.value = min;
+  pomodoro.applyPreset(min);
 }
 
 function togglePin() {
@@ -157,16 +211,8 @@ function toggleMinimize() {
 }
 
 function addFiveMinutes() {
-  (pomodoro as any).addMinutes?.(5);
+  pomodoro.addMinutes(5);
 }
-
-// ── Progress Ratio ──────────────────────────────────────────────────────────
-const progressPercent = computed(() => {
-  if (!pomodoro.active || !pomodoro.durationMs) return 0;
-  const rem = pomodoro.remainingMs;
-  const elapsed = pomodoro.durationMs - rem;
-  return Math.min(100, Math.max(0, (elapsed / pomodoro.durationMs) * 100));
-});
 
 // ── Outside Click & Key Handlers ────────────────────────────────────────────
 function onDocClick(e: MouseEvent) {
@@ -181,7 +227,6 @@ function onKeydown(e: KeyboardEvent) {
   if (!props.open) return;
   if (e.key === 'Escape') {
     const activeEl = document.activeElement;
-    // When pinned, only dismiss if focus is specifically inside the popover
     if (isPinned.value) {
       const card = document.querySelector('.pomo-card');
       if (!card || !activeEl || !card.contains(activeEl)) return;
@@ -190,20 +235,36 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-watch(() => props.open, (isOpen) => {
-  if (isOpen) {
-    initPosition();
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (isOpen) {
+      pomodoro.syncTodayCount();
+      customMin.value = Math.round(pomodoro.presetMinutes || 25);
+      initPosition();
+    } else {
+      isMinimized.value = false;
+    }
+  },
+);
+
+function onOpenPomodoroSignal(e: Event) {
+  const detail = (e as CustomEvent<{ mini?: boolean }> | undefined)?.detail;
+  if (detail?.mini) {
+    activateInlineMiniCapsule();
   }
-});
+}
 
 onMounted(() => {
   initPosition();
   window.addEventListener('keydown', onKeydown);
+  window.addEventListener('solomd:open-pomodoro', onOpenPomodoroSignal);
   document.addEventListener('mousedown', onDocClick);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('solomd:open-pomodoro', onOpenPomodoroSignal);
   document.removeEventListener('mousedown', onDocClick);
   window.removeEventListener('mousemove', onDragMove);
   window.removeEventListener('mouseup', onDragEnd);
@@ -229,79 +290,77 @@ onBeforeUnmount(() => {
       :aria-label="t('pomodoro.heading')"
     >
       <!-- 1. DRAGGABLE HEADER -->
-      <header class="pomo-card__header" @mousedown="onDragStart" title="按住可随意拖拽位置">
+      <header class="pomo-card__header" @mousedown="onDragStart" :title="t('pomo.dragHint')">
         <div class="pomo-card__title-group">
-          <!-- Grip Dots Handle (⋮⋮) -->
-          <div class="pomo-card__grip" title="拖动手柄">
-            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
-              <circle cx="2" cy="2" r="1.4"/>
-              <circle cx="2" cy="7" r="1.4"/>
-              <circle cx="2" cy="12" r="1.4"/>
-              <circle cx="7" cy="2" r="1.4"/>
-              <circle cx="7" cy="7" r="1.4"/>
-              <circle cx="7" cy="12" r="1.4"/>
+          <div class="pomo-card__grip" :title="t('pomo.gripHint')">
+            <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" aria-hidden="true">
+              <circle cx="2" cy="2" r="1.4" />
+              <circle cx="2" cy="7" r="1.4" />
+              <circle cx="2" cy="12" r="1.4" />
+              <circle cx="7" cy="2" r="1.4" />
+              <circle cx="7" cy="7" r="1.4" />
+              <circle cx="7" cy="12" r="1.4" />
             </svg>
           </div>
-          <!-- Signature Blue Clock Icon -->
-          <svg class="pomo-card__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <svg class="pomo-card__icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
             <polyline points="12 7 12 12 15 15" />
           </svg>
           <span class="pomo-card__title">
-            {{ isMinimized ? (pomodoro.active ? pomodoro.countdown : '猫步专注') : t('pomodoro.heading') }}
+            {{ isMinimized ? (pomodoro.active ? pomodoro.countdown : t('pomo.brandTitle')) : t('pomodoro.heading') }}
           </span>
           <span v-if="pomodoro.active && !isMinimized" class="pomo-card__status-tag" :class="{ 'is-paused': pomodoro.isPaused }">
-            {{ pomodoro.isPaused ? '已暂停' : pomodoro.isBreak ? '休息中' : '专注中' }}
+            {{ statusTagText }}
           </span>
         </div>
 
         <div class="pomo-card__actions" @mousedown.stop>
-          <!-- Pin button (pinned by default as requested) -->
           <button
             class="pomo-card__btn pomo-card__btn--pin"
             :class="{ 'is-pinned': isPinned }"
-            :title="isPinned ? '已置顶固定（点击解除，点击外部将收起）' : '未置顶（点击外部自动收起，点击置顶固定）'"
+            :title="isPinned ? t('pomo.pinActive') : t('pomo.pinInactive')"
+            type="button"
             @click="togglePin"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="17" x2="12" y2="22"/>
-              <path d="M5 17h14v-2l-2-2V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v8l-2 2v2z"/>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="17" x2="12" y2="22" />
+              <path d="M5 17h14v-2l-2-2V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v8l-2 2v2z" />
             </svg>
           </button>
 
-          <!-- Desktop Picture-in-Picture (OS Always-on-Top) -->
           <button
             class="pomo-card__btn pomo-card__btn--pip"
-            :title="isZh ? '转为「猫步专注」桌面悬浮窗 (全局置顶，跨应用相伴)' : 'Catstep Focus (Always on top of all apps)'"
+            :title="nativePip ? t('pomo.pipTooltip') : t('pomo.minimizePanel')"
+            type="button"
             @click="switchToPiP"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="2" y="3" width="20" height="14" rx="2" />
               <rect x="11" y="9" width="9" height="7" rx="1.5" fill="currentColor" fill-opacity="0.25" stroke="currentColor" stroke-width="1.6" />
             </svg>
           </button>
 
-          <!-- Minimize button -->
           <button
             class="pomo-card__btn"
-            :title="isMinimized ? '展开完整面板' : '最小化悬浮胶囊'"
+            :title="isMinimized ? t('pomo.expandPanel') : t('pomo.minimizePanel')"
+            type="button"
             @click="toggleMinimize"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <line v-if="!isMinimized" x1="5" y1="12" x2="19" y2="12"/>
-              <rect v-else x="4" y="4" width="16" height="16" rx="2" stroke-width="2"/>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <line v-if="!isMinimized" x1="5" y1="12" x2="19" y2="12" />
+              <rect v-else x="4" y="4" width="16" height="16" rx="2" stroke-width="2" />
             </svg>
           </button>
 
-          <!-- Close button -->
           <button
             class="pomo-card__btn pomo-card__btn--close"
-            title="关闭面板"
+            :title="t('pomo.closePanel')"
+            type="button"
             @click="emit('close')"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
         </div>
@@ -312,127 +371,191 @@ onBeforeUnmount(() => {
         <div v-if="pomodoro.active" class="pomo-card__min-controls">
           <span class="pomo-card__min-time">{{ pomodoro.countdown }}</span>
           <div class="pomo-card__min-btns">
-            <button class="pomo-btn-mini" @click="pomodoro.togglePause()" :title="pomodoro.isPaused ? '继续' : '暂停'">
-              {{ pomodoro.isPaused ? '▶' : '⏸' }}
+            <button
+              class="pomo-btn-mini"
+              type="button"
+              :title="pomodoro.isPaused ? t('pomo.resume') : t('pomo.pause')"
+              @click="pomodoro.togglePause()"
+            >
+              <svg v-if="pomodoro.isPaused" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              <svg v-else width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
             </button>
-            <button class="pomo-btn-mini" @click="addFiveMinutes" title="加 5 分钟">+5m</button>
-            <button class="pomo-btn-mini" @click="toggleMinimize" title="展开">⤢</button>
+            <button class="pomo-btn-mini" type="button" :title="t('pomo.addFiveTitle')" @click="addFiveMinutes">+5m</button>
+            <button class="pomo-btn-mini" type="button" :title="t('pomo.expandShort')" @click="toggleMinimize">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            </button>
           </div>
         </div>
         <div v-else class="pomo-card__min-controls">
-          <span class="pomo-card__min-text">待专注</span>
+          <span class="pomo-card__min-text">{{ t('pomo.idleReady') }}</span>
           <div class="pomo-card__min-btns">
-            <button class="pomo-btn-mini pomo-btn-mini--primary" @click="startWith(25)">开始 25m</button>
-            <button class="pomo-btn-mini" @click="toggleMinimize" title="展开">⤢</button>
+            <button class="pomo-btn-mini pomo-btn-mini--primary" type="button" @click="startWith(25)">{{ t('pomo.start25Short') }}</button>
+            <button class="pomo-btn-mini" type="button" :title="t('pomo.expandShort')" @click="toggleMinimize">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            </button>
           </div>
         </div>
       </div>
 
-      <!-- 3. EXPANDED FULL BODY -->
+      <!-- 3. EXPANDED AURORA RING BODY -->
       <div v-else class="pomo-card__body">
-        <!-- MODE A: ACTIVE COUNTDOWN DASHBOARD -->
-        <section v-if="pomodoro.active" class="pomo-active-view">
-          <div class="pomo-timer-display">
-            <div class="pomo-timer-clock">
-              {{ pomodoro.countdown }}
-            </div>
-            <div class="pomo-timer-sub">
-              <span v-if="pomodoro.isBreak">☕ 喝口水放松一下，随后开启新一轮</span>
-              <span v-else-if="pomodoro.isPaused">⏸ 计时已暂停，随时点击恢复</span>
-              <span v-else>🔥 保持专注，心流进行中</span>
-            </div>
+        <!-- Hero Row: SVG Circular Progress Ring + Today's Sessions Badge -->
+        <div class="pomo-hero">
+          <div class="pomo-hero__meta">
+            <span class="pomo-sessions-badge">
+              <span class="pomo-sessions-badge__dot" aria-hidden="true" />
+              <span>{{ t('pomo.sessionsToday', { n: pomodoro.completedToday }) }}</span>
+            </span>
           </div>
 
-          <!-- Progress Bar with subtle glow -->
-          <div class="pomo-progress-track">
-            <div class="pomo-progress-bar" :style="{ width: `${progressPercent}%` }"></div>
-          </div>
+          <div
+            class="pomo-ring-wrap"
+            role="progressbar"
+            :aria-label="t('pomo.ringProgress')"
+            :aria-valuenow="progressPercent"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <svg
+              class="pomo-ring-svg"
+              :width="RING_SIZE"
+              :height="RING_SIZE"
+              :viewBox="`0 0 ${RING_SIZE} ${RING_SIZE}`"
+              aria-hidden="true"
+            >
+              <!-- Track circle -->
+              <circle
+                class="pomo-ring__track"
+                :cx="RING_SIZE / 2"
+                :cy="RING_SIZE / 2"
+                :r="RING_RADIUS"
+                :stroke-width="RING_STROKE"
+              />
+              <!-- Clean Progress Arc -->
+              <circle
+                class="pomo-ring__arc"
+                :class="{ 'is-idle': !pomodoro.active, 'is-break': pomodoro.isBreak }"
+                :cx="RING_SIZE / 2"
+                :cy="RING_SIZE / 2"
+                :r="RING_RADIUS"
+                :stroke-width="RING_STROKE"
+                :stroke-dasharray="RING_CIRCUMFERENCE"
+                :stroke-dashoffset="pomodoro.active ? ringDashOffset : RING_CIRCUMFERENCE * 0.75"
+              />
+            </svg>
 
-          <!-- Quick Action Buttons -->
+            <div class="pomo-ring__center">
+              <div class="pomo-ring__clock">{{ centerClockDisplay }}</div>
+              <div class="pomo-ring__phase">{{ phaseSubText }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Focus Mini-Goal Input -->
+        <div class="pomo-goal-field">
+          <label class="pomo-goal-field__label" for="pomo-focus-goal-input">
+            {{ t('pomo.focusGoalLabel') }}
+          </label>
+          <input
+            id="pomo-focus-goal-input"
+            v-model="focusGoalModel"
+            class="pomo-goal-field__input"
+            type="text"
+            maxlength="120"
+            :placeholder="t('pomo.focusGoalPlaceholder')"
+            @keydown.stop
+          />
+        </div>
+
+        <!-- Quick Duration Preset Chips (15m / 25m / 45m / 60m) -->
+        <div class="pomo-presets-block">
+          <span class="pomo-section-label">{{ t('pomo.presetsLabel') }}</span>
+          <div class="pomo-chips-row">
+            <button
+              v-for="m in quickPresets"
+              :key="m"
+              type="button"
+              class="pomo-chip"
+              :class="{ 'is-active': Math.round(customMin) === m }"
+              @click="selectPresetChip(m)"
+            >
+              {{ t('pomo.minutesUnit', { n: m }) }}
+            </button>
+          </div>
+        </div>
+
+        <!-- MODE A: ACTIVE CONTROLS -->
+        <section v-if="pomodoro.active" class="pomo-active-controls">
           <div class="pomo-action-row">
             <button
               class="pomo-act-btn pomo-act-btn--main"
               :class="{ 'is-paused': pomodoro.isPaused }"
+              type="button"
               @click="pomodoro.togglePause"
             >
-              <span class="pomo-act-btn__icon">{{ pomodoro.isPaused ? '▶' : '⏸' }}</span>
-              <span>{{ pomodoro.isPaused ? '继续专注' : '暂停' }}</span>
+              <svg v-if="pomodoro.isPaused" class="pomo-act-btn__icon" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              <svg v-else class="pomo-act-btn__icon" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
+              <span>{{ pomodoro.isPaused ? t('pomo.resumeFocus') : t('pomo.pause') }}</span>
             </button>
-            <button class="pomo-act-btn" @click="addFiveMinutes" title="给当前会话增加 5 分钟">
-              <span>+5 分钟</span>
+            <button class="pomo-act-btn" type="button" :title="t('pomo.addFiveTitle')" @click="addFiveMinutes">
+              <span>{{ t('pomo.addFiveShort') }}</span>
             </button>
-            <button class="pomo-act-btn pomo-act-btn--danger" @click="pomodoro.stop" title="结束专注">
-              <span>结束</span>
+            <button class="pomo-act-btn pomo-act-btn--danger" type="button" :title="t('pomo.endFocus')" @click="pomodoro.stop">
+              <span>{{ t('pomo.endShort') }}</span>
             </button>
           </div>
         </section>
 
-        <!-- MODE B: SETUP & PRESET SELECTION -->
-        <section v-else class="pomo-setup-view">
-          <!-- Preset Cards -->
-          <div class="pomo-presets-grid">
-            <button
-              v-for="p in presets"
-              :key="p.min"
-              class="pomo-preset-card"
-              @click="startWith(p.min)"
-            >
-              <div class="pomo-preset-card__left">
-                <span class="pomo-preset-card__icon">{{ p.icon }}</span>
-                <div class="pomo-preset-card__info">
-                  <span class="pomo-preset-card__title">{{ p.title }}</span>
-                  <span class="pomo-preset-card__desc">{{ p.desc }}</span>
-                </div>
-              </div>
-              <span class="pomo-preset-card__badge">开始</span>
+        <!-- MODE B: SETUP CONTROLS -->
+        <section v-else class="pomo-setup-controls">
+          <div class="pomo-custom-row">
+            <div class="pomo-stepper">
+              <button class="pomo-stepper__btn" type="button" :title="t('pomo.decrease5')" @click="adjustCustom(-5)">−</button>
+              <input
+                v-model.number="customMin"
+                type="number"
+                min="1"
+                max="300"
+                class="pomo-stepper__input"
+                :aria-label="t('pomo.customMinutesAria')"
+              />
+              <span class="pomo-stepper__unit">{{ t('pomodoro.minShort') }}</span>
+              <button class="pomo-stepper__btn" type="button" :title="t('pomo.increase5')" @click="adjustCustom(5)">+</button>
+            </div>
+
+            <button class="pomo-start-custom-btn" type="button" @click="startCustom">
+              <span>{{ t('pomo.startFocus') }}</span>
             </button>
           </div>
 
-          <!-- Custom Time Input & Quick Stepper -->
-          <div class="pomo-custom-section">
-            <div class="pomo-custom-row">
-              <div class="pomo-stepper">
-                <button class="pomo-stepper__btn" @click="adjustCustom(-5)" title="减少 5 分钟">-</button>
-                <input
-                  type="number"
-                  min="1"
-                  max="300"
-                  v-model.number="customMin"
-                  class="pomo-stepper__input"
-                  aria-label="自定义专注分钟数"
-                />
-                <span class="pomo-stepper__unit">分钟</span>
-                <button class="pomo-stepper__btn" @click="adjustCustom(5)" title="增加 5 分钟">+</button>
-              </div>
-
-              <button class="pomo-start-custom-btn" @click="startCustom">
-                <span>开始专注</span>
-              </button>
-            </div>
-
-            <!-- Quick Duration Chips -->
-            <div class="pomo-chips-row">
-              <button
-                v-for="c in quickChips"
-                :key="c"
-                class="pomo-chip"
-                :class="{ 'is-active': customMin === c }"
-                @click="setQuickChip(c)"
-              >
-                {{ c }}m
-              </button>
-            </div>
-          </div>
-
-          <!-- Toggles & Options -->
           <div class="pomo-options">
             <label class="pomo-switch-row">
-              <input type="checkbox" v-model="autoBreak" class="pomo-checkbox" />
-              <span class="pomo-switch-label">专注结束后自动休息 5 分钟</span>
+              <input v-model="autoBreak" type="checkbox" class="pomo-checkbox" />
+              <span class="pomo-switch-label">{{ t('pomo.autoBreakLabel') }}</span>
             </label>
             <label class="pomo-switch-row">
-              <input type="checkbox" v-model="notify" class="pomo-checkbox" />
-              <span class="pomo-switch-label">时间到时弹出系统桌面通知</span>
+              <input v-model="notify" type="checkbox" class="pomo-checkbox" />
+              <span class="pomo-switch-label">{{ t('pomo.notifyLabel') }}</span>
             </label>
           </div>
         </section>
@@ -444,38 +567,30 @@ onBeforeUnmount(() => {
 <style scoped>
 .pomo-card {
   position: fixed;
-  width: 320px;
-  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  border-radius: 16px;
-  box-shadow: var(--glass-shadow-pop, 0 12px 36px rgba(0, 0, 0, 0.14)), 0 2px 8px rgba(0, 0, 0, 0.05);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  width: 252px;
+  max-width: calc(100vw - 16px);
+  background: var(--bg-elev, #ffffff);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(0, 0, 0, 0.05);
   z-index: 2100;
   user-select: none;
   overflow: hidden;
   color: var(--text, #1e293b);
-  transition: box-shadow 0.2s ease, border-color 0.2s ease;
-  animation: pomoCardIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.pomo-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 76px;
-  background: radial-gradient(280px 76px at 20% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 72%);
-  pointer-events: none;
-  z-index: 0;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
+  animation: pomoCardIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .pomo-card--dark {
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  background: var(--bg-elev, #161b22);
+  border-color: var(--border);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
 }
 
 @keyframes pomoCardIn {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(-6px);
+    transform: scale(0.97) translateY(-4px);
   }
   to {
     opacity: 1;
@@ -483,41 +598,32 @@ onBeforeUnmount(() => {
   }
 }
 
-/* Pinned border & glow */
 .pomo-card--pinned {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-  box-shadow:
-    0 16px 44px rgba(0, 0, 0, 0.14),
-    0 0 0 1.5px color-mix(in srgb, var(--accent) 24%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
 }
 
 .pomo-card--dark.pomo-card--pinned {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  box-shadow:
-    0 20px 52px rgba(0, 0, 0, 0.55),
-    0 0 0 1.5px color-mix(in srgb, var(--accent) 28%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
 }
 
 .pomo-card--dragging {
-  opacity: 0.95;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.24);
+  opacity: 0.96;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.22);
   cursor: grabbing !important;
 }
 
 .pomo-card--minimized {
-  width: 240px;
+  width: 224px;
+  border-radius: 10px;
 }
 
 /* Header & Drag Handle */
 .pomo-card__header {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
-  background: transparent;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
   cursor: grab;
 }
 
@@ -528,73 +634,68 @@ onBeforeUnmount(() => {
 .pomo-card__title-group {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
+  min-width: 0;
   pointer-events: none;
 }
 
 .pomo-card__grip {
   color: var(--text-muted, #94a3b8);
-  margin-right: 1px;
   display: flex;
   align-items: center;
-  opacity: 0.75;
+  opacity: 0.65;
 }
 
 .pomo-card__icon {
   color: var(--accent, #2563eb);
   flex-shrink: 0;
-}
-
-.pomo-card--dark .pomo-card__icon {
-  color: var(--accent, #60a5fa);
+  width: 13px;
+  height: 13px;
 }
 
 .pomo-card__title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text, #1e293b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .pomo-card__status-tag {
-  font-size: 10.5px;
-  padding: 1px 7px;
+  font-size: 10px;
+  padding: 1px 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
   font-weight: 600;
-}
-
-.pomo-card--dark .pomo-card__status-tag {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  flex-shrink: 0;
 }
 
 .pomo-card__status-tag.is-paused {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.12));
+  background: var(--bg-hover, rgba(128, 128, 128, 0.14));
   color: var(--text-muted, #64748b);
-  border-color: var(--border, rgba(128, 128, 128, 0.2));
 }
 
 .pomo-card__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .pomo-card__btn {
   background: transparent;
   border: none;
   color: var(--text-muted, #64748b);
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .pomo-card__btn:hover {
@@ -602,72 +703,65 @@ onBeforeUnmount(() => {
   color: var(--text, #1e293b);
 }
 
-/* Pin button */
 .pomo-card__btn--pin.is-pinned {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.pomo-card--dark .pomo-card__btn--pin.is-pinned {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .pomo-card__btn--close:hover {
-  background: rgba(239, 68, 68, 0.15);
+  background: rgba(239, 68, 68, 0.14);
   color: #ef4444;
 }
 
-/* Minimized Slim Body */
+/* Minimized Body */
 .pomo-card__min-body {
-  position: relative;
-  z-index: 1;
-  padding: 8px 12px;
+  padding: 6px 8px;
 }
 
 .pomo-card__min-controls {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
 }
 
 .pomo-card__min-time {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 700;
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
 }
 
-.pomo-card--dark .pomo-card__min-time {
-  color: var(--accent);
-}
-
 .pomo-card__min-text {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted, #64748b);
 }
 
 .pomo-card__min-btns {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .pomo-btn-mini {
-  background: var(--bg, rgba(128, 128, 128, 0.1));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 6px;
-  padding: 2px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 24px;
+  background: var(--bg, rgba(128, 128, 128, 0.08));
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 6px;
   font-size: 11px;
-  color: var(--text, #1e293b);
+  color: var(--text);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 .pomo-btn-mini:hover {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.2));
-  border-color: var(--border-hover, var(--text-muted));
+  background: var(--bg-hover);
 }
 
 .pomo-btn-mini--primary {
@@ -677,272 +771,341 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.pomo-btn-mini--primary:hover {
-  filter: brightness(1.08);
-}
-
-/* Full Body Container */
+/* Full Body */
 .pomo-card__body {
-  position: relative;
-  z-index: 1;
-  padding: 12px 14px 14px;
-}
-
-/* Mode A: Active Dashboard */
-.pomo-active-view {
+  padding: 8px 10px 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 4px 0 2px;
+  gap: 7px;
 }
 
-.pomo-timer-display {
+/* Hero SVG Circular Progress Ring */
+.pomo-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.pomo-hero__meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.pomo-sessions-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.pomo-sessions-badge__dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.pomo-ring-wrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pomo-ring-svg {
+  transform: rotate(-90deg);
+}
+
+.pomo-ring__track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--border, rgba(148, 163, 184, 0.28)) 90%, transparent);
+}
+
+.pomo-card--dark .pomo-ring__track {
+  stroke: rgba(255, 255, 255, 0.1);
+}
+
+.pomo-ring__arc {
+  fill: none;
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.4s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.pomo-ring__arc.is-break {
+  stroke: #10b981;
+}
+
+.pomo-ring__arc.is-idle {
+  opacity: 0.28;
+}
+
+.pomo-ring__center {
+  position: absolute;
+  inset: 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
-  padding: 10px 0 4px;
+  gap: 2px;
+  pointer-events: none;
 }
 
-.pomo-timer-clock {
-  font-size: 42px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+.pomo-ring__clock {
+  font-size: 19px;
+  font-weight: 750;
+  letter-spacing: 0.01em;
   line-height: 1;
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
+  color: var(--text, #0f172a);
+}
+
+.pomo-card--active .pomo-ring__clock {
   color: var(--accent);
 }
 
-.pomo-card--dark .pomo-timer-clock {
+.pomo-card--dark .pomo-ring__clock {
+  color: #f8fafc;
+}
+
+.pomo-card--dark.pomo-card--active .pomo-ring__clock {
   color: var(--accent);
-  text-shadow: 0 0 24px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
-.pomo-card--break .pomo-timer-clock {
-  color: #0284c7;
+.pomo-card--break .pomo-ring__clock {
+  color: #10b981;
 }
 
-.pomo-card--dark.pomo-card--break .pomo-timer-clock {
-  color: #38bdf8;
-  text-shadow: 0 0 24px rgba(56, 189, 248, 0.35);
+.pomo-ring__phase {
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: var(--text-muted, #64748b);
+  max-width: 66px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.pomo-timer-sub {
-  margin-top: 8px;
-  font-size: 12px;
+/* Focus Mini-Goal Input */
+.pomo-goal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pomo-goal-field__label,
+.pomo-section-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-muted, #64748b);
 }
 
-.pomo-progress-track {
-  height: 6px;
-  background: var(--border, rgba(128, 128, 128, 0.16));
-  border-radius: 999px;
-  overflow: hidden;
-  margin: 4px 0;
+.pomo-goal-field__input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg, #ffffff);
+  color: var(--text, #0f172a);
+  font-size: 11.5px;
+  outline: none;
+  user-select: text;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.pomo-progress-bar {
-  height: 100%;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, #ffffff), var(--accent));
-  border-radius: 999px;
-  transition: width 0.3s ease;
+.pomo-goal-field__input::placeholder {
+  color: var(--text-muted, #94a3b8);
+  opacity: 0.78;
 }
 
-.pomo-card--break .pomo-progress-bar {
-  background: linear-gradient(90deg, #38bdf8, #0284c7);
+.pomo-goal-field__input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.pomo-card--dark .pomo-goal-field__input {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #f1f5f9;
+}
+
+/* Quick Preset Chips */
+.pomo-presets-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pomo-chips-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.pomo-chip {
+  background: var(--bg, #ffffff);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+
+.pomo-chip:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--bg-hover);
+}
+
+.pomo-chip.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pomo-card--dark .pomo-chip {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+.pomo-card--dark .pomo-chip.is-active {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Active Controls */
+.pomo-active-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .pomo-action-row {
   display: grid;
-  grid-template-columns: 1.6fr 1fr 1fr;
-  gap: 6px;
-  margin-top: 4px;
+  grid-template-columns: 1.5fr 1fr 0.9fr;
+  gap: 5px;
 }
 
 .pomo-act-btn {
   background: var(--bg, #ffffff);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 9px;
-  padding: 8px 10px;
-  font-size: 12px;
-  color: var(--text, #1e293b);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 6px;
+  font-size: 11.5px;
+  color: var(--text);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
   font-weight: 500;
-  transition: all 0.15s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .pomo-act-btn:hover {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.12));
-  border-color: var(--border-hover, var(--text-muted));
+  background: var(--bg-hover);
 }
 
 .pomo-act-btn--main {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg, #ffffff);
-  font-weight: 700;
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 28%, transparent);
+  font-weight: 600;
 }
 
 .pomo-act-btn--main:hover {
-  filter: brightness(1.08);
+  background: var(--accent);
+  filter: brightness(1.06);
 }
 
 .pomo-act-btn--main.is-paused {
-  background: #16a34a;
-  border-color: #16a34a;
+  background: #10b981;
+  border-color: #10b981;
   color: #ffffff;
 }
 
 .pomo-act-btn--danger:hover {
-  background: rgba(239, 68, 68, 0.15);
-  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.36);
   color: #ef4444;
 }
 
-/* Mode B: Setup & Presets */
-.pomo-setup-view {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.pomo-presets-grid {
+/* Setup Controls */
+.pomo-setup-controls {
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
-.pomo-preset-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--bg, #ffffff);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 11px;
-  padding: 9px 12px;
-  cursor: pointer;
-  text-align: left;
-  transition: all 0.15s ease;
-}
-
-.pomo-preset-card:hover {
-  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 14%, transparent);
-  transform: translateY(-1px);
-}
-
-.pomo-preset-card__left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.pomo-preset-card__icon {
-  font-size: 15px;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--bg-elev, rgba(128, 128, 128, 0.08));
-}
-
-.pomo-preset-card__info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.pomo-preset-card__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text, #1e293b);
-}
-
-.pomo-preset-card__desc {
-  font-size: 11px;
-  color: var(--text-muted, #64748b);
-}
-
-.pomo-preset-card__badge {
-  font-size: 11px;
-  padding: 3px 8px;
-  background: var(--bg-elev, rgba(128, 128, 128, 0.1));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 5px;
-  color: var(--text, #1e293b);
-  font-weight: 500;
-  transition: all 0.15s;
-}
-
-.pomo-preset-card:hover .pomo-preset-card__badge {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg, #ffffff);
-  font-weight: 700;
-}
-
-/* Custom Time Section */
-.pomo-custom-section {
-  background: var(--bg, #ffffff);
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
-  border-radius: 11px;
-  padding: 9px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .pomo-custom-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .pomo-stepper {
   display: flex;
   align-items: center;
-  background: var(--bg-elev, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.2));
-  border-radius: 8px;
+  background: var(--bg, #ffffff);
+  border: 1px solid var(--border);
+  border-radius: 7px;
   overflow: hidden;
   flex: 1;
+}
+
+.pomo-card--dark .pomo-stepper {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .pomo-stepper__btn {
   background: transparent;
   border: none;
-  color: var(--text, #1e293b);
-  width: 28px;
-  height: 28px;
+  color: var(--text);
+  width: 24px;
+  height: 26px;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 15px;
-  font-weight: 700;
-  transition: all 0.15s;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .pomo-stepper__btn:hover {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.15));
+  background: var(--bg-hover);
   color: var(--accent);
 }
 
 .pomo-stepper__input {
-  width: 38px;
+  width: 32px;
   border: none;
   background: transparent;
-  color: var(--text, #1e293b);
+  color: var(--text);
   text-align: center;
-  font-size: 13.5px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   outline: none;
   -moz-appearance: textfield;
@@ -955,108 +1118,55 @@ onBeforeUnmount(() => {
 }
 
 .pomo-stepper__unit {
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--text-muted, #64748b);
-  margin-right: 6px;
+  margin-right: 3px;
 }
 
 .pomo-start-custom-btn {
   background: var(--accent);
   border: none;
-  border-radius: 8px;
-  padding: 6px 14px;
+  border-radius: 7px;
+  padding: 0 11px;
+  height: 28px;
   color: var(--accent-fg, #ffffff);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 28%, transparent);
-  transition: all 0.15s ease;
+  white-space: nowrap;
+  transition: filter 0.12s ease;
 }
 
 .pomo-start-custom-btn:hover {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-}
-
-.pomo-chips-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.pomo-chip {
-  background: var(--bg-elev, rgba(128, 128, 128, 0.06));
-  border: 1px solid var(--border, rgba(128, 128, 128, 0.16));
-  border-radius: 999px;
-  padding: 3px 0;
-  font-size: 11px;
-  color: var(--text-muted, #64748b);
-  cursor: pointer;
-  flex: 1;
-  text-align: center;
-  transition: all 0.12s;
-  font-weight: 500;
-}
-
-.pomo-chip:hover {
-  background: var(--bg-hover, rgba(128, 128, 128, 0.14));
-  color: var(--text, #1e293b);
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
-}
-
-.pomo-chip.is-active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.pomo-card--dark .pomo-chip.is-active {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  border-color: var(--accent);
-  color: var(--accent);
+  filter: brightness(1.07);
 }
 
 /* Switches & Options */
 .pomo-options {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 4px 2px;
-  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.12));
-  padding-top: 8px;
+  gap: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
 }
 
 .pomo-switch-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   cursor: pointer;
 }
 
 .pomo-checkbox {
   accent-color: var(--accent);
-  width: 15px;
-  height: 15px;
+  width: 12.5px;
+  height: 12.5px;
   margin: 0;
   cursor: pointer;
 }
 
 .pomo-switch-label {
-  font-size: 12px;
-  color: var(--text, #1e293b);
-}
-
-/* Footer Hint */
-.pomo-footer-hint {
-  border-top: 1px solid var(--border, rgba(128, 128, 128, 0.12));
-  padding-top: 6px;
-  text-align: center;
-}
-
-.pomo-kbd-hint {
   font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-muted, #64748b);
 }
 </style>

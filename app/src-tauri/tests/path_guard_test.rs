@@ -124,6 +124,11 @@ fn rejects_symlinks_that_point_outside_the_root() {
     // The link itself resolves to `outside`, which is not authorized.
     assert!(!path_guard::is_authorized(&as_str(&link)));
     assert!(!path_guard::is_authorized(&as_str(&link.join("secret.md"))));
+    // A non-existent child followed by `..` through the symlink must STILL
+    // canonicalize `link` -> `outside` instead of falling back to lexical reduction.
+    assert!(!path_guard::is_authorized(&as_str(
+        &link.join("nonexistent").join("..").join("secret.md")
+    )));
     // And a legitimate path *inside* the root still passes.
     assert!(path_guard::is_authorized(&as_str(&root.join("ok.md"))));
 }

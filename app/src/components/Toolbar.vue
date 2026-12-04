@@ -6,6 +6,7 @@ import PomodoroPopover from './PomodoroPopover.vue';
 import { useTabsStore } from '../stores/tabs';
 import { useSettingsStore } from '../stores/settings';
 import { useTilesStore } from '../stores/tiles';
+import { useWorkspaceStore } from '../stores/workspace';
 import { getPlainSelection } from '../lib/plain-selection';
 import { useFiles } from '../composables/useFiles';
 import { useViewport } from '../composables/useViewport';
@@ -18,10 +19,11 @@ import { pickFile } from '../lib/user-pick';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { openPathExternal, setMaxButtonRect } from '../lib/commands';
-import { forceWinChromePreview, isIOS, isMacOS, isWindowsDesktop } from '../lib/platform';
+import { forceWinChromePreview, isAndroid, isIOS, isMacOS, isWindowsDesktop } from '../lib/platform';
 import { EditorView } from '@codemirror/view';
 import { openPipFocusTimer } from '../lib/pip-window';
 import { themeLabels, allThemeLabels, isDarkTheme as checkIsDarkTheme, isValidTheme } from '../lib/themes';
+import { NOTE_TEMPLATES } from '../lib/note-templates';
 import { useThemesStore, resolveThemeTone } from '../stores/themes';
 import type { Theme } from '../types';
 
@@ -30,7 +32,11 @@ const MobileActionSheet = defineAsyncComponent(() => import('./MobileActionSheet
 
 const { t } = useI18n();
 
-defineProps<{ mobileSaving?: boolean }>();
+const props = defineProps<{
+  mobileSaving?: boolean;
+  overlayLayout?: boolean;
+  drawerOpen?: boolean;
+}>();
 
 const emit = defineEmits<{
   (e: 'save'): void;
@@ -45,6 +51,7 @@ const tabs = useTabsStore();
 const settings = useSettingsStore();
 const themesStore = useThemesStore();
 const tiles = useTilesStore();
+const workspace = useWorkspaceStore();
 const files = useFiles();
 const exporter = useExport();
 const toasts = useToastsStore();
@@ -53,6 +60,31 @@ const isZh = computed(() => settings.language?.startsWith('zh') ?? true);
 const isDarkTheme = computed(() => checkIsDarkTheme(settings.theme));
 
 const { isNarrow } = useViewport();
+const isOverlay = computed(() => props.overlayLayout ?? isNarrow.value);
+const isSidebarBtnActive = computed(() =>
+  isOverlay.value ? Boolean(props.drawerOpen) : settings.showFileTree,
+);
+
+function onToggleSidebarBtn() {
+  if (isOverlay.value) {
+    if (props.drawerOpen) {
+      window.dispatchEvent(new CustomEvent('solomd:close-drawer'));
+    } else {
+      window.dispatchEvent(new CustomEvent('solomd:open-left-drawer'));
+    }
+    return;
+  }
+  settings.toggleLeftSidebar();
+}
+
+const isActiveDocStarred = computed(() => workspace.isStarred(tabs.activeTab?.filePath));
+
+function toggleActiveDocStar() {
+  const filePath = tabs.activeTab?.filePath;
+  if (!filePath) return;
+  const starred = workspace.toggleStar(filePath);
+  toasts.info(starred ? t('explorer.starredToast') : t('explorer.unstarredToast'));
+}
 
 const macChord = isMacOS();
 function tip(labelKey: string, actionId: string): string {
@@ -84,8 +116,7 @@ function onMobileExport(type: 'image' | 'pdf' | 'docx' | 'html') {
 }
 
 function onMobileOutline() {
-  if (!settings.showFileTree) settings.toggleFileTree();
-  settings.setLeftSidebarTab('outline');
+  window.dispatchEvent(new CustomEvent('solomd:open-mobile-outline'));
 }
 
 const isMarkdown = computed(() => tabs.activeTab?.language === 'markdown');
@@ -246,7 +277,7 @@ async function onOpenExternal() {
     toasts.warning(t('toast.openExternalNoFile'));
     return;
   }
-  if (isIOS()) {
+  if (isIOS() || isAndroid()) {
     const tab = tabs.activeTab;
     const fileName = path.split(/[\\/]/).pop() ?? 'note.md';
     const content = tab?.content ?? '';
@@ -410,15 +441,18 @@ const submenuStyle = computed<Record<string, string | number> | undefined>(() =>
   };
 });
 
-// ── Triple Mode Switcher (Edit vs Reading vs Source) ─────────────────────
+// ── Mode Switcher (Edit / Reading / Source + Desktop Split) ──────────────
 const isEditing = computed(() => (settings.viewMode === 'liveEdit' || settings.viewMode === 'edit') && settings.livePreview);
 const isReading = computed(() => settings.viewMode === 'reading');
 const isSource = computed(() => (settings.viewMode === 'edit' && !settings.livePreview) || (settings.viewMode as any) === 'source');
+const isSplit = computed(() => settings.viewMode === 'split');
+const isEditBtnActive = computed(() => isEditing.value || (isNarrow.value && isSplit.value));
 
 const segmentedControlRef = ref<HTMLElement | null>(null);
 const editBtnRef = ref<HTMLElement | null>(null);
 const readingBtnRef = ref<HTMLElement | null>(null);
 const sourceBtnRef = ref<HTMLElement | null>(null);
+const splitBtnRef = ref<HTMLElement | null>(null);
 
 const indicatorReady = ref(false);
 const indicatorStretching = ref(false);
@@ -437,7 +471,9 @@ const indicatorStyle = computed(() => {
 function updateIndicator(animate = true) {
   if (!segmentedControlRef.value) return;
   let targetBtn: HTMLElement | null = null;
-  if (isEditing.value) {
+  if (isSplit.value) {
+    targetBtn = isNarrow.value ? editBtnRef.value : splitBtnRef.value;
+  } else if (isEditing.value) {
     targetBtn = editBtnRef.value;
   } else if (isReading.value) {
     targetBtn = readingBtnRef.value;
@@ -475,7 +511,7 @@ function updateIndicator(animate = true) {
 }
 
 watch(
-  [isEditing, isReading, isSource, () => settings.viewMode, () => settings.livePreview],
+  [isEditing, isReading, isSource, isSplit, isNarrow, () => settings.viewMode, () => settings.livePreview],
   () => {
     nextTick(() => {
       updateIndicator(true);
@@ -516,6 +552,10 @@ function onSelectReadingMode() {
 
 function onSelectSourceMode() {
   settings.setTripleMode('source');
+}
+
+function onSelectSplitMode() {
+  settings.toggleSplitView();
 }
 
 function toggleDayNight() {
@@ -689,10 +729,20 @@ const menubarMenus = computed<Record<MenubarName, MenubarEntry[]>>(() => {
     file: [
       { id: 'file.new', label: m('newMd'), shortcut: shortcutLabel('file.new', settings.keybindings, macChord) || 'Ctrl+N' },
       { id: 'file.newText', label: m('newText'), shortcut: shortcutLabel('file.newText', settings.keybindings, macChord) || 'Ctrl+Alt+N' },
+      { id: 'daily.openToday', label: `📅 ${t('explorer.dailyToday')}`, shortcut: shortcutLabel('daily.openToday', settings.keybindings, macChord) },
+      {
+        id: 'note.fromTemplate',
+        label: `📄 ${t('explorer.newFromTemplate')}`,
+        children: NOTE_TEMPLATES.map((tpl) => ({
+          id: `note.fromTemplate:${tpl.id}`,
+          label: `${tpl.icon} ${t(tpl.labelKey)}`,
+        })),
+      },
       { sep: true },
       { id: 'file.open', label: m('openFile'), shortcut: shortcutLabel('file.open', settings.keybindings, macChord) || 'Ctrl+O' },
       { id: 'file.openFolder', label: m('openFolder') },
       { id: 'file.import', label: m('importDocs'), shortcut: shortcutLabel('file.import', settings.keybindings, macChord) || 'Ctrl+Alt+O' },
+      { id: 'tabs.reopenClosed', label: t('tabs.reopenClosed') },
       { sep: true },
       { id: 'file.save', label: m('save'), shortcut: shortcutLabel('file.save', settings.keybindings, macChord) || 'Ctrl+S' },
       { id: 'file.saveAs', label: m('saveAs'), shortcut: shortcutLabel('file.saveAs', settings.keybindings, macChord) || 'Ctrl+Shift+S' },
@@ -775,6 +825,9 @@ const menubarMenus = computed<Record<MenubarName, MenubarEntry[]>>(() => {
       { id: 'format.italic', label: m('italic'), shortcut: shortcutLabel('format.italic', settings.keybindings, macChord) || 'Ctrl+I' },
       { id: 'format.underline', label: m('underline'), shortcut: shortcutLabel('format.underline', settings.keybindings, macChord) || 'Ctrl+U' },
       { id: 'format.strikethrough', label: m('strikethrough'), shortcut: shortcutLabel('format.strikethrough', settings.keybindings, macChord) || 'Alt+Shift+5' },
+      { id: 'format.highlight', label: `==${t('bubble.highlight')}==` },
+      { id: 'format.callout', label: t('bubble.callout') },
+      { id: 'format.cjkSpacing', label: t('bubble.cjkSpace') },
       { id: 'format.code', label: m('inlineCode'), shortcut: shortcutLabel('format.code', settings.keybindings, macChord) || 'Ctrl+`' },
       { id: 'format.math', label: m('inlineMath'), shortcut: shortcutLabel('format.inlineMath', settings.keybindings, macChord) || 'Ctrl+Shift+M' },
       { sep: true },
@@ -1008,8 +1061,8 @@ onBeforeUnmount(() => {
     <div class="toolbar__left" data-no-drag>
       <button
         class="icon-btn toolbar__sidebar-btn"
-        :class="{ active: settings.showFileTree }"
-        @click="settings.toggleLeftSidebar()"
+        :class="{ active: isSidebarBtnActive }"
+        @click="onToggleSidebarBtn"
         :title="tip('toolbar.fileTreeTooltip', 'view.toggleSidebar')"
       >
         <Icon name="sidebar" :size="15" />
@@ -1086,11 +1139,11 @@ onBeforeUnmount(() => {
 
     <!-- Center Section: Mode Switcher Capsule + Active Document Title -->
     <div class="toolbar__center" data-tauri-drag-region>
-      <!-- Top Bar Triple Mode Switcher: [ 编辑 | 阅读 | 源码 ] -->
+      <!-- Top Bar Mode Switcher: Edit / Read / Source (+ Split on desktop) -->
       <div
         v-if="isMarkdown"
         ref="segmentedControlRef"
-        class="segmented-control"
+        class="segmented-control mode-segmented-control"
         :class="{ 'is-initialized': indicatorReady }"
         data-no-drag
       >
@@ -1105,7 +1158,7 @@ onBeforeUnmount(() => {
         <button
           ref="editBtnRef"
           class="segmented-btn"
-          :class="{ 'is-active': isEditing }"
+          :class="{ 'is-active': isEditBtnActive }"
           @click="onSelectEditMode"
           :title="t('menubar.editMode')"
         >
@@ -1141,7 +1194,28 @@ onBeforeUnmount(() => {
           </svg>
           <span class="segmented-text">{{ t('toolbar.source') }}</span>
         </button>
+        <button
+          v-if="!isNarrow"
+          ref="splitBtnRef"
+          class="segmented-btn"
+          :class="{ 'is-active': isSplit }"
+          @click="onSelectSplitMode"
+          :title="t('menubar.splitMode')"
+        >
+          <svg class="segmented-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="12" y1="4" x2="12" y2="20" />
+          </svg>
+          <span class="segmented-text">{{ t('toolbar.split') }}</span>
+        </button>
       </div>
+
+      <span
+        v-if="isNarrow && isDirty"
+        class="toolbar__mobile-dirty-dot"
+        :title="t('toolbar.unsavedChanges')"
+        :aria-label="t('toolbar.unsavedChanges')"
+      />
 
       <div class="toolbar__doc-info" data-tauri-drag-region>
         <span
@@ -1151,13 +1225,61 @@ onBeforeUnmount(() => {
         <span
           v-if="isDirty"
           class="toolbar__dirty-dot"
-          title="Unsaved changes"
+          :title="t('toolbar.unsavedChanges')"
+          :aria-label="t('toolbar.unsavedChanges')"
         >●</span>
+        <button
+          v-if="tabs.activeTab?.filePath"
+          type="button"
+          class="toolbar__star-btn"
+          :class="{ 'is-starred': isActiveDocStarred }"
+          data-no-drag
+          :title="isActiveDocStarred ? t('explorer.unstar') : t('explorer.star')"
+          :aria-label="isActiveDocStarred ? t('explorer.unstar') : t('explorer.star')"
+          :aria-pressed="isActiveDocStarred"
+          @click.stop="toggleActiveDocStar"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            :fill="isActiveDocStarred ? 'currentColor' : 'none'"
+            stroke="currentColor"
+            stroke-width="1.9"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+          </svg>
+        </button>
       </div>
     </div>
 
     <!-- Right Section: Highlighting Killer Features & Window Controls -->
     <div class="toolbar__right" data-no-drag>
+      <!-- Desktop Quick Actions: Vault Search & Command Palette -->
+      <div v-if="!isNarrow" class="toolbar__quick-group">
+        <button
+          class="toolbar__quick-btn"
+          type="button"
+          @click="emit('open-search')"
+          :title="tip('toolbar.searchTooltip', 'search.global')"
+          :aria-label="t('toolbar.search')"
+        >
+          <Icon name="search" :size="13" />
+        </button>
+        <button
+          class="toolbar__quick-btn"
+          type="button"
+          @click="emit('open-palette')"
+          :title="tip('toolbar.paletteTooltip', 'palette.open')"
+          :aria-label="t('toolbar.commandPalette')"
+        >
+          <Icon name="palette" :size="13" />
+        </button>
+      </div>
+
       <!-- 1. [猫步 AI 助手] -->
       <button
         class="killer-capsule killer-capsule--ai"
@@ -1426,8 +1548,8 @@ onBeforeUnmount(() => {
 .segmented-indicator {
   position: absolute;
   top: 2px;
+  bottom: 2px;
   left: 0;
-  height: 23px;
   background: transparent;
   pointer-events: none;
   z-index: 1;
@@ -1549,6 +1671,52 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   animation: toolbarDirtyBreath 2.2s ease-in-out infinite;
 }
+.toolbar__star-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint, var(--text-muted));
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.72;
+  transition: color 0.15s ease, background-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
+}
+.toolbar__star-btn:hover {
+  opacity: 1;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.toolbar__star-btn.is-starred {
+  opacity: 1;
+  color: var(--accent);
+}
+.toolbar__star-btn.is-starred:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.toolbar__star-btn:active {
+  transform: scale(0.9);
+}
+.toolbar__star-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.toolbar__mobile-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #f59e0b);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #f59e0b) 22%, transparent);
+  flex-shrink: 0;
+  animation: toolbarDirtyBreath 2.2s ease-in-out infinite;
+}
 @keyframes toolbarDirtyBreath {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.62; transform: scale(0.86); }
@@ -1559,6 +1727,49 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
+}
+.toolbar__quick-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-hover) 58%, transparent);
+  border: 1px solid var(--glass-border, var(--border));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.toolbar__quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.2s ease,
+    transform 0.14s var(--ease-spring, ease);
+}
+.toolbar__quick-btn:hover {
+  color: var(--accent);
+  background: var(--accent-soft, var(--bg-hover));
+  border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--accent) 32%, transparent);
+  transform: translateY(-0.5px);
+}
+.toolbar__quick-btn:active {
+  transform: scale(0.92);
+}
+.toolbar__quick-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 .killer-capsule {
   display: inline-flex;
@@ -1810,9 +2021,25 @@ onBeforeUnmount(() => {
   transform: translateY(-5px) scale(0.96);
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1120px) {
   .toolbar__doc-info {
     display: none;
+  }
+  .toolbar__center {
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 1060px) {
+  .menubar__btn {
+    padding: 0 6px;
+  }
+  .killer-capsule {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .toolbar__right {
+    gap: 4px;
   }
 }
 
@@ -1821,16 +2048,23 @@ onBeforeUnmount(() => {
     display: none;
   }
   .killer-capsule {
-    padding: 0 6px;
+    padding: 0 7px;
   }
 }
 
 @media (max-width: 820px) {
-  .segmented-text {
+  .segmented-icon {
     display: none;
   }
+  .segmented-text {
+    display: inline;
+  }
   .segmented-btn {
-    padding: 2px 6px;
+    padding: 0 8px;
+    gap: 0;
+    min-height: 26px;
+    height: 26px;
+    font-size: 11.5px;
   }
 }
 
@@ -1845,13 +2079,29 @@ onBeforeUnmount(() => {
   .toolbar__center {
     flex: 1;
     display: flex;
+    align-items: center;
     justify-content: center;
+    gap: 6px;
   }
   .toolbar__right {
     gap: 4px;
   }
+  .segmented-icon {
+    display: none;
+  }
+  .segmented-text {
+    display: inline;
+  }
+  .segmented-btn {
+    padding: 0 9px;
+    gap: 0;
+    min-height: 28px;
+    height: 28px;
+    font-size: 11.5px;
+  }
   /* On mobile, brand logo, shortcuts, AI and settings are accessible via bottom dock & more menu */
   .toolbar__brand-btn,
+  .toolbar__quick-group,
   .killer-capsule--shortcuts,
   .killer-capsule--ai,
   .killer-capsule--settings {
@@ -1859,6 +2109,68 @@ onBeforeUnmount(() => {
   }
   .win-controls {
     display: none;
+  }
+}
+
+@media (max-width: 390px) {
+  .segmented-btn {
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+}
+</style>
+
+<style>
+/* Synchronize mobile landscape (e.g. 844x390, pointer: coarse) with portrait phone layout */
+:root.narrow-viewport .toolbar {
+  padding: 0 8px;
+  justify-content: space-between;
+}
+:root.narrow-viewport .toolbar .toolbar__left {
+  gap: 4px;
+}
+:root.narrow-viewport .toolbar .toolbar__center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 4px;
+}
+:root.narrow-viewport .toolbar .toolbar__right {
+  gap: 4px;
+}
+:root.narrow-viewport .toolbar .toolbar__doc-info,
+:root.narrow-viewport .toolbar .toolbar__brand-btn,
+:root.narrow-viewport .toolbar .toolbar__quick-group,
+:root.narrow-viewport .toolbar .killer-capsule--shortcuts,
+:root.narrow-viewport .toolbar .killer-capsule--ai,
+:root.narrow-viewport .toolbar .killer-capsule--settings,
+:root.narrow-viewport .toolbar .win-controls {
+  display: none !important;
+}
+:root.narrow-viewport .toolbar .killer-capsule__label {
+  display: none;
+}
+:root.narrow-viewport .toolbar .killer-capsule {
+  padding: 0 7px;
+}
+:root.narrow-viewport .toolbar .segmented-icon {
+  display: none;
+}
+:root.narrow-viewport .toolbar .segmented-text {
+  display: inline;
+}
+:root.narrow-viewport .toolbar .segmented-btn {
+  padding: 0 9px;
+  gap: 0;
+  min-height: 28px;
+  height: 28px;
+  font-size: 11.5px;
+}
+@media (max-width: 390px) {
+  :root.narrow-viewport .toolbar .segmented-btn {
+    padding: 0 7px;
   }
 }
 </style>

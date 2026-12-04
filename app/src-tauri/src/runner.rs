@@ -667,23 +667,98 @@ fn fit_main_window_once(win: &tauri::WebviewWindow) {
     let _ = win.set_focus();
 }
 
+const WINDOW_SIZE_V3_MARKER: &str = "window-size-v3.migrated";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FittedWindowRect {
+    pub width: i32,
+    pub height: i32,
+    pub x: i32,
+    pub y: i32,
+    pub size_changed: bool,
+    pub position_changed: bool,
+}
+
+/// Pure monitor-adaptive window layout solver used on startup.
+///
+/// Computes a comfortable, bounded window rectangle in logical pixels:
+/// - Targets a comfortable golden default of `1200×780` (scaling down smoothly
+///   to ~84% width × ~86% work-area height on smaller laptop displays, floored
+///   at `900×580`).
+/// - Resets to `(default_w, default_h)` and centers when:
+///   (a) one-time `window-size-v3` migration sees a cached oversized v2 window (`>1280` or `>820`),
+///   (b) an abnormally tiny window (`<900` or `<580`) appears on a large display (`>=1280×800`), or
+///   (c) an unmaximized window fills or exceeds the current monitor bounds.
+/// - Otherwise preserves the user's custom size (clamped to monitor bounds) and
+///   recenters only if any edge falls outside the current monitor work area.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_fitted_window_rect(
+    cur_w: i32,
+    cur_h: i32,
+    cur_x: i32,
+    cur_y: i32,
+    mon_w: i32,
+    mon_h: i32,
+    mon_x: i32,
+    mon_y: i32,
+    menu_bar_reserve: i32,
+    needs_v3_upgrade: bool,
+) -> FittedWindowRect {
+    const MIN_W: i32 = 900;
+    const MIN_H: i32 = 580;
+
+    let max_w = mon_w.max(MIN_W);
+    let max_h = (mon_h - menu_bar_reserve).max(MIN_H);
+
+    let default_w = ((mon_w as f64 * 0.84).round() as i32).clamp(MIN_W, 1200.min(max_w));
+    let default_h = ((max_h as f64 * 0.86).round() as i32).clamp(MIN_H, 780.min(max_h));
+
+    let is_legacy_v3_oversized = needs_v3_upgrade && (cur_w > 1280 || cur_h > 820);
+    let is_tiny_on_large_screen =
+        mon_w >= 1280 && mon_h >= 800 && (cur_w < MIN_W || cur_h < MIN_H);
+    let is_exceeding_monitor = cur_w > mon_w || cur_h > max_h;
+    let is_fullscreen_oversized = cur_w >= mon_w && cur_h >= max_h;
+    let should_reset_to_default = is_legacy_v3_oversized
+        || is_tiny_on_large_screen
+        || is_exceeding_monitor
+        || is_fullscreen_oversized;
+
+    let (new_w, new_h) = if should_reset_to_default {
+        (default_w, default_h)
+    } else {
+        (cur_w.clamp(MIN_W, max_w), cur_h.clamp(MIN_H, max_h))
+    };
+    let size_changed = new_w != cur_w || new_h != cur_h;
+
+    let position_invalid = cur_x < mon_x
+        || cur_x + new_w > mon_x + max_w
+        || cur_y < mon_y + menu_bar_reserve
+        || cur_y + new_h > mon_y + menu_bar_reserve + max_h;
+
+    let (new_x, new_y) = if should_reset_to_default || size_changed || position_invalid {
+        let centered_x = mon_x + (max_w - new_w) / 2;
+        let centered_y = mon_y + menu_bar_reserve + (max_h - new_h) / 2;
+        (centered_x, centered_y.max(mon_y + menu_bar_reserve))
+    } else {
+        (cur_x, cur_y)
+    };
+    let position_changed = new_x != cur_x || new_y != cur_y;
+
+    FittedWindowRect {
+        width: new_w,
+        height: new_h,
+        x: new_x,
+        y: new_y,
+        size_changed,
+        position_changed,
+    }
+}
+
 /// Re-fit the main window into its current monitor's work area before show.
 ///
-/// Two failure modes from `tauri-plugin-window-state` we have to defend
-/// against on every launch:
-/// 1. **Oversize restore** — a saved 2880×1740 from a 5K display, restored
-///    on a 1440p laptop, leaves the bottom edge off-screen.
-/// 2. **Out-of-bounds position** — saved coordinates from a now-disconnected
-///    secondary monitor, or a saved Y that tucks the title bar behind the
-///    macOS menu bar.
-///
-/// Behavior:
-/// - If size or position is still valid for the current monitor, the user's
-///   chosen layout is preserved (we don't fight intentional positioning).
-/// - If anything was out of bounds, the window is clamped to a sensible
-///   size and **recentered on the current monitor**. Centering > pinning to
-///   an edge: a left-edge-pinned window after a display change reads as
-///   "broken layout," whereas centered reads as "fresh start, sane state."
+/// Defends against oversize restores, disconnected secondary monitors, tiny
+/// legacy/corrupted restores, and performs a one-time `window-size-v3`
+/// migration for oversized non-maximized cached windows down to `1200×780`.
 ///
 /// 40px is reserved at the top of the work area for the macOS menu bar.
 fn clamp_window_to_monitor(win: &tauri::WebviewWindow) {
@@ -703,8 +778,6 @@ fn clamp_window_to_monitor(win: &tauri::WebviewWindow) {
     const MENU_BAR_RESERVE: i32 = 40;
     #[cfg(not(target_os = "macos"))]
     const MENU_BAR_RESERVE: i32 = 0;
-    const MIN_W: i32 = 480;
-    const MIN_H: i32 = 360;
 
     let Ok(Some(monitor)) = win.current_monitor() else { return; };
     let scale = monitor.scale_factor();
@@ -717,43 +790,64 @@ fn clamp_window_to_monitor(win: &tauri::WebviewWindow) {
     let cur_w = (outer.width as f64 / scale).round() as i32;
     let cur_h = (outer.height as f64 / scale).round() as i32;
 
-    let max_w = mon_w;
-    let max_h = mon_h - MENU_BAR_RESERVE;
-
-    // If an unmaximized window covers the entire monitor (almost always a
-    // leftover from fullscreen mode or a stale 1920x1080 restore), clamp it to
-    // a comfortable centered default (1200x800, or 85% of screen on smaller displays).
-    let is_fullscreen_oversized = cur_w >= mon_w && cur_h >= max_h;
-    let (new_w, new_h) = if is_fullscreen_oversized {
-        let def_w = 1200.min((mon_w as f64 * 0.85) as i32).max(MIN_W);
-        let def_h = 800.min((max_h as f64 * 0.85) as i32).max(MIN_H);
-        (def_w, def_h)
-    } else {
-        (cur_w.clamp(MIN_W, max_w), cur_h.clamp(MIN_H, max_h))
-    };
-    let size_clamped = new_w != cur_w || new_h != cur_h;
-
     let Ok(outer_pos) = win.outer_position() else { return; };
     let cur_x = (outer_pos.x as f64 / scale).round() as i32;
     let cur_y = (outer_pos.y as f64 / scale).round() as i32;
 
-    // Position is "off-monitor" if any edge of the window falls outside the
-    // current monitor's work area (top edge above the menu bar reserve, or
-    // any other edge past the monitor bounds for the post-clamp size).
-    let position_invalid = cur_x < mon_x
-        || cur_x + new_w > mon_x + mon_w
-        || cur_y < mon_y + MENU_BAR_RESERVE
-        || cur_y + new_h > mon_y + mon_h;
+    let v3_marker_path = win
+        .app_handle()
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join(WINDOW_SIZE_V3_MARKER));
+    let needs_v3_upgrade = v3_marker_path
+        .as_ref()
+        .map(|p| !p.exists())
+        .unwrap_or(false);
 
-    if size_clamped {
-        let _ = win.set_size(tauri::LogicalSize::new(new_w as u32, new_h as u32));
+    let fitted = compute_fitted_window_rect(
+        cur_w,
+        cur_h,
+        cur_x,
+        cur_y,
+        mon_w,
+        mon_h,
+        mon_x,
+        mon_y,
+        MENU_BAR_RESERVE,
+        needs_v3_upgrade,
+    );
+
+    if fitted.size_changed {
+        if let Err(e) = win.set_size(tauri::LogicalSize::new(
+            fitted.width as u32,
+            fitted.height as u32,
+        )) {
+            tracing::warn!("failed to resize main window during fit: {}", e);
+        }
     }
 
-    if size_clamped || position_invalid {
-        let new_x = mon_x + (mon_w - new_w) / 2;
-        let centered_y = mon_y + (mon_h - new_h) / 2;
-        let new_y = centered_y.max(mon_y + MENU_BAR_RESERVE);
-        let _ = win.set_position(tauri::LogicalPosition::new(new_x, new_y));
+    if fitted.position_changed {
+        if let Err(e) = win.set_position(tauri::LogicalPosition::new(fitted.x, fitted.y)) {
+            tracing::warn!("failed to reposition main window during fit: {}", e);
+        }
+    }
+
+    if needs_v3_upgrade {
+        if let Some(marker_path) = v3_marker_path {
+            if let Some(parent) = marker_path.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    tracing::warn!(
+                        "failed to create config dir for {}: {}",
+                        WINDOW_SIZE_V3_MARKER,
+                        e
+                    );
+                }
+            }
+            if let Err(e) = std::fs::write(&marker_path, b"v3\n") {
+                tracing::warn!("failed to write {}: {}", WINDOW_SIZE_V3_MARKER, e);
+            }
+        }
     }
 }
 
@@ -824,13 +918,13 @@ pub fn run_with(initial_file: Option<String>) {
             // frameless Windows build (decorations:false, unified title bar)
             // would get the native title bar resurrected by state saved from
             // a pre-4.12 decorated install. Decorations are config-owned.
-            // FULLSCREEN and MAXIMIZED must also never be restored across cold starts —
-            // restoring them traps users into an unprompted full screen / maximized boot.
+            // FULLSCREEN is also excluded so users aren't trapped in an
+            // unprompted fullscreen boot, while MAXIMIZED is preserved (and
+            // guarded by `clamp_window_to_monitor`'s early return).
             .with_state_flags(
                 tauri_plugin_window_state::StateFlags::all()
                     - tauri_plugin_window_state::StateFlags::DECORATIONS
-                    - tauri_plugin_window_state::StateFlags::FULLSCREEN
-                    - tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                    - tauri_plugin_window_state::StateFlags::FULLSCREEN,
             )
             // The quick-capture box is undecorated, fixed-size and always on
             // top by design; restoring a remembered geometry would hand it a
@@ -1144,7 +1238,10 @@ pub fn run_with(initial_file: Option<String>) {
             // a `schedule` recipe is due; harmless when no recipes are
             // loaded yet (the loop polls workspace state every minute
             // and recipes are loaded eagerly by `recipes_list`).
-            recipe_runner::spawn_cron_loop(app.handle().clone());
+            // Skipped in App Store builds (no AI / Agent / Recipe surface).
+            if !app_build::IS_APP_STORE {
+                recipe_runner::spawn_cron_loop(app.handle().clone());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1257,4 +1354,189 @@ pub fn run_with(initial_file: Option<String>) {
             _ => {}
         }
     });
+}
+
+// Keep `#[cfg(test)]` on the same line as `mod window_fit_tests`: the drift guard in
+// `tests/command_registration_test.rs::mounted_modules` treats lines starting with `mod `
+// in `runner.rs` as file-backed modules that must also be mounted in `lib.rs`.
+#[cfg(test)] mod window_fit_tests {
+    use super::{compute_fitted_window_rect, FittedWindowRect};
+
+    #[test]
+    fn fresh_install_1080p_keeps_new_default_1200x780() {
+        let rect = compute_fitted_window_rect(1200, 780, 360, 150, 1920, 1080, 0, 0, 0, true);
+        assert_eq!(
+            rect,
+            FittedWindowRect {
+                width: 1200,
+                height: 780,
+                x: 360,
+                y: 150,
+                size_changed: false,
+                position_changed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn legacy_v3_migration_1080p_shrinks_oversized_1440x900_and_centers() {
+        let rect = compute_fitted_window_rect(1440, 900, 100, 80, 1920, 1080, 0, 0, 0, true);
+        assert_eq!(rect.width, 1200);
+        assert_eq!(rect.height, 780);
+        assert_eq!(rect.x, (1920 - 1200) / 2);
+        assert_eq!(rect.y, (1080 - 780) / 2);
+        assert!(rect.size_changed);
+        assert!(rect.position_changed);
+    }
+
+    #[test]
+    fn fresh_install_and_v3_migration_1440p() {
+        let fresh = compute_fitted_window_rect(1200, 780, 680, 330, 2560, 1440, 0, 0, 0, true);
+        assert_eq!((fresh.width, fresh.height), (1200, 780));
+        assert!(!fresh.size_changed);
+        assert!(!fresh.position_changed);
+
+        let migrated = compute_fitted_window_rect(1680, 1020, 50, 50, 2560, 1440, 0, 0, 0, true);
+        assert_eq!((migrated.width, migrated.height), (1200, 780));
+        assert_eq!(migrated.x, (2560 - 1200) / 2);
+        assert_eq!(migrated.y, (1440 - 780) / 2);
+        assert!(migrated.size_changed);
+        assert!(migrated.position_changed);
+    }
+
+    #[test]
+    fn fresh_install_and_v3_migration_4k() {
+        let fresh = compute_fitted_window_rect(1200, 780, 1320, 690, 3840, 2160, 0, 0, 0, true);
+        assert_eq!((fresh.width, fresh.height), (1200, 780));
+        assert!(!fresh.size_changed);
+        assert!(!fresh.position_changed);
+
+        let migrated = compute_fitted_window_rect(1613, 929, 80, 80, 3840, 2160, 0, 0, 0, true);
+        assert_eq!((migrated.width, migrated.height), (1200, 780));
+        assert_eq!(migrated.x, (3840 - 1200) / 2);
+        assert_eq!(migrated.y, (2160 - 780) / 2);
+        assert!(migrated.size_changed);
+        assert!(migrated.position_changed);
+    }
+
+    #[test]
+    fn laptop_1366x768_adapts_oversized_and_preserves_reasonable_custom() {
+        // Fresh 1200x780 exceeds 768px height -> fits to 84% x 86% (1147x660) centered.
+        let fresh = compute_fitted_window_rect(1200, 780, 0, 0, 1366, 768, 0, 0, 0, true);
+        assert_eq!((fresh.width, fresh.height), (1147, 660));
+        assert_eq!(fresh.x, (1366 - 1147) / 2);
+        assert_eq!(fresh.y, (768 - 660) / 2);
+        assert!(fresh.size_changed);
+        assert!(fresh.position_changed);
+
+        // Legacy 1440x900 with v3 migration -> also fits to 1147x660 centered.
+        let legacy = compute_fitted_window_rect(1440, 900, 20, 20, 1366, 768, 0, 0, 0, true);
+        assert_eq!((legacy.width, legacy.height), (1147, 660));
+        assert!(legacy.size_changed);
+
+        // Already migrated user chose 960x620 on 1366x768: preserved untouched.
+        let custom = compute_fitted_window_rect(960, 620, 100, 60, 1366, 768, 0, 0, 0, false);
+        assert_eq!(
+            custom,
+            FittedWindowRect {
+                width: 960,
+                height: 620,
+                x: 100,
+                y: 60,
+                size_changed: false,
+                position_changed: false,
+            }
+        );
+    }
+
+    #[test]
+    fn post_migration_preserves_valid_custom_sizes() {
+        // Standard custom size 1320x860 stays untouched after v3 migration.
+        let rect = compute_fitted_window_rect(1320, 860, 120, 90, 1920, 1080, 0, 0, 0, false);
+        assert_eq!(
+            rect,
+            FittedWindowRect {
+                width: 1320,
+                height: 860,
+                x: 120,
+                y: 90,
+                size_changed: false,
+                position_changed: false,
+            }
+        );
+
+        // Intentionally resized 1050x700 after migration is respected (>=900x580).
+        let smaller = compute_fitted_window_rect(1050, 700, 200, 100, 1920, 1080, 0, 0, 0, false);
+        assert_eq!((smaller.width, smaller.height), (1050, 700));
+        assert!(!smaller.size_changed);
+        assert!(!smaller.position_changed);
+    }
+
+    #[test]
+    fn tiny_window_on_large_screen_recovers_to_default() {
+        let narrow = compute_fitted_window_rect(800, 700, 100, 100, 1920, 1080, 0, 0, 0, false);
+        assert_eq!((narrow.width, narrow.height), (1200, 780));
+        assert_eq!(narrow.x, (1920 - 1200) / 2);
+        assert_eq!(narrow.y, (1080 - 780) / 2);
+        assert!(narrow.size_changed);
+        assert!(narrow.position_changed);
+
+        let short = compute_fitted_window_rect(1100, 520, 100, 100, 2560, 1440, 0, 0, 0, false);
+        assert_eq!((short.width, short.height), (1200, 780));
+        assert!(short.size_changed);
+        assert!(short.position_changed);
+    }
+
+    #[test]
+    fn unmaximized_fullscreen_leftover_scales_to_new_default_1200x780() {
+        let fhd = compute_fitted_window_rect(1920, 1080, 0, 0, 1920, 1080, 0, 0, 0, false);
+        assert_eq!((fhd.width, fhd.height), (1200, 780));
+        assert_eq!(fhd.x, (1920 - 1200) / 2);
+        assert_eq!(fhd.y, (1080 - 780) / 2);
+        assert!(fhd.size_changed);
+        assert!(fhd.position_changed);
+
+        let qhd = compute_fitted_window_rect(2560, 1440, 0, 0, 2560, 1440, 0, 0, 0, false);
+        assert_eq!((qhd.width, qhd.height), (1200, 780));
+        assert!(qhd.size_changed);
+        assert!(qhd.position_changed);
+    }
+
+    #[test]
+    fn disconnected_secondary_monitor_recenters_preserving_valid_size() {
+        // Window saved on a removed right-hand monitor at x=2200 -> recentered on 1920x1080.
+        let right_off = compute_fitted_window_rect(1320, 860, 2200, 100, 1920, 1080, 0, 0, 0, false);
+        assert_eq!((right_off.width, right_off.height), (1320, 860));
+        assert_eq!(right_off.x, (1920 - 1320) / 2);
+        assert_eq!(right_off.y, (1080 - 860) / 2);
+        assert!(!right_off.size_changed);
+        assert!(right_off.position_changed);
+
+        // Non-zero monitor origin (secondary monitor on left at x=-1920).
+        let left_mon = compute_fitted_window_rect(1320, 860, -2500, 100, 1920, 1080, -1920, 0, 0, false);
+        assert_eq!((left_mon.width, left_mon.height), (1320, 860));
+        assert_eq!(left_mon.x, -1920 + (1920 - 1320) / 2);
+        assert_eq!(left_mon.y, (1080 - 860) / 2);
+        assert!(!left_mon.size_changed);
+        assert!(left_mon.position_changed);
+    }
+
+    #[test]
+    fn macos_menu_bar_reserve_keeps_window_below_40px() {
+        // Window tucked under macOS menu bar (cur_y=10 < 40) gets recentered below 40px.
+        let tucked = compute_fitted_window_rect(1280, 800, 80, 10, 1440, 900, 0, 0, 40, false);
+        assert_eq!((tucked.width, tucked.height), (1280, 800));
+        assert!(!tucked.size_changed);
+        assert!(tucked.position_changed);
+        assert!(tucked.y >= 40);
+        assert!(tucked.y + tucked.height <= 900);
+
+        // Legacy v3 migration on 1440x900 macOS display: max_h = 860 -> 1200x740 centered in work area.
+        let migrated = compute_fitted_window_rect(1440, 900, 0, 0, 1440, 900, 0, 0, 40, true);
+        assert_eq!((migrated.width, migrated.height), (1200, 740));
+        assert_eq!(migrated.x, (1440 - 1200) / 2);
+        assert_eq!(migrated.y, 40 + (860 - 740) / 2);
+        assert!(migrated.size_changed);
+        assert!(migrated.position_changed);
+    }
 }

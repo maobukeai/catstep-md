@@ -198,3 +198,43 @@ fn every_command_is_registered_in_both_compile_roots() {
         failures.join("\n  ")
     );
 }
+
+#[test]
+fn cross_platform_modules_are_mounted_in_both_compile_roots() {
+    let lib_mods = mounted_modules(&read(&src_dir().join("lib.rs")));
+    let runner_mods = mounted_modules(&read(&src_dir().join("runner.rs")));
+
+    // Explicit allowlist of platform-specific modules that intentionally live
+    // in only one compile root (mobile lib vs desktop bin). Any new module
+    // mounted in only one root fails CI until either mounted in both or
+    // deliberately documented here.
+    let lib_only_allowed: HashSet<&str> = [
+        "storage_android",
+        "saf_android",
+        "windows_update_helper", // mounted in main.rs for the desktop binary
+    ]
+    .into_iter()
+    .collect();
+    let runner_only_allowed: HashSet<&str> = [
+        "set_default", // desktop OS file-association helper
+        "win_chrome",  // Windows frameless Snap-Layouts subclass
+    ]
+    .into_iter()
+    .collect();
+
+    let unexpected_lib_only: Vec<String> = lib_mods
+        .difference(&runner_mods)
+        .filter(|m| !lib_only_allowed.contains(m.as_str()))
+        .cloned()
+        .collect();
+    let unexpected_runner_only: Vec<String> = runner_mods
+        .difference(&lib_mods)
+        .filter(|m| !runner_only_allowed.contains(m.as_str()))
+        .cloned()
+        .collect();
+
+    assert!(
+        unexpected_lib_only.is_empty() && unexpected_runner_only.is_empty(),
+        "module mount drift between lib.rs and runner.rs:\n  lib-only: {unexpected_lib_only:?}\n  runner-only: {unexpected_runner_only:?}"
+    );
+}

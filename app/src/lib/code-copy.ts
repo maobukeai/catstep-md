@@ -99,9 +99,37 @@ export function dedentIndented(text: string): string {
     .join('\n');
 }
 
+let copiedLabelGetter: () => string = () => '';
+
+/**
+ * Install a global localized "Copied" label getter (e.g. `() => t('editor.copied')`)
+ * so every code-copy surface — preview, reading mode, CM live widgets, and plain
+ * block live editor — shares consistent localized success feedback without each
+ * low-level caller having to import the i18n store.
+ */
+export function setCodeCopiedLabel(getter: () => string): void {
+  copiedLabelGetter = getter;
+}
+
+export function getCodeCopiedLabel(): string {
+  try {
+    return copiedLabelGetter() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function formatCopiedButtonText(copiedLabel?: string): string {
+  const resolved = (copiedLabel ?? getCodeCopiedLabel()).trim();
+  if (!resolved) return '✓';
+  return resolved.startsWith('✓') ? resolved : `✓ ${resolved}`;
+}
+
 export interface CodeCopyOptions {
   /** Button label, e.g. `t('toolbar.copy')`. */
   label: string;
+  /** Optional localized "copied" feedback label, e.g. `t('editor.copied')`. */
+  copiedLabel?: string;
   /** Reported when the clipboard write throws. */
   onError?: (err: unknown) => void;
 }
@@ -118,7 +146,7 @@ export interface CodeCopyOptions {
  */
 export function attachCodeCopyButtons(
   host: HTMLElement,
-  { label, onError }: CodeCopyOptions,
+  { label, copiedLabel, onError }: CodeCopyOptions,
 ): void {
   const blocks = host.querySelectorAll<HTMLElement>('pre > code');
   for (const code of Array.from(blocks)) {
@@ -136,19 +164,38 @@ export function attachCodeCopyButtons(
     button.textContent = label;
     button.title = label;
     button.setAttribute('aria-label', label);
+    button.setAttribute('aria-live', 'polite');
     // The plain-block live editor turns a block into a textarea on click —
-    // stop the event here so copying doesn't also drop the user into edit
-    // mode. Harmless in the preview pane, which has no such handler.
-    button.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    // stop pointer/mouse events here so copying never drops the user into edit
+    // mode or pops the mobile soft keyboard. Harmless in preview/reading mode.
+    const stopOnly = (ev: Event) => {
+      ev.stopPropagation();
+    };
+    button.addEventListener('mousedown', stopOnly);
+    button.addEventListener('pointerdown', stopOnly);
+
+    let resetTimer: number | null = null;
     button.addEventListener('click', async (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       try {
         await copyPlainText(code.textContent || '');
-        button.textContent = '✓';
-        window.setTimeout(() => {
-          if (button.isConnected) button.textContent = label;
-        }, 1200);
+        const resolvedCopied = (copiedLabel ?? getCodeCopiedLabel()).trim();
+        button.textContent = formatCopiedButtonText(resolvedCopied);
+        button.title = resolvedCopied || label;
+        button.setAttribute('aria-label', resolvedCopied || label);
+        button.classList.add('is-copied');
+        button.dataset.copied = 'true';
+        if (resetTimer !== null) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          resetTimer = null;
+          if (!button.isConnected) return;
+          button.textContent = label;
+          button.title = label;
+          button.setAttribute('aria-label', label);
+          button.classList.remove('is-copied');
+          delete button.dataset.copied;
+        }, 1500);
       } catch (err) {
         onError?.(err);
       }

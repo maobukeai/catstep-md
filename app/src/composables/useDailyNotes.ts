@@ -102,8 +102,15 @@ async function fileExists(path: string): Promise<boolean> {
 export function useDailyNotes() {
   const files = useFiles();
   const workspace = useWorkspaceStore();
+  const settings = useSettingsStore();
   const toasts = useToastsStore();
   const { lang, t } = useI18n();
+
+  function ensureEditableMode() {
+    if (settings.viewMode === 'reading') {
+      settings.setTripleMode('edit');
+    }
+  }
 
   /**
    * Resolve `(folder, fullPath, filename)` for a given date based on current
@@ -134,25 +141,32 @@ export function useDailyNotes() {
     const nextStem = stem(formatDailyFilename(shiftDate(date, 1), cfg.dailyNotesFormat));
     const body = applyTemplate(tmpl, date, prevStem, nextStem);
 
-    if (!isTauri()) {
-      const existing = tabs.tabs.find((t) => t.fileName === filename);
+    const openDraftTab = () => {
+      const existing = tabs.tabs.find((tab) => tab.fileName === filename);
       if (existing) {
         tabs.activeId = existing.id;
       } else {
         tabs.newTab({ fileName: filename, content: body });
       }
+      ensureEditableMode();
+    };
+
+    if (!isTauri()) {
+      openDraftTab();
       return;
     }
 
     const resolved = resolveDailyPath(date);
     if (!resolved) {
-      toasts.warning(t('toast.dailyNotesNeedFolder'));
+      openDraftTab();
+      toasts.info(t('toast.dailyNotesNeedFolder'));
       return;
     }
     const { fullPath } = resolved;
 
     if (await fileExists(fullPath)) {
       await files.openPath(fullPath, { bypassNewWindow: true });
+      ensureEditableMode();
       return;
     }
 
@@ -167,6 +181,7 @@ export function useDailyNotes() {
     }
 
     await files.openPath(fullPath, { bypassNewWindow: true });
+    ensureEditableMode();
   }
 
   async function openTodayNote(): Promise<void> {

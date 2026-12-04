@@ -103,6 +103,107 @@ export function todayISO(d: Date = new Date()): string {
 }
 
 /**
+ * Write or update `goal:` (and optional `goal_unit:` / initial `goal_set_at:`)
+ * inside a Markdown document's YAML front matter without disturbing body prose
+ * or unrelated front matter keys.
+ */
+export function applyWritingGoalToBody(
+  body: string,
+  target: number,
+  unit?: GoalUnit,
+  today: string = todayISO(),
+): string {
+  const cleanTarget = Math.round(Number(target));
+  if (!Number.isFinite(cleanTarget) || cleanTarget <= 0) return body;
+
+  const hasBom = body.startsWith('\uFEFF');
+  const raw = hasBom ? body.slice(1) : body;
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+
+  if (m) {
+    const lines = m[1].split(/\r?\n/);
+    let foundGoal = false;
+    let foundUnit = false;
+    let foundSetAt = false;
+
+    const updated = lines.map((line) => {
+      if (/^\s*goal\s*:/.test(line)) {
+        foundGoal = true;
+        return `goal: ${cleanTarget}`;
+      }
+      if (/^\s*goal_unit\s*:/.test(line)) {
+        foundUnit = true;
+        return unit ? `goal_unit: ${unit}` : line;
+      }
+      if (/^\s*goal_set_at\s*:/.test(line)) {
+        foundSetAt = true;
+        return line;
+      }
+      return line;
+    });
+
+    // Drop trailing empty lines before appending new keys cleanly.
+    while (updated.length > 0 && updated[updated.length - 1].trim() === '') {
+      updated.pop();
+    }
+    if (!foundGoal) updated.push(`goal: ${cleanTarget}`);
+    if (unit && !foundUnit) updated.push(`goal_unit: ${unit}`);
+    if (!foundSetAt) updated.push(`goal_set_at: ${today}`);
+
+    const nextRaw = `---${eol}${updated.join(eol)}${eol}---${raw.slice(m[0].length)}`;
+    return hasBom ? `\uFEFF${nextRaw}` : nextRaw;
+  }
+
+  const fmLines = [`goal: ${cleanTarget}`];
+  if (unit) fmLines.push(`goal_unit: ${unit}`);
+  fmLines.push(`goal_set_at: ${today}`);
+  const header = `---${eol}${fmLines.join(eol)}${eol}---${eol}`;
+  const separator = raw.length === 0 || raw.startsWith('\n') || raw.startsWith('\r\n') ? '' : eol;
+  const nextRaw = `${header}${separator}${raw}`;
+  return hasBom ? `\uFEFF${nextRaw}` : nextRaw;
+}
+
+/**
+ * Remove `goal:`, `goal_unit:`, and `goal_set_at:` from YAML front matter.
+ * If no other front matter keys remain, removes the empty front matter block.
+ */
+export function clearWritingGoalFromBody(body: string): string {
+  if (!body) return body;
+  const hasBom = body.startsWith('\uFEFF');
+  const raw = hasBom ? body.slice(1) : body;
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!m) return body;
+
+  const remaining = m[1]
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(goal|goal_unit|goal_set_at)\s*:/.test(line));
+
+  const rest = raw.slice(m[0].length);
+  const hasOtherKeys = remaining.some((line) => line.trim().length > 0);
+  if (!hasOtherKeys) {
+    const cleanRest = rest.replace(/^(\r?\n){1,2}/, '');
+    return hasBom ? `\uFEFF${cleanRest}` : cleanRest;
+  }
+
+  while (remaining.length > 0 && remaining[remaining.length - 1].trim() === '') {
+    remaining.pop();
+  }
+  const nextRaw = `---${eol}${remaining.join(eol)}${eol}---${rest}`;
+  return hasBom ? `\uFEFF${nextRaw}` : nextRaw;
+}
+
+function flushActiveEditorSync(tabId?: string) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      const detail = { tabId, blocked: false };
+      window.dispatchEvent(new CustomEvent('solomd:flush-content-sync', { detail }));
+    }
+  } catch {}
+}
+
+/**
  * Count tokens in `body` (front matter excluded) per the requested unit.
  *
  * - words: whitespace-split tokens that contain at least one letter or digit
@@ -128,6 +229,7 @@ export function countForUnit(body: string, unit: GoalUnit): number {
 export function useWritingGoals() {
   const tabs = useTabsStore();
 
+  const isMarkdownTab = computed(() => tabs.activeTab?.language === 'markdown');
   const activeBody = computed(() => tabs.activeTab?.content ?? '');
   const activeSavedBody = computed(() => tabs.activeTab?.savedContent ?? '');
   const activeTabId = computed(() => tabs.activeTab?.id ?? '');
@@ -155,7 +257,32 @@ export function useWritingGoals() {
 
   const reachedGoal = computed(() => !!goal.value && current.value >= goal.value.goal);
 
+  function setWordGoal(target: number, unit?: GoalUnit): boolean {
+    const tab = tabs.activeTab;
+    if (!tab || tab.language !== 'markdown') return false;
+    const clean = Math.round(Number(target));
+    if (!Number.isFinite(clean) || clean <= 0) return false;
+    flushActiveEditorSync(tab.id);
+    const next = applyWritingGoalToBody(tab.content, clean, unit);
+    if (next !== tab.content) {
+      tabs.setContent(tab.id, next);
+    }
+    return true;
+  }
+
+  function clearWordGoal(): boolean {
+    const tab = tabs.activeTab;
+    if (!tab || tab.language !== 'markdown') return false;
+    flushActiveEditorSync(tab.id);
+    const next = clearWritingGoalFromBody(tab.content);
+    if (next !== tab.content) {
+      tabs.setContent(tab.id, next);
+    }
+    return true;
+  }
+
   return {
+    isMarkdownTab,
     goal,
     current,
     savedCount,
@@ -165,5 +292,7 @@ export function useWritingGoals() {
     activeSavedBody,
     activeTabId,
     activeTabPath,
+    setWordGoal,
+    clearWordGoal,
   };
 }

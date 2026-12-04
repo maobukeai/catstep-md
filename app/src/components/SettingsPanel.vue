@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { getVersion } from '@tauri-apps/api/app';
 import { useSettingsStore } from '../stores/settings';
+import { useToastsStore } from '../stores/toasts';
 import { useI18n } from '../i18n';
 import { DsModal } from '../ui';
 import { useViewport } from '../composables/useViewport';
@@ -20,6 +21,7 @@ import { allThemeLabels } from '../lib/themes';
 
 const { t } = useI18n();
 const kbSettings = useSettingsStore();
+const toasts = useToastsStore();
 const { isNarrow } = useViewport();
 
 export type SettingsCategory =
@@ -46,6 +48,8 @@ const activeCategory = ref<SettingsCategory>('basics');
 const mobileSubPage = ref<SettingsCategory | null>(null);
 const searchQuery = ref('');
 const searchInputRef = ref<HTMLInputElement | null>(null);
+const selectedSearchIndex = ref(0);
+const importFileInputRef = ref<HTMLInputElement | null>(null);
 
 const bodyEl = ref<HTMLElement | null>(null);
 const mobileBodyEl = ref<HTMLElement | null>(null);
@@ -55,23 +59,18 @@ const mobileBodyEl = ref<HTMLElement | null>(null);
 const appVersion = ref('');
 const versionLabel = computed(() => appVersion.value || '…');
 
-const isZh = computed(() => (kbSettings.language || 'zh').startsWith('zh'));
-const backLabel = computed(() => t('common.back') || (isZh.value ? '返回' : 'Back'));
-const doneLabel = computed(() => t('common.done') || (isZh.value ? '完成' : 'Done'));
-const settingsTitle = computed(() => t('settings.title') || (isZh.value ? '偏好设置' : 'Settings'));
+const backLabel = computed(() => t('common.back'));
+const doneLabel = computed(() => t('common.done'));
+const settingsTitle = computed(() => t('settings.title'));
 
 interface CategoryMeta {
   id: SettingsCategory;
   color: string;
   gradient: string;
   labelKey: string;
-  labelZh: string;
-  labelEn: string;
+  subtitleKey: string;
+  descKey: string;
   group: 'appearance' | 'data' | 'extension' | 'system';
-  subtitleZh: string;
-  subtitleEn: string;
-  descZh: string;
-  descEn: string;
 }
 
 const categories: CategoryMeta[] = [
@@ -80,104 +79,72 @@ const categories: CategoryMeta[] = [
     color: '#3b82f6',
     gradient: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)',
     labelKey: 'settings.catBasics',
-    labelZh: '通用与外观',
-    labelEn: 'Appearance & General',
+    subtitleKey: 'settingsHub.catBasicsSub',
+    descKey: 'settingsHub.catBasicsDesc',
     group: 'appearance',
-    subtitleZh: '语言、主题风格、字体与缩放',
-    subtitleEn: 'Language, theme, fonts, zoom',
-    descZh: '系统语言、外观主题、显示字体与界面缩放比例',
-    descEn: 'System language, theme appearance, fonts, and display scale',
   },
   {
     id: 'writing',
     color: '#f97316',
     gradient: 'linear-gradient(135deg, #fb923c 0%, #ea580c 100%)',
     labelKey: 'settings.catWriting',
-    labelZh: '编辑与排版',
-    labelEn: 'Editor & Writing',
+    subtitleKey: 'settingsHub.catWritingSub',
+    descKey: 'settingsHub.catWritingDesc',
     group: 'appearance',
-    subtitleZh: '打字机模式、写作统计、光标样式、图床',
-    subtitleEn: 'Typewriter mode, stats, cursor, uploader',
-    descZh: '编辑排版、光标风格、自动换行、大纲与实时渲染习惯',
-    descEn: 'Editor typography, line numbers, outline markers, and live edit behavior',
   },
   {
     id: 'sync',
     color: '#0284c7',
     gradient: 'linear-gradient(135deg, #38bdf8 0%, #0284c7 100%)',
     labelKey: 'settings.catSync',
-    labelZh: '同步与版本时光机',
-    labelEn: 'Cloud Sync & History',
+    subtitleKey: 'settingsHub.catSyncSub',
+    descKey: 'settingsHub.catSyncDesc',
     group: 'data',
-    subtitleZh: 'GitHub 自动同步、历史快照与多端恢复',
-    subtitleEn: 'GitHub auto-sync, history snapshots, restore',
-    descZh: 'GitHub 自动同步、版本时光机与多端云端存储',
-    descEn: 'GitHub sync, commit history time-machine, and cloud storage',
   },
   {
     id: 'export',
     color: '#10b981',
     gradient: 'linear-gradient(135deg, #34d399 0%, #059669 100%)',
     labelKey: 'settings.catExport',
-    labelZh: '导出与输出预设',
-    labelEn: 'Export & Print',
+    subtitleKey: 'settingsHub.catExportSub',
+    descKey: 'settingsHub.catExportDesc',
     group: 'data',
-    subtitleZh: 'PDF 规格、页面边距、超长长图分享',
-    subtitleEn: 'PDF page size, margins, long image sharing',
-    descZh: 'PDF 打印规格、页面边距与文档转换输出选项',
-    descEn: 'PDF page size, margins, font styling, and print presets',
   },
   {
     id: 'integrations',
     color: '#8b5cf6',
     gradient: 'linear-gradient(135deg, #a78bfa 0%, #7c3aed 100%)',
     labelKey: 'settings.catIntegrations',
-    labelZh: 'AI 助手模型与服务',
-    labelEn: 'AI Models & Extensions',
+    subtitleKey: 'settingsHub.catIntegrationsSub',
+    descKey: 'settingsHub.catIntegrationsDesc',
     group: 'extension',
-    subtitleZh: 'OpenAI / Claude / 本地大模型与 API 配置',
-    subtitleEn: 'OpenAI, Claude, DeepSeek, local LLMs, MCP',
-    descZh: 'AI 助手模型、图床上传服务、MCP 工具与自动化配方',
-    descEn: 'AI models, image uploaders, MCP tools, and recipes',
   },
   {
     id: 'advanced',
     color: '#64748b',
     gradient: 'linear-gradient(135deg, #94a3b8 0%, #475569 100%)',
     labelKey: 'settings.catAdvanced',
-    labelZh: '系统与高级设置',
-    labelEn: 'System & Advanced',
+    subtitleKey: 'settingsHub.catAdvancedSub',
+    descKey: 'settingsHub.catAdvancedDesc',
     group: 'system',
-    subtitleZh: '每日笔记、启动恢复、自动保存与系统关联',
-    subtitleEn: 'Daily notes, session restore, auto-save, file association',
-    descZh: '每日笔记规则、启动会话恢复、文件读写行为与系统关联',
-    descEn: 'Daily notes rules, startup session restore, auto save, and default file association',
   },
   {
     id: 'keys',
     color: '#4f46e5',
     gradient: 'linear-gradient(135deg, #818cf8 0%, #4338ca 100%)',
     labelKey: 'settings.catKeys',
-    labelZh: '快捷键速查表',
-    labelEn: 'Keyboard Shortcuts',
+    subtitleKey: 'settingsHub.catKeysSub',
+    descKey: 'settingsHub.catKeysDesc',
     group: 'system',
-    subtitleZh: 'Typora 全面兼容的桌面键盘快捷键速查',
-    subtitleEn: 'Typora-compatible shortcut keybindings',
-    descZh: '查看并自定义全部菜单与编辑快捷键绑定',
-    descEn: 'Browse and customize keyboard shortcut bindings',
   },
   {
     id: 'about',
     color: '#ec4899',
     gradient: 'linear-gradient(135deg, #f472b6 0%, #db2777 100%)',
     labelKey: 'settings.catAbout',
-    labelZh: '关于 猫步 MD',
-    labelEn: 'About Catstep MD',
+    subtitleKey: 'settingsHub.catAboutSub',
+    descKey: 'settingsHub.catAboutDesc',
     group: 'system',
-    subtitleZh: '应用版本 v{version} · 检查更新 · 开源主页',
-    subtitleEn: 'App version {version} · updates, repository info',
-    descZh: '应用版本、检查更新、开源主页与开发者信息',
-    descEn: 'App version, updates, open source repository, and developer info',
   },
 ];
 
@@ -189,34 +156,34 @@ const mobileCategories = computed(() => {
 });
 
 const mobileCategoryGroups = computed(() => [
-  { id: 'appearance', title: t('settings.groupAppearance') || (isZh.value ? '外观与编辑体验' : 'Appearance & Editor') },
-  { id: 'data', title: t('settings.groupSyncGit') || (isZh.value ? '数据同步与输出' : 'Cloud Sync & Export') },
-  { id: 'extension', title: t('settings.groupIntegrations') || (isZh.value ? '智能与高级扩展' : 'Intelligence & Extensions') },
-  { id: 'system', title: t('settings.groupSystemAdvanced') || (isZh.value ? '系统与关于' : 'System & About') },
+  { id: 'appearance', title: t('settings.groupAppearance') },
+  { id: 'data', title: t('settings.groupSyncGit') },
+  { id: 'extension', title: t('settings.groupIntegrations') },
+  { id: 'system', title: t('settings.groupSystemAdvanced') },
 ]);
 
 const currentCategoryMeta = computed(() => {
   const cat = categories.find((c) => c.id === activeCategory.value) || categories[0];
   return {
     ...cat,
-    label: t(cat.labelKey) || (isZh.value ? cat.labelZh : cat.labelEn),
+    label: t(cat.labelKey),
     subtitle: categorySubtitle(cat),
-    desc: isZh.value ? cat.descZh : cat.descEn,
+    desc: t(cat.descKey),
   };
 });
 
 const currentThemeLabel = computed(() => {
   const found = allThemeLabels.find((th) => th.value === kbSettings.theme);
-  if (!found) return isZh.value ? '默认主题' : 'Default Theme';
+  if (!found) return t('settingsHub.defaultTheme');
   return found.label.split(' ')[0] || found.label;
 });
 
-const quickThemes: { id: Theme; label: string; bg: string; dot: string; border: string }[] = [
-  { id: 'github-light', label: '晴白', bg: '#ffffff', dot: '#2563eb', border: '#e2e8f0' },
-  { id: 'night', label: '玄夜', bg: '#18181b', dot: '#38bdf8', border: '#3f3f46' },
-  { id: 'sepia', label: '羊皮纸', bg: '#fbf7ee', dot: '#b45309', border: '#e7dfd1' },
-  { id: 'forest', label: '松柏', bg: '#14231c', dot: '#34d399', border: '#233d32' },
-];
+const quickThemes = computed<{ id: Theme; label: string; bg: string; dot: string; border: string }[]>(() => [
+  { id: 'github-light', label: t('settingsHub.quickThemeLight'), bg: '#ffffff', dot: '#2563eb', border: '#e2e8f0' },
+  { id: 'night', label: t('settingsHub.quickThemeNight'), bg: '#18181b', dot: '#38bdf8', border: '#3f3f46' },
+  { id: 'sepia', label: t('settingsHub.quickThemeSepia'), bg: '#fbf7ee', dot: '#b45309', border: '#e7dfd1' },
+  { id: 'forest', label: t('settingsHub.quickThemeForest'), bg: '#14231c', dot: '#34d399', border: '#233d32' },
+]);
 
 function setQuickTheme(th: Theme) {
   kbSettings.setActiveCustomThemeId('');
@@ -230,72 +197,301 @@ function adjustFontSize(delta: number) {
   kbSettings.setFontSize(next);
 }
 
+/** Explicit whitelist of safe, portable preference fields for JSON backup/import.
+ *  Excludes transient UI state, one-time migration flags, and arbitrary command configs (MCP). */
+const PORTABLE_SETTING_KEYS = [
+  'theme',
+  'viewMode',
+  'startupViewMode',
+  'fontSize',
+  'fontFamily',
+  'wordWrap',
+  'showLineNumbers',
+  'solidCursor',
+  'codeFontFamily',
+  'lineHeight',
+  'paragraphSpacing',
+  'headingFontSerif',
+  'showOutline',
+  'outlineSide',
+  'outlineMarker',
+  'showFileTree',
+  'showViewsPanel',
+  'rightSidebarHidden',
+  'livePreview',
+  'spellCheck',
+  'focusMode',
+  'typewriterMode',
+  'vimMode',
+  'uiFontSize',
+  'language',
+  'autoCheckUpdate',
+  'autoDownloadUpdate',
+  'autoInstallUpdate',
+  'previewFitWidth',
+  'previewMaxWidth',
+  'plantumlEnabled',
+  'plantumlServer',
+  'limitEditorWidth',
+  'perNoteThemeEnabled',
+  'bgType',
+  'bgFit',
+  'bgTexture',
+  'bgBlur',
+  'bgOpacity',
+  'bgFrostedCard',
+  'restoreSession',
+  'perWorkspaceTabs',
+  'autoReloadExternalChanges',
+  'autoSaveOnBlur',
+  'openFileInNewWindow',
+  'revealInFileTreeOnOpen',
+  'openLinkedFilesExternally',
+  'showBacklinks',
+  'showRelationships',
+  'spellcheckEnabled',
+  'dailyNotesFolder',
+  'dailyNotesFormat',
+  'dailyNotesTemplate',
+  'showTagsPanel',
+  'showTasksPanel',
+  'showNeighborhood',
+  'showTypesPanel',
+  'showAgentPanel',
+  'agentAllowWrite',
+  'agentToolLoopCap',
+  'sideSidebarWidth',
+  'fileTreeWidth',
+  'aiEnabled',
+  'aiRewriteEnabled',
+  'showSelectionBubble',
+  'autoGitEnabled',
+  'autoGitDebounceSeconds',
+  'showHistoryPanel',
+  'showInspector',
+  'ragEnabled',
+  'agentRagGrounding',
+  'readingByDefaultOnMobile',
+  'showWritingStats',
+  'showWorkspaceDailyTotal',
+  'pdfDefaults',
+  'pomodoroShowControls',
+  'pomodoroAutoEngageFocus',
+  'pomodoroDefaultMinutes',
+  'slashCommandsEnabled',
+  'imageExportBranding',
+  'globalZoom',
+  'wheelZoomEnabled',
+  'codeBlockLineNumbers',
+  'quickCaptureEnabled',
+  'quickCaptureShortcut',
+  'docxPreset',
+  'printTheme',
+  'foldingEnabled',
+  'codeBlockWrap',
+  'explorerFullNames',
+  'markdownHardBreaks',
+  'spellcheckLang',
+  'smartQuotes',
+  'keybindings',
+] as const;
+
+const PORTABLE_KEY_SET = new Set<string>(PORTABLE_SETTING_KEYS);
+
+function exportSettingsJson() {
+  try {
+    const state = kbSettings.$state as unknown as Record<string, unknown>;
+    const snapshot: Record<string, unknown> = {};
+    for (const key of PORTABLE_SETTING_KEYS) {
+      if (key in state) {
+        snapshot[key] = state[key];
+      }
+    }
+    const payload = {
+      format: 'catstep-md-settings',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: snapshot,
+    };
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const d = new Date();
+    const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `catstep-settings-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toasts.success(t('settingsHub.exportSuccess'));
+  } catch (err) {
+    console.error('[SettingsPanel] Export settings failed:', err);
+    toasts.error(t('settingsHub.importInvalid'));
+  }
+}
+
+function triggerImportConfig() {
+  importFileInputRef.value?.click();
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+async function onImportConfigFile(e: Event) {
+  const input = e.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const raw: unknown = JSON.parse(text);
+    if (!isPlainObject(raw)) {
+      toasts.error(t('settingsHub.importInvalid'));
+      return;
+    }
+    const source = isPlainObject(raw.settings) ? raw.settings : raw;
+    const currentState = kbSettings.$state as unknown as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    let importedCount = 0;
+
+    for (const [key, val] of Object.entries(source)) {
+      if (!PORTABLE_KEY_SET.has(key)) continue;
+      const cur = currentState[key];
+
+      if (key === 'startupViewMode') {
+        if (val === null || ['edit', 'split', 'liveEdit', 'preview', 'reading'].includes(String(val))) {
+          patch[key] = val;
+          importedCount += 1;
+        }
+        continue;
+      }
+
+      if (key === 'keybindings') {
+        if (isPlainObject(val)) {
+          const cleanKb: Record<string, string | null> = {};
+          for (const [actId, chord] of Object.entries(val)) {
+            if (typeof actId === 'string' && (typeof chord === 'string' || chord === null)) {
+              cleanKb[actId] = chord;
+            }
+          }
+          patch[key] = cleanKb;
+          importedCount += 1;
+        }
+        continue;
+      }
+
+      if (key === 'pdfDefaults') {
+        if (isPlainObject(val) && isPlainObject(cur)) {
+          const cleanPdf: Record<string, unknown> = { ...cur };
+          for (const [pk, pv] of Object.entries(val)) {
+            if (pk in cur && (typeof pv === typeof cur[pk] || pv === null || cur[pk] === null)) {
+              cleanPdf[pk] = pv;
+            }
+          }
+          patch[key] = cleanPdf;
+          importedCount += 1;
+        }
+        continue;
+      }
+
+      if (typeof cur === 'boolean' && typeof val === 'boolean') {
+        patch[key] = val;
+        importedCount += 1;
+      } else if (typeof cur === 'number' && typeof val === 'number' && Number.isFinite(val)) {
+        patch[key] = val;
+        importedCount += 1;
+      } else if (typeof cur === 'string' && typeof val === 'string') {
+        patch[key] = val;
+        importedCount += 1;
+      }
+    }
+
+    if (importedCount === 0) {
+      toasts.error(t('settingsHub.importInvalid'));
+      return;
+    }
+
+    kbSettings.$patch(patch as Partial<typeof kbSettings.$state>);
+    kbSettings.persist();
+    toasts.success(t('settingsHub.importSuccess', { n: importedCount }));
+  } catch (err) {
+    console.error('[SettingsPanel] Import settings failed:', err);
+    toasts.error(t('settingsHub.importInvalid'));
+  } finally {
+    if (input) input.value = '';
+  }
+}
+
 interface SearchableItem {
   id: string;
   category: SettingsCategory;
   /** i18n keys under settings.searchEntries.* so every locale gets its own copy */
   titleKey: string;
   descKey: string;
+  /** i18n key under settingsHub.kw_* for localized + bilingual fuzzy search */
+  keywordsKey: string;
   /** data-setting-anchor of the target row; undefined → only open the category */
   anchor?: string;
-  keywords: string[];
 }
 
-/** Shorthand for the searchEntries i18n key pair of a catalog entry. */
+/** Shorthand for the searchEntries i18n key triple of a catalog entry. */
 const se = (id: string) => ({
   titleKey: `settings.searchEntries.${id}.title`,
   descKey: `settings.searchEntries.${id}.desc`,
+  keywordsKey: `settingsHub.kw_${id}`,
 });
 
 const searchableCatalog: SearchableItem[] = [
   // basics
-  { id: 'theme', category: 'basics', anchor: 'theme', ...se('theme'), keywords: ['主题', 'theme', '深色', '浅色', '夜行', '颜色', '皮肤', '暗黑'] },
-  { id: 'language', category: 'basics', anchor: 'language', ...se('language'), keywords: ['语言', 'language', '中文', '英文', 'english', '日语'] },
-  { id: 'fontFamily', category: 'basics', anchor: 'fontFamily', ...se('fontFamily'), keywords: ['字体', 'font', 'mono', '思源', '宋体', '黑体', 'jetbrains'] },
-  { id: 'fontSize', category: 'basics', anchor: 'fontSize', ...se('fontSize'), keywords: ['字号', '大小', 'font-size', '放大', '缩小', '缩放', 'zoom'] },
-  { id: 'wallpaper', category: 'basics', anchor: 'wallpaper', ...se('wallpaper'), keywords: ['壁纸', '背景', 'wallpaper', '画布', '纹理'] },
-  { id: 'frontmatter', category: 'basics', anchor: 'frontmatter', ...se('frontmatter'), keywords: ['frontmatter', 'yaml', '文章主题', '专属主题'] },
+  { id: 'theme', category: 'basics', anchor: 'theme', ...se('theme') },
+  { id: 'language', category: 'basics', anchor: 'language', ...se('language') },
+  { id: 'fontFamily', category: 'basics', anchor: 'fontFamily', ...se('fontFamily') },
+  { id: 'fontSize', category: 'basics', anchor: 'fontSize', ...se('fontSize') },
+  { id: 'wallpaper', category: 'basics', anchor: 'wallpaper', ...se('wallpaper') },
+  { id: 'frontmatter', category: 'basics', anchor: 'frontmatter', ...se('frontmatter') },
   // writing
-  { id: 'typewriter', category: 'writing', ...se('typewriter'), keywords: ['打字机', 'typewriter', '居中', '光标'] },
-  { id: 'wordWrap', category: 'writing', anchor: 'wordWrap', ...se('wordWrap'), keywords: ['自动换行', '换行', 'word wrap', '行号', '光标'] },
-  { id: 'livePreview', category: 'writing', anchor: 'livePreview', ...se('livePreview'), keywords: ['实时预览', '所见即所得', '回车换行', '智能引号', '自动编号', 'plantuml'] },
-  { id: 'outline', category: 'writing', anchor: 'outline', ...se('outline'), keywords: ['大纲', 'outline', '目录', '侧边栏', '反向链接', '标签'] },
-  { id: 'lineNumbers', category: 'writing', anchor: 'lineNumbers', ...se('lineNumbers'), keywords: ['行号', 'line numbers', '代码行'] },
-  { id: 'stats', category: 'writing', anchor: 'stats', ...se('stats'), keywords: ['统计', '字数', 'word count', '目标', '专注'] },
-  { id: 'spellcheck', category: 'writing', anchor: 'spellcheck', ...se('spellcheck'), keywords: ['拼写', 'spellcheck', '纠错', '英文', '词典'] },
-  { id: 'imageUpload', category: 'writing', anchor: 'imageUpload', ...se('imageUpload'), keywords: ['图床', 'picgo', 'smms', 's3', 'github', '图片上传'] },
-  { id: 'imageUploadKeepLocal', category: 'writing', anchor: 'imageUploadKeepLocal', ...se('imageUploadKeepLocal'), keywords: ['副本', '本地', 'keep local', '图床', '上传', 'copy'] },
-  { id: 'attachments', category: 'writing', anchor: 'attachments', ...se('attachments'), keywords: ['附件', 'assets', '图片保存', '目录', '存放'] },
-  { id: 'pasteRichText', category: 'writing', anchor: 'pasteRichText', ...se('pasteRichText'), keywords: ['粘贴', '富文本', 'paste', 'markdown', 'word', 'notion', '飞书', '转换'] },
+  { id: 'typewriter', category: 'writing', ...se('typewriter') },
+  { id: 'wordWrap', category: 'writing', anchor: 'wordWrap', ...se('wordWrap') },
+  { id: 'livePreview', category: 'writing', anchor: 'livePreview', ...se('livePreview') },
+  { id: 'outline', category: 'writing', anchor: 'outline', ...se('outline') },
+  { id: 'lineNumbers', category: 'writing', anchor: 'lineNumbers', ...se('lineNumbers') },
+  { id: 'stats', category: 'writing', anchor: 'stats', ...se('stats') },
+  { id: 'spellcheck', category: 'writing', anchor: 'spellcheck', ...se('spellcheck') },
+  { id: 'imageUpload', category: 'writing', anchor: 'imageUpload', ...se('imageUpload') },
+  { id: 'imageUploadKeepLocal', category: 'writing', anchor: 'imageUploadKeepLocal', ...se('imageUploadKeepLocal') },
+  { id: 'attachments', category: 'writing', anchor: 'attachments', ...se('attachments') },
+  { id: 'pasteRichText', category: 'writing', anchor: 'pasteRichText', ...se('pasteRichText') },
   // sync
-  { id: 'syncGithub', category: 'sync', anchor: 'syncGithub', ...se('syncGithub'), keywords: ['同步', 'github', 'git', '云端', '备份', 'push', 'token'] },
-  { id: 'history', category: 'sync', anchor: 'history', ...se('history'), keywords: ['时光机', '历史', '快照', '版本', '回滚', 'history'] },
+  { id: 'syncGithub', category: 'sync', anchor: 'syncGithub', ...se('syncGithub') },
+  { id: 'history', category: 'sync', anchor: 'history', ...se('history') },
   // export
-  { id: 'exportPdf', category: 'export', anchor: 'exportPdf', ...se('exportPdf'), keywords: ['pdf', '导出', '打印', '边距', '纸张'] },
-  { id: 'exportImage', category: 'export', anchor: 'exportImage', ...se('exportImage'), keywords: ['长图', '图片', '长微博', '分享', '海报'] },
+  { id: 'exportPdf', category: 'export', anchor: 'exportPdf', ...se('exportPdf') },
+  { id: 'exportImage', category: 'export', anchor: 'exportImage', ...se('exportImage') },
   // integrations
-  { id: 'aiModel', category: 'integrations', anchor: 'aiModel', ...se('aiModel'), keywords: ['ai', 'gpt', 'claude', 'deepseek', 'ollama', 'api key', 'token', '模型'] },
-  { id: 'recipes', category: 'integrations', anchor: 'recipes', ...se('recipes'), keywords: ['配方', 'recipes', '自动化', 'prompt', '指令'] },
-  { id: 'mcp', category: 'integrations', anchor: 'mcp', ...se('mcp'), keywords: ['mcp', 'tools', '工具', '协议'] },
+  { id: 'aiModel', category: 'integrations', anchor: 'aiModel', ...se('aiModel') },
+  { id: 'recipes', category: 'integrations', anchor: 'recipes', ...se('recipes') },
+  { id: 'mcp', category: 'integrations', anchor: 'mcp', ...se('mcp') },
   // advanced
-  { id: 'dailyNotes', category: 'advanced', anchor: 'dailyNotes', ...se('dailyNotes'), keywords: ['日记', '每日笔记', 'daily', 'notes', '格式', '模板'] },
-  { id: 'restoreSession', category: 'advanced', anchor: 'restoreSession', ...se('restoreSession'), keywords: ['启动', '恢复', '会话', 'session', '标签页', '工作区隔离', '分屏'] },
-  { id: 'fileBehavior', category: 'advanced', anchor: 'fileBehavior', ...se('fileBehavior'), keywords: ['保存', '失焦', '自动保存', '外部重载', '监控', '高亮定位'] },
-  { id: 'fileAssoc', category: 'advanced', anchor: 'fileAssoc', ...se('fileAssoc'), keywords: ['关联', '默认', '打开方式', 'markdown', '默认编辑器'] },
+  { id: 'dailyNotes', category: 'advanced', anchor: 'dailyNotes', ...se('dailyNotes') },
+  { id: 'restoreSession', category: 'advanced', anchor: 'restoreSession', ...se('restoreSession') },
+  { id: 'fileBehavior', category: 'advanced', anchor: 'fileBehavior', ...se('fileBehavior') },
+  { id: 'fileAssoc', category: 'advanced', anchor: 'fileAssoc', ...se('fileAssoc') },
   // system
-  { id: 'shortcuts', category: 'keys', anchor: 'shortcuts', ...se('shortcuts'), keywords: ['快捷键', 'shortcuts', 'keybindings', '热键', '键位'] },
-  { id: 'about', category: 'about', anchor: 'about', ...se('about'), keywords: ['关于', '版本', 'update', '更新', '关于猫步'] },
+  { id: 'shortcuts', category: 'keys', anchor: 'shortcuts', ...se('shortcuts') },
+  { id: 'about', category: 'about', anchor: 'about', ...se('about') },
 ];
 
 function getCategoryName(cat: SettingsCategory): string {
   const meta = categories.find((c) => c.id === cat);
   if (!meta) return '';
-  return t(meta.labelKey) || (isZh.value ? meta.labelZh : meta.labelEn);
+  return t(meta.labelKey);
 }
 
 /** Category subtitle with the {version} placeholder filled from the runtime. */
 function categorySubtitle(cat: CategoryMeta): string {
-  return (isZh.value ? cat.subtitleZh : cat.subtitleEn).replace('{version}', versionLabel.value);
+  return t(cat.subtitleKey, { version: versionLabel.value });
 }
 
 const searchResults = computed(() => {
@@ -304,11 +500,12 @@ const searchResults = computed(() => {
   return searchableCatalog
     .filter((item) => {
       if (isNarrow.value && (item.category === 'keys' || item.id === 'mcp')) return false;
+      const keywords = t(item.keywordsKey).toLowerCase();
       return (
         t(item.titleKey).toLowerCase().includes(q) ||
         t(item.descKey).toLowerCase().includes(q) ||
         getCategoryName(item.category).toLowerCase().includes(q) ||
-        item.keywords.some((k) => k.toLowerCase().includes(q))
+        keywords.includes(q)
       );
     })
     .map((item) => ({
@@ -318,6 +515,46 @@ const searchResults = computed(() => {
       categoryName: getCategoryName(item.category),
     }));
 });
+
+watch(searchResults, () => {
+  selectedSearchIndex.value = 0;
+});
+
+function scrollActiveSearchItemIntoView() {
+  nextTick(() => {
+    const el = document.querySelector<HTMLElement>(
+      `[data-settings-search-idx="${selectedSearchIndex.value}"]`,
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function onSearchKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    if (searchQuery.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSearch();
+    }
+    return;
+  }
+  const len = searchResults.value.length;
+  if (!searchQuery.value.trim() || len === 0) return;
+
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    selectedSearchIndex.value = (selectedSearchIndex.value + 1) % len;
+    scrollActiveSearchItemIntoView();
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    selectedSearchIndex.value = (selectedSearchIndex.value - 1 + len) % len;
+    scrollActiveSearchItemIntoView();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const target = searchResults.value[selectedSearchIndex.value];
+    if (target) openSetting(target);
+  }
+}
 
 function openCategory(cat: SettingsCategory) {
   activeCategory.value = cat;
@@ -376,6 +613,7 @@ function goBackToHub() {
 
 function clearSearch() {
   searchQuery.value = '';
+  selectedSearchIndex.value = 0;
   searchInputRef.value?.focus();
 }
 
@@ -386,9 +624,9 @@ function getCategoryStatusBadge(catId: SettingsCategory): string {
     case 'writing':
       return `${kbSettings.fontSize || 16}px`;
     case 'sync':
-      return isZh.value ? '云端备份' : 'Backup';
+      return t('settingsHub.statusBackup');
     case 'integrations':
-      return kbSettings.aiModel ? kbSettings.aiModel.split('/')[0] || 'AI' : (isZh.value ? '已就绪' : 'Ready');
+      return kbSettings.aiModel ? kbSettings.aiModel.split('/')[0] || 'AI' : t('settingsHub.statusAiReady');
     case 'about':
       return `v${versionLabel.value}`;
     default:
@@ -428,11 +666,21 @@ watch(
 );
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && props.open && isNarrow.value) {
+  if (e.key !== 'Escape' || !props.open || e.isComposing) return;
+  // Capture-phase on `window` runs before DsModal's `document` capture listener,
+  // so pressing Esc while a search query is active clears the search first
+  // instead of closing the whole settings dialog.
+  if (searchQuery.value) {
     e.preventDefault();
-    if (searchQuery.value) {
-      searchQuery.value = '';
-    } else if (mobileSubPage.value) {
+    e.stopImmediatePropagation();
+    e.stopPropagation();
+    clearSearch();
+    return;
+  }
+  if (isNarrow.value) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (mobileSubPage.value) {
       mobileSubPage.value = null;
     } else {
       emit('close');
@@ -441,23 +689,32 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(async () => {
-  window.addEventListener('keydown', onKeydown);
+  window.addEventListener('keydown', onKeydown, true);
   try {
     appVersion.value = await getVersion();
   } catch {
     // non-Tauri (web preview) — keep the same fallback as AboutSettings
-    appVersion.value = '1.0.16';
+    appVersion.value = '1.0.17';
   }
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('keydown', onKeydown, true);
   clearAnchorHighlight();
 });
 </script>
 
 <template>
-  <!-- Mobile Dedicated Full-Screen Experience (手机端全新原生设置架构) -->
+  <!-- Hidden file input shared by desktop & mobile JSON config import -->
+  <input
+    ref="importFileInputRef"
+    type="file"
+    accept=".json,application/json"
+    class="settings-hidden-file-input"
+    @change="onImportConfigFile"
+  />
+
+  <!-- Mobile Dedicated Full-Screen Experience -->
   <Teleport to="body" :disabled="!isNarrow">
     <transition name="settings-mobile-slide">
       <div
@@ -468,7 +725,7 @@ onBeforeUnmount(() => {
         :aria-label="settingsTitle"
       >
         <!-- ====================================================================
-             LEVEL 1: Mobile Settings Hub (设置主页 - 原生分组卡片与即时偏好)
+             LEVEL 1: Mobile Settings Hub
              ==================================================================== -->
         <div v-if="!mobileSubPage" class="settings-mobile-hub">
           <!-- Hub Top Bar -->
@@ -501,6 +758,7 @@ onBeforeUnmount(() => {
                 type="text"
                 class="settings-mobile-search__input"
                 :placeholder="t('settings.search.placeholder')"
+                @keydown="onSearchKeydown"
               />
               <button
                 v-if="searchQuery"
@@ -532,10 +790,14 @@ onBeforeUnmount(() => {
 
             <div v-else class="settings-mobile-search-results__list">
               <button
-                v-for="item in searchResults"
+                v-for="(item, idx) in searchResults"
                 :key="item.id"
                 type="button"
                 class="settings-mobile-search-item"
+                :class="{ 'is-selected': idx === selectedSearchIndex }"
+                :data-settings-search-idx="idx"
+                :aria-selected="idx === selectedSearchIndex"
+                @mouseenter="selectedSearchIndex = idx"
                 @click="openSetting(item)"
               >
                 <div class="settings-mobile-search-item__header">
@@ -554,19 +816,19 @@ onBeforeUnmount(() => {
               <div class="settings-mobile-hero__brand">
                 <BrandMark :size="30" class="settings-mobile-hero__icon" />
                 <div class="settings-mobile-hero__info">
-                  <div class="settings-mobile-hero__name">猫步 MD <span class="settings-mobile-hero__ver">v{{ versionLabel }}</span></div>
-                  <div class="settings-mobile-hero__desc">{{ isZh ? '轻快、纯粹的现代化 Markdown 笔记' : 'Pure & Delightful Markdown Notebook' }}</div>
+                  <div class="settings-mobile-hero__name">{{ t('settingsHub.brandName') }} <span class="settings-mobile-hero__ver">v{{ versionLabel }}</span></div>
+                  <div class="settings-mobile-hero__desc">{{ t('settingsHub.heroDesc') }}</div>
                 </div>
               </div>
               <div class="settings-mobile-hero__status">
                 <span class="settings-mobile-hero__dot"></span>
-                <span>{{ isZh ? '就绪' : 'Ready' }}</span>
+                <span>{{ t('settingsHub.statusReady') }}</span>
               </div>
             </div>
 
-            <!-- Group 1: 常用偏好与即时调整 (Quick Preferences) -->
+            <!-- Group 1: Quick Preferences -->
             <div class="settings-mobile-group">
-              <div class="settings-mobile-group__title">{{ isZh ? '常用偏好与即时调整' : 'Quick Preferences' }}</div>
+              <div class="settings-mobile-group__title">{{ t('settingsHub.quickPrefsTitle') }}</div>
               <div class="settings-mobile-group__card">
                 <!-- Theme Swatches Row -->
                 <div class="settings-mobile-quick-theme-row">
@@ -575,7 +837,7 @@ onBeforeUnmount(() => {
                       <SettingCategoryIcon name="basics" :size="16" />
                     </div>
                     <div class="settings-mobile-row-info">
-                      <div class="settings-mobile-row-title">{{ isZh ? '外观主题' : 'Theme' }}</div>
+                      <div class="settings-mobile-row-title">{{ t('settingsHub.quickThemeTitle') }}</div>
                       <div class="settings-mobile-row-desc">{{ currentThemeLabel }}</div>
                     </div>
                   </div>
@@ -611,8 +873,8 @@ onBeforeUnmount(() => {
                       <SettingCategoryIcon name="writing" :size="16" />
                     </div>
                     <div class="settings-mobile-row-info">
-                      <div class="settings-mobile-row-title">{{ isZh ? '正文字号' : 'Font Size' }}</div>
-                      <div class="settings-mobile-row-desc">{{ isZh ? '编辑器文本实时字号' : 'Live editor font size' }}</div>
+                      <div class="settings-mobile-row-title">{{ t('settingsHub.fontSizeTitle') }}</div>
+                      <div class="settings-mobile-row-desc">{{ t('settingsHub.fontSizeDesc') }}</div>
                     </div>
                   </div>
                   <div class="settings-mobile-stepper">
@@ -650,8 +912,8 @@ onBeforeUnmount(() => {
                       <SettingCategoryIcon name="writing" :size="16" />
                     </div>
                     <div class="settings-mobile-row-info">
-                      <div class="settings-mobile-row-title">{{ isZh ? '打字机居中模式' : 'Typewriter Mode' }}</div>
-                      <div class="settings-mobile-row-desc">{{ isZh ? '光标始终保持在屏幕中央' : 'Keep cursor centered' }}</div>
+                      <div class="settings-mobile-row-title">{{ t('settingsHub.typewriterTitle') }}</div>
+                      <div class="settings-mobile-row-desc">{{ t('settingsHub.typewriterDesc') }}</div>
                     </div>
                   </div>
                   <label class="settings-mobile-switch">
@@ -670,8 +932,8 @@ onBeforeUnmount(() => {
                       <SettingCategoryIcon name="export" :size="16" />
                     </div>
                     <div class="settings-mobile-row-info">
-                      <div class="settings-mobile-row-title">{{ isZh ? '写作统计信息' : 'Writing Stats' }}</div>
-                      <div class="settings-mobile-row-desc">{{ isZh ? '底栏显示字数与阅读时长' : 'Show stats in bottom bar' }}</div>
+                      <div class="settings-mobile-row-title">{{ t('settingsHub.writingStatsTitle') }}</div>
+                      <div class="settings-mobile-row-desc">{{ t('settingsHub.writingStatsDesc') }}</div>
                     </div>
                   </div>
                   <label class="settings-mobile-switch">
@@ -685,7 +947,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <!-- Grouped Inset Category Entries (分类入口列表) -->
+            <!-- Grouped Inset Category Entries -->
             <div
               v-for="grp in mobileCategoryGroups"
               :key="grp.id"
@@ -708,7 +970,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="settings-mobile-entry__info">
                     <div class="settings-mobile-entry__name">
-                      {{ t(cat.labelKey) || (isZh ? cat.labelZh : cat.labelEn) }}
+                      {{ t(cat.labelKey) }}
                     </div>
                     <div class="settings-mobile-entry__sub">
                       {{ categorySubtitle(cat) }}
@@ -726,19 +988,52 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <!-- Config Backup & Transfer Group -->
+            <div class="settings-mobile-group">
+              <div class="settings-mobile-group__title">{{ t('settingsHub.backupSection') }}</div>
+              <div class="settings-mobile-group__card">
+                <div class="settings-mobile-backup-row">
+                  <button
+                    type="button"
+                    class="settings-mobile-backup-btn"
+                    @click="exportSettingsJson"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="7 10 12 15 17 10" />
+                      <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    <span>{{ t('settingsHub.exportConfig') }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="settings-mobile-backup-btn"
+                    @click="triggerImportConfig"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                    <span>{{ t('settingsHub.importConfig') }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <!-- Footer App Info -->
             <footer class="settings-mobile-footer">
               <BrandMark :size="24" class="settings-mobile-footer__logo" />
-              <div class="settings-mobile-footer__name">猫步 MD (Catstep MD)</div>
+              <div class="settings-mobile-footer__name">{{ t('settingsHub.brandNameFull') }}</div>
               <div class="settings-mobile-footer__motto">
-                {{ isZh ? '用猫步，写好每一篇 Markdown' : 'Write Markdown with Grace and Delight' }}
+                {{ t('settingsHub.footerMotto') }}
               </div>
             </footer>
           </div>
         </div>
 
         <!-- ====================================================================
-             LEVEL 2: Mobile Subpage (分类详情子页面)
+             LEVEL 2: Mobile Subpage
              ==================================================================== -->
         <div v-else class="settings-mobile-subpage">
           <!-- Subpage Top Bar -->
@@ -787,7 +1082,7 @@ onBeforeUnmount(() => {
                 class="settings-mobile-subpage__hub-btn"
                 @click="goBackToHub"
               >
-                ‹ {{ isZh ? '返回全部设置' : 'Back to Settings Overview' }}
+                ‹ {{ t('settingsHub.backToOverview') }}
               </button>
             </div>
           </main>
@@ -796,13 +1091,14 @@ onBeforeUnmount(() => {
     </transition>
   </Teleport>
 
-  <!-- Desktop Floating Modal Dialog (桌面端优雅弹窗 - 保持 100% 独立稳定) -->
+  <!-- Desktop Floating Modal Dialog -->
   <DsModal
     v-if="!isNarrow"
     :model-value="open"
     :title="t('settings.title')"
-    width="820px"
-    class="settings-modal"
+    width="min(820px, calc(100vw - 48px))"
+    height="min(640px, calc(100vh - 56px))"
+    min-height="min(640px, calc(100vh - 56px))"
     panel-class="settings-modal"
     body-padding="0"
     head-padding="10px 18px"
@@ -827,6 +1123,7 @@ onBeforeUnmount(() => {
           type="text"
           class="settings-desktop-search__input"
           :placeholder="t('settings.search.placeholder')"
+          @keydown="onSearchKeydown"
         />
         <button
           v-if="searchQuery"
@@ -845,8 +1142,13 @@ onBeforeUnmount(() => {
 
     <!-- Search results replace the two-column layout while querying -->
     <div v-if="searchQuery.trim()" class="settings-desktop-search-results">
-      <div class="settings-desktop-search-results__count">
-        {{ t('settings.search.resultsCount', { n: searchResults.length }) }}
+      <div class="settings-desktop-search-results__bar">
+        <span class="settings-desktop-search-results__count">
+          {{ t('settings.search.resultsCount', { n: searchResults.length }) }}
+        </span>
+        <span v-if="searchResults.length" class="settings-desktop-search-results__hint">
+          {{ t('settingsHub.searchResultsHint') }}
+        </span>
       </div>
 
       <div v-if="!searchResults.length" class="settings-desktop-search-results__empty">
@@ -856,10 +1158,14 @@ onBeforeUnmount(() => {
 
       <div v-else class="settings-desktop-search-results__list">
         <button
-          v-for="item in searchResults"
+          v-for="(item, idx) in searchResults"
           :key="item.id"
           type="button"
           class="settings-desktop-search-item"
+          :class="{ 'is-selected': idx === selectedSearchIndex }"
+          :data-settings-search-idx="idx"
+          :aria-selected="idx === selectedSearchIndex"
+          @mouseenter="selectedSearchIndex = idx"
           @click="openSetting(item)"
         >
           <div class="settings-desktop-search-item__header">
@@ -872,21 +1178,52 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else class="settings__layout">
-      <!-- Left-side category navigation -->
-      <nav v-jelly-glider="'row'" class="settings__nav">
-        <button
-          v-for="c in categories"
-          :key="c.id"
-          class="settings__nav-item"
-          :class="{ 'settings__nav-item--active': activeCategory === c.id }"
-          @click="activeCategory = c.id"
-        >
-          <span class="settings__nav-icon" aria-hidden="true">
-            <SettingCategoryIcon :name="c.id" :size="14" />
-          </span>
-          <span class="settings__nav-label">{{ t(c.labelKey) }}</span>
-        </button>
-      </nav>
+      <!-- Left-side category navigation + backup footer -->
+      <aside class="settings__sidebar">
+        <nav v-jelly-glider="'row'" class="settings__nav">
+          <button
+            v-for="c in categories"
+            :key="c.id"
+            class="settings__nav-item"
+            :class="{ 'settings__nav-item--active': activeCategory === c.id }"
+            @click="activeCategory = c.id"
+          >
+            <span class="settings__nav-icon" aria-hidden="true">
+              <SettingCategoryIcon :name="c.id" :size="14" />
+            </span>
+            <span class="settings__nav-label">{{ t(c.labelKey) }}</span>
+          </button>
+        </nav>
+
+        <div class="settings__nav-footer">
+          <button
+            type="button"
+            class="settings__backup-btn"
+            :title="t('settingsHub.exportConfig')"
+            @click="exportSettingsJson"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+            <span>{{ t('settingsHub.exportConfig') }}</span>
+          </button>
+          <button
+            type="button"
+            class="settings__backup-btn"
+            :title="t('settingsHub.importConfig')"
+            @click="triggerImportConfig"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="17 8 12 3 7 8" />
+              <line x1="12" y1="3" x2="12" y2="15" />
+            </svg>
+            <span>{{ t('settingsHub.importConfig') }}</span>
+          </button>
+        </div>
+      </aside>
 
       <!-- Right-side content body -->
       <div ref="bodyEl" class="settings__body">
@@ -906,27 +1243,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* ==========================================================================
-   Desktop Modal Styles (桌面端 820px 双栏弹窗)
+   Desktop Modal Styles (820px two-column modal)
    ========================================================================== */
-.settings-modal :deep(.ds-modal__panel),
-.settings-modal.ds-modal__panel {
-  border-radius: 18px;
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
-  box-shadow: 0 28px 72px -14px rgba(15, 23, 42, 0.34), 0 0 0 1px color-mix(in srgb, var(--accent) 10%, transparent);
-  overflow: hidden;
-}
-.settings-modal :deep(.ds-modal__body),
-.settings-modal.ds-modal__panel .ds-modal__body {
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.settings-modal :deep(.ds-modal__head),
-.settings-modal.ds-modal__panel .ds-modal__head {
-  padding: 12px 18px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 8%, var(--bg-elev)) 0%, var(--bg-elev) 100%);
-}
 .settings-modal__title-wrap {
   display: inline-flex;
   align-items: center;
@@ -938,8 +1256,6 @@ onBeforeUnmount(() => {
   border-radius: 5px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
-.settings-modal :deep(.ds-modal__title),
-.settings-modal.ds-modal__panel .ds-modal__title,
 .settings-modal__title-wrap .ds-modal__title {
   margin: 0;
   font-size: 14.5px;
@@ -949,11 +1265,11 @@ onBeforeUnmount(() => {
 }
 
 .settings__layout {
-  flex: 1;
+  flex: 1 1 0%;
   display: flex;
   min-height: 0;
-  /* leave room for the settings search bar above (C14) */
-  height: min(600px, calc(80vh - 55px));
+  height: auto;
+  overflow: hidden;
 }
 
 /* ==========================================================================
@@ -961,7 +1277,7 @@ onBeforeUnmount(() => {
    ========================================================================== */
 .settings-desktop-search {
   flex-shrink: 0;
-  padding: 10px 16px;
+  padding: 8px 16px;
   background: var(--bg-elev);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
@@ -1010,15 +1326,33 @@ onBeforeUnmount(() => {
   color: var(--text);
   cursor: pointer;
 }
+.settings-hidden-file-input {
+  display: none;
+}
+
 .settings-desktop-search-results {
-  height: min(600px, calc(80vh - 55px));
+  flex: 1 1 0%;
+  min-height: 0;
+  height: auto;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 12px 16px 18px;
+}
+.settings-desktop-search-results__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
 }
 .settings-desktop-search-results__count {
   font-size: 12px;
   color: var(--text-muted);
-  margin-bottom: 10px;
+}
+.settings-desktop-search-results__hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.85;
 }
 .settings-desktop-search-results__empty {
   display: flex;
@@ -1054,11 +1388,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
-.settings-desktop-search-item:hover {
-  border-color: color-mix(in srgb, var(--accent, #ea580c) 45%, var(--border));
-  background: color-mix(in srgb, var(--accent, #ea580c) 4%, var(--bg-elev));
+.settings-desktop-search-item:hover,
+.settings-desktop-search-item.is-selected {
+  border-color: color-mix(in srgb, var(--accent, #ea580c) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent, #ea580c) 6%, var(--bg-elev));
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent, #ea580c) 10%, transparent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent, #ea580c) 12%, transparent);
 }
 .settings-desktop-search-item__header {
   display: flex;
@@ -1098,11 +1433,18 @@ onBeforeUnmount(() => {
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent, #ea580c) 45%, transparent);
   border-radius: 8px;
 }
-.settings__nav {
-  width: 152px;
+.settings__sidebar {
+  width: 164px;
   flex-shrink: 0;
   border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
   background: color-mix(in srgb, var(--bg-elev) 76%, var(--bg));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.settings__nav {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 10px 9px;
@@ -1117,6 +1459,74 @@ onBeforeUnmount(() => {
   --jelly-radius: 10px;
   --jelly-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 12%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.settings__nav-footer {
+  flex-shrink: 0;
+  padding: 8px 9px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.settings__backup-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+.settings__backup-btn svg {
+  flex-shrink: 0;
+}
+.settings__backup-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings__backup-btn:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
+}
+.settings-mobile-search-item.is-selected {
+  border-color: color-mix(in srgb, var(--accent, #ea580c) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent, #ea580c) 6%, var(--bg-elev));
+}
+.settings-mobile-backup-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+}
+.settings-mobile-backup-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, var(--bg));
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.settings-mobile-backup-btn:active {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .settings__nav-item {
   display: flex;
@@ -1173,17 +1583,20 @@ onBeforeUnmount(() => {
 }
 
 .settings__body {
-  flex: 1;
-  padding: 16px 22px 32px 22px;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 20px 24px 20px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   background: var(--bg);
 }
 
 .settings__category-header {
-  margin-bottom: 14px;
-  padding-bottom: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
 .settings__category-header h2 {
@@ -1217,7 +1630,7 @@ onBeforeUnmount(() => {
 }
 
 /* ==========================================================================
-   Mobile Full-Screen Container & Push Transitions (移动端全屏容器与转场)
+   Mobile Full-Screen Container & Push Transitions
    ========================================================================== */
 .settings-mobile-page {
   position: fixed;
@@ -1244,7 +1657,7 @@ onBeforeUnmount(() => {
 }
 
 /* ==========================================================================
-   LEVEL 1: Mobile Settings Hub Styles (移动端设置主页样式)
+   LEVEL 1: Mobile Settings Hub Styles
    ========================================================================== */
 .settings-mobile-hub {
   flex: 1;
@@ -1864,7 +2277,7 @@ onBeforeUnmount(() => {
 }
 
 /* ==========================================================================
-   LEVEL 2: Mobile Subpage Styles (分类子页面样式)
+   LEVEL 2: Mobile Subpage Styles
    ========================================================================== */
 .settings-mobile-subpage {
   flex: 1;
@@ -1982,5 +2395,30 @@ onBeforeUnmount(() => {
 .settings-mobile-subpage__hub-btn:active {
   transform: scale(0.97);
   background: var(--bg-hover);
+}
+</style>
+
+<style>
+/* Teleported DsModal panel overrides (must be non-scoped to reach <Teleport to="body">) */
+.settings-modal.ds-modal__panel {
+  width: min(820px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 56px));
+  min-height: min(640px, calc(100vh - 56px));
+  max-height: min(640px, calc(100vh - 56px));
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  box-shadow: 0 24px 64px -14px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+}
+.settings-modal.ds-modal__panel .ds-modal__body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.settings-modal.ds-modal__panel .ds-modal__head {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: var(--bg-elev);
 }
 </style>

@@ -66,9 +66,55 @@ function parseChordKeys(chord: string): string[] {
   return keys.length ? keys : [chord];
 }
 
+const RECENT_COMMANDS_KEY = 'solomd.recentCommands.v1';
+const MAX_RECENT_COMMANDS = 6;
+
+function loadRecentCommandIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_COMMANDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, MAX_RECENT_COMMANDS);
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentCommandIds(ids: string[]) {
+  try {
+    localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(ids.slice(0, MAX_RECENT_COMMANDS)));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+const recentCommandIds = ref<string[]>(loadRecentCommandIds());
+
+function recordRecentCommand(id: string) {
+  if (!id) return;
+  const next = [id, ...recentCommandIds.value.filter((x) => x !== id)].slice(0, MAX_RECENT_COMMANDS);
+  recentCommandIds.value = next;
+  persistRecentCommandIds(next);
+}
+
 function localizedTitle(c: Command): string {
   const tr = t(`cmd.${c.id}`);
-  return tr && tr !== `cmd.${c.id}` ? tr : c.title;
+  if (tr && tr !== `cmd.${c.id}`) return tr;
+
+  if (c.id === 'tabs.togglePin') return `${t('palette.catFile')}: ${t('tabs.pin')} / ${t('tabs.unpin')}`;
+  if (c.id === 'tabs.closeOthers') return `${t('palette.catFile')}: ${t('tabs.closeOthers')}`;
+  if (c.id === 'tabs.closeSaved') return `${t('palette.catFile')}: ${t('tabs.closeSaved')}`;
+  if (c.id === 'tabs.reopenClosed') return `${t('palette.catFile')}: ${t('tabs.reopenClosed')}`;
+  if (c.id === 'workspace.toggleStar') return `${t('palette.catFile')}: ${t('explorer.star')} / ${t('explorer.unstar')}`;
+  if (c.id === 'format.highlight') return `${t('palette.catFormat')}: ${t('bubble.highlight')}`;
+  if (c.id === 'format.callout') return `${t('palette.catFormat')}: ${t('bubble.callout')}`;
+  if (c.id === 'format.cjkSpacing') return `${t('palette.catFormat')}: ${t('bubble.cjkSpace')}`;
+  if (c.id.startsWith('note.fromTemplate:')) {
+    const tplId = c.id.slice('note.fromTemplate:'.length);
+    return `${t('palette.catFile')}: ${t('explorer.newFromTemplate')} — ${t(`templates.${tplId}`)}`;
+  }
+  return c.title;
 }
 
 const CATEGORY_SLUG_MAP: Record<string, string> = {
@@ -240,55 +286,71 @@ interface CategoryTab {
   color?: string;
 }
 
-const CATEGORY_TABS = computed<CategoryTab[]>(() => {
-  const zh = isZh.value;
-  return [
-    { id: 'all', label: zh ? '全部' : 'All' },
-    { id: 'format', label: zh ? '格式' : 'Format', color: '#059669' },
-    { id: 'paragraph', label: zh ? '段落' : 'Paragraph', color: '#2563eb' },
-    { id: 'editor', label: zh ? '编辑' : 'Edit', color: '#0284c7' },
-    { id: 'view', label: zh ? '视图' : 'View', color: '#7c3aed' },
-    { id: 'file', label: zh ? '文件' : 'File', color: '#d97706' },
-    { id: 'fold', label: zh ? '折叠' : 'Fold', color: '#475569' },
-    { id: 'chinese', label: zh ? '中文' : 'CJK', color: '#dc2626' },
-    { id: 'tools', label: zh ? '工具' : 'Tools', color: '#0d9488' },
-  ];
-});
+const CATEGORY_TABS = computed<CategoryTab[]>(() => [
+  { id: 'all', label: t('palette.catAll') },
+  { id: 'file', label: t('palette.catFile'), color: '#d97706' },
+  { id: 'edit', label: t('palette.catEdit'), color: '#0284c7' },
+  { id: 'format', label: t('palette.catFormat'), color: '#059669' },
+  { id: 'view', label: t('palette.catView'), color: '#7c3aed' },
+  { id: 'daily', label: t('palette.catDaily'), color: '#ec4899' },
+  { id: 'export', label: t('palette.catExport'), color: '#0d9488' },
+]);
 
 function getItemTabId(item: PaletteItem): string {
+  const id = item.cmd.id;
+  const prefix = id.split('.')[0] || '';
   const slug = item.categorySlug;
-  const cat = item.category;
 
-  if (slug === 'format' || slug === 'text' || cat === '格式' || cat === '文本' || cat === '图片') {
+  if (prefix === 'daily' || slug === 'daily') {
+    return 'daily';
+  }
+  if (prefix === 'export' || slug === 'export') {
+    return 'export';
+  }
+  if (prefix === 'format' || slug === 'format' || slug === 'paragraph' || slug === 'text') {
     return 'format';
   }
-  if (slug === 'paragraph' || cat === '段落') {
-    return 'paragraph';
-  }
-  if (slug === 'editor' || slug === 'copy' || slug === 'clean' || cat === '编辑' || cat === '复制' || cat === '清理') {
-    return 'editor';
-  }
-  if (slug === 'view' || slug === 'tile' || slug === 'theme' || slug === 'slideshow' || cat === '视图' || cat === '分栏' || cat === '主题' || cat === '演示') {
+  if (
+    prefix === 'view' ||
+    prefix === 'tile' ||
+    prefix === 'theme' ||
+    prefix === 'views' ||
+    prefix === 'tags' ||
+    prefix === 'help' ||
+    slug === 'view' ||
+    slug === 'tile' ||
+    slug === 'theme' ||
+    slug === 'slideshow' ||
+    slug === 'help'
+  ) {
     return 'view';
   }
-  if (slug === 'file' || slug === 'export' || slug === 'history' || slug === 'workspace' || cat === '文件' || cat === '导出' || cat === '版本' || cat === '工作区' || cat === '标签') {
-    return 'file';
+  if (
+    prefix === 'editor' ||
+    prefix === 'search' ||
+    prefix === 'clean' ||
+    prefix === 'cn' ||
+    prefix === 'proofread' ||
+    prefix === 'fold' ||
+    prefix === 'image' ||
+    slug === 'editor' ||
+    slug === 'search' ||
+    slug === 'clean' ||
+    slug === 'chinese' ||
+    slug === 'fold' ||
+    slug === 'copy'
+  ) {
+    return 'edit';
   }
-  if (slug === 'fold' || cat === '折叠') {
-    return 'fold';
-  }
-  if (slug === 'chinese' || cat === '中文') {
-    return 'chinese';
-  }
-  return 'tools';
+  return 'file';
 }
 
 const activeCategory = ref<string>('all');
 const tabsBarRef = ref<HTMLElement | null>(null);
 
 const activeTabLabel = computed(() => {
-  const tab = CATEGORY_TABS.value.find((t) => t.id === activeCategory.value);
-  return tab?.label || (isZh.value ? '全部' : 'All');
+  const tab = CATEGORY_TABS.value.find((entry) => entry.id === activeCategory.value);
+  return tab?.label || t('palette.catAll');
 });
 
 function setCategory(id: string) {
@@ -363,7 +425,7 @@ const categoryCounts = computed<Record<string, number>>(() => {
     if (counts[tabId] !== undefined) {
       counts[tabId]++;
     } else {
-      counts.tools = (counts.tools || 0) + 1;
+      counts.file = (counts.file || 0) + 1;
     }
   }
   return counts;
@@ -374,6 +436,31 @@ const filtered = computed<PaletteItem[]>(() => {
     return queryMatchedItems.value;
   }
   return queryMatchedItems.value.filter((item) => getItemTabId(item) === activeCategory.value);
+});
+
+const showRecentSection = computed(() => !query.value.trim() && activeCategory.value === 'all');
+
+const recentItems = computed<PaletteItem[]>(() => {
+  if (!showRecentSection.value || recentCommandIds.value.length === 0) return [];
+  const byId = new Map<string, PaletteItem>();
+  for (const item of indexedCommands.value) {
+    byId.set(item.cmd.id, item);
+  }
+  const out: PaletteItem[] = [];
+  for (const id of recentCommandIds.value) {
+    const found = byId.get(id);
+    if (found) out.push(found);
+  }
+  return out;
+});
+
+const displayItems = computed<PaletteItem[]>(() => {
+  if (!showRecentSection.value || recentItems.value.length === 0) {
+    return filtered.value;
+  }
+  const recentSet = new Set(recentItems.value.map((it) => it.cmd.id));
+  const rest = filtered.value.filter((it) => !recentSet.has(it.cmd.id));
+  return [...recentItems.value, ...rest];
 });
 
 /** Safe highlight of matched characters in command name */
@@ -430,6 +517,7 @@ watch(
   () => props.open,
   async (v) => {
     if (v) {
+      recentCommandIds.value = loadRecentCommandIds();
       query.value = '';
       activeCategory.value = 'all';
       selectedIdx.value = 0;
@@ -440,7 +528,7 @@ watch(
   { immediate: true },
 );
 
-watch(filtered, () => {
+watch(displayItems, () => {
   selectedIdx.value = 0;
 });
 
@@ -468,21 +556,24 @@ function onKey(e: KeyboardEvent) {
     setCategory(tabList[nextIdx].id);
   } else if (e.key === 'ArrowDown') {
     e.preventDefault();
+    if (displayItems.value.length === 0) return;
     kbNav = true;
-    selectedIdx.value = Math.min(selectedIdx.value + 1, filtered.value.length - 1);
+    selectedIdx.value = Math.min(selectedIdx.value + 1, displayItems.value.length - 1);
   } else if (e.key === 'ArrowUp') {
     e.preventDefault();
+    if (displayItems.value.length === 0) return;
     kbNav = true;
     selectedIdx.value = Math.max(selectedIdx.value - 1, 0);
   } else if (e.key === 'Enter') {
     e.preventDefault();
-    runIdx(selectedIdx.value);
+    void runIdx(selectedIdx.value);
   }
 }
 
 async function runIdx(i: number) {
-  const item = filtered.value[i];
+  const item = displayItems.value[i];
   if (!item) return;
+  recordRecentCommand(item.cmd.id);
   emit('close');
   await Promise.resolve(item.cmd.run());
 }
@@ -582,55 +673,73 @@ function clearQuery() {
 
         <!-- Command List -->
         <ul
-          v-if="filtered.length"
+          v-if="displayItems.length"
           ref="listRef"
           v-jelly-glider="{ variant: 'row', activeSelector: '.palette__item--active', dot: false }"
           class="palette__list"
         >
-          <li
-            v-for="(item, i) in filtered"
-            :key="item.cmd.id"
-            :ref="(el) => setItemRef(el, i)"
-            class="palette__item"
-            :class="{ 'palette__item--active': i === selectedIdx }"
-            @click="runIdx(i)"
-            @mouseenter="selectedIdx = i"
-          >
-            <!-- Left Side: Category Badge & Titles -->
-            <div class="palette__item-main">
-              <span
-                v-if="item.category"
-                class="palette__tag"
-                :class="'palette__tag--' + item.categorySlug"
-                @click.stop="setCategory(getItemTabId(item))"
-                :title="isZh ? `点击筛选「${item.category}」类` : `Filter by ${item.category}`"
-              >
-                <span class="palette__tag-dot" />
-                <span class="palette__tag-text">{{ item.category }}</span>
-              </span>
-
-              <div class="palette__item-info">
-                <span class="palette__title">
-                  <template v-for="(seg, si) in getHighlightedSegments(item.name, query)" :key="si">
-                    <mark v-if="seg.match" class="palette__highlight">{{ seg.text }}</mark>
-                    <span v-else>{{ seg.text }}</span>
-                  </template>
+          <template v-for="(item, i) in displayItems" :key="item.cmd.id">
+            <li
+              v-if="showRecentSection && recentItems.length > 0 && i === 0"
+              class="palette__section-header"
+              aria-hidden="true"
+            >
+              <span class="palette__section-dot" />
+              <span>{{ t('palette.recent') }}</span>
+            </li>
+            <li
+              v-if="showRecentSection && recentItems.length > 0 && i === recentItems.length"
+              class="palette__section-header palette__section-header--sep"
+              aria-hidden="true"
+            >
+              <span>{{ t('palette.catAll') }}</span>
+            </li>
+            <li
+              :ref="(el) => setItemRef(el, i)"
+              class="palette__item"
+              :class="{
+                'palette__item--active': i === selectedIdx,
+                'palette__item--recent': showRecentSection && i < recentItems.length,
+              }"
+              @click="runIdx(i)"
+              @mouseenter="selectedIdx = i"
+            >
+              <!-- Left Side: Category Badge & Titles -->
+              <div class="palette__item-main">
+                <span
+                  v-if="item.category"
+                  class="palette__tag"
+                  :class="'palette__tag--' + item.categorySlug"
+                  @click.stop="setCategory(getItemTabId(item))"
+                  :title="isZh ? `点击筛选「${item.category}」类` : `Filter by ${item.category}`"
+                >
+                  <span class="palette__tag-dot" />
+                  <span class="palette__tag-text">{{ item.category }}</span>
                 </span>
-                <span class="palette__hint" v-if="item.cmd.hint">{{ item.cmd.hint }}</span>
-              </div>
-            </div>
 
-            <!-- Right Side: Shortcut & Enter Hint -->
-            <div class="palette__actions">
-              <span v-if="i === selectedIdx" class="palette__enter-pill">
-                <kbd class="palette__mini-kbd">↵</kbd>
-                <span class="palette__enter-text">执行</span>
-              </span>
-              <div class="palette__shortcut" v-if="item.keys.length">
-                <kbd v-for="(k, ki) in item.keys" :key="ki" class="palette__kbd">{{ k }}</kbd>
+                <div class="palette__item-info">
+                  <span class="palette__title">
+                    <template v-for="(seg, si) in getHighlightedSegments(item.name, query)" :key="si">
+                      <mark v-if="seg.match" class="palette__highlight">{{ seg.text }}</mark>
+                      <span v-else>{{ seg.text }}</span>
+                    </template>
+                  </span>
+                  <span class="palette__hint" v-if="item.cmd.hint">{{ item.cmd.hint }}</span>
+                </div>
               </div>
-            </div>
-          </li>
+
+              <!-- Right Side: Shortcut & Enter Hint -->
+              <div class="palette__actions">
+                <span v-if="i === selectedIdx" class="palette__enter-pill">
+                  <kbd class="palette__mini-kbd">↵</kbd>
+                  <span class="palette__enter-text">{{ t('commandPalette.execute') }}</span>
+                </span>
+                <div class="palette__shortcut" v-if="item.keys.length">
+                  <kbd v-for="(k, ki) in item.keys" :key="ki" class="palette__kbd">{{ k }}</kbd>
+                </div>
+              </div>
+            </li>
+          </template>
         </ul>
 
         <!-- Empty State with Interactive Suggestions -->
@@ -872,6 +981,7 @@ function clearQuery() {
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   overflow-y: hidden;
+  touch-action: pan-x;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   --jelly-bg: linear-gradient(
@@ -1010,6 +1120,32 @@ function clearQuery() {
 .palette__list::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 4px;
+}
+
+.palette__section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.palette__section-header--sep {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.palette__section-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #ff9f40);
+  flex-shrink: 0;
 }
 
 .palette__item {
@@ -1463,6 +1599,46 @@ function clearQuery() {
   transform: scale(0.985) translateY(-4px);
 }
 
+@media (max-width: 640px) {
+  .palette__backdrop {
+    padding-top: max(12px, env(safe-area-inset-top, 12px), var(--android-safe-top, 12px));
+    padding-left: 8px;
+    padding-right: 8px;
+    padding-bottom: 12px;
+  }
+  .palette {
+    width: calc(100vw - 16px);
+    max-height: min(76dvh, calc(100dvh - 24px));
+    border-radius: 15px;
+  }
+  .palette__search-bar {
+    padding: 11px 14px;
+    gap: 10px;
+  }
+  .palette__esc-pill,
+  .palette__footer {
+    display: none;
+  }
+  .palette__tabs-bar {
+    height: 44px;
+    min-height: 44px;
+    padding: 7px 10px;
+  }
+  .palette__tab-btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .palette__item {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 14px;
+  }
+  .palette__kbd {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .palette__count-dot,
   .palette__enter-pill {
@@ -1476,6 +1652,46 @@ function clearQuery() {
   .palette__item {
     transition-duration: 0.01ms !important;
   }
+}
+</style>
+
+<style>
+:root.narrow-viewport .palette__backdrop {
+  padding-top: max(12px, env(safe-area-inset-top, 12px), var(--android-safe-top, 12px));
+  padding-left: 8px;
+  padding-right: 8px;
+  padding-bottom: 12px;
+}
+:root.narrow-viewport .palette {
+  width: calc(100vw - 16px);
+  max-height: min(76dvh, calc(100dvh - 24px));
+  border-radius: 15px;
+}
+:root.narrow-viewport .palette .palette__search-bar {
+  padding: 11px 14px;
+  gap: 10px;
+}
+:root.narrow-viewport .palette .palette__esc-pill,
+:root.narrow-viewport .palette .palette__footer {
+  display: none;
+}
+:root.narrow-viewport .palette .palette__tabs-bar {
+  height: 44px;
+  min-height: 44px;
+  padding: 7px 10px;
+}
+:root.narrow-viewport .palette .palette__tab-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+:root.narrow-viewport .palette .palette__item {
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+:root.narrow-viewport .palette .palette__kbd {
+  display: none;
 }
 </style>
 

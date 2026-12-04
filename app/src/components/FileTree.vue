@@ -15,7 +15,9 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useRecentEditsStore } from '../stores/recentEdits';
 import { useFiles } from '../composables/useFiles';
+import { useDailyNotes } from '../composables/useDailyNotes';
 import { useInbox } from '../composables/useInbox';
+import { NOTE_TEMPLATES, type NoteTemplate } from '../lib/note-templates';
 import { useInboxView } from '../composables/useInboxView';
 import { useSettingsStore } from '../stores/settings';
 import { useToastsStore } from '../stores/toasts';
@@ -28,6 +30,7 @@ import { useDebouncedSearch } from '../composables/useDebouncedSearch';
 import { literalFindPattern } from '../lib/plain-find';
 import SearchSnippet from './SearchSnippet.vue';
 import { useI18n } from '../i18n';
+import { useViewport } from '../composables/useViewport';
 import { isMobile, isMacOS } from '../lib/platform';
 import { usePendingDeletes, isDeletePending, UNDO_WINDOW_MS } from '../composables/usePendingDeletes';
 import { isSafPath, fromSafPath, toSafPath, safList, safCreate, safDelete, safRename, safMove } from '../lib/saf-fs';
@@ -54,6 +57,7 @@ interface Node extends Entry {
 const workspace = useWorkspaceStore();
 const recentEdits = useRecentEditsStore();
 const files = useFiles();
+const daily = useDailyNotes();
 const inbox = useInbox();
 const inboxView = useInboxView();
 const settings = useSettingsStore();
@@ -102,7 +106,63 @@ async function copyNodeRelativePath(node: Node) {
 }
 const tabs = useTabsStore();
 const { t } = useI18n();
+const { isNarrow } = useViewport();
 const pendingDeletes = usePendingDeletes();
+
+function closeDrawer() {
+  window.dispatchEvent(new CustomEvent('solomd:close-drawer'));
+}
+
+const templateMenuOpen = ref(false);
+const starredExpanded = ref(true);
+
+function closeTemplateMenu() {
+  templateMenuOpen.value = false;
+}
+
+function toggleTemplateMenu() {
+  closeSwitcher();
+  closeCtx();
+  templateMenuOpen.value = !templateMenuOpen.value;
+}
+
+async function onOpenDailyToday() {
+  closeTemplateMenu();
+  if (isNarrow.value) closeDrawer();
+  await daily.openTodayNote();
+}
+
+function onPickTemplate(tpl: NoteTemplate) {
+  closeTemplateMenu();
+  window.dispatchEvent(
+    new CustomEvent('solomd:menu-action', { detail: `note.fromTemplate:${tpl.id}` }),
+  );
+  if (isNarrow.value) closeDrawer();
+}
+
+function starredFileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+function isStarredPathActive(path: string): boolean {
+  const active = tabs.activeTab?.filePath;
+  return !!active && notePathKey(active) === notePathKey(path);
+}
+
+async function onOpenStarredFile(path: string) {
+  if (isNarrow.value) closeDrawer();
+  await files.openPath(path);
+}
+
+function toggleStarPath(path: string) {
+  const added = workspace.toggleStar(path);
+  toasts.success(t(added ? 'explorer.starredToast' : 'explorer.unstarredToast'));
+}
+
+function toggleNodeStar(node: Node) {
+  closeCtx();
+  toggleStarPath(node.path);
+}
 
 const root = ref<Node | null>(null);
 /** Root <aside> element — scoping DOM queries (reveal scroll) to this tree. */
@@ -566,18 +626,55 @@ interface InlineEdit {
 const editing = ref<InlineEdit | null>(null);
 const editInput = ref<HTMLInputElement | null>(null);
 
+function clampCtxPosition(rawX: number, rawY: number, menuWidth: number, menuHeight: number) {
+  const pad = 10;
+  const maxX = Math.max(pad, window.innerWidth - menuWidth - pad);
+  const maxY = Math.max(pad, window.innerHeight - menuHeight - pad);
+  return {
+    x: Math.min(Math.max(pad, rawX), maxX),
+    y: Math.min(Math.max(pad, rawY), maxY),
+  };
+}
+
+function openCtxAt(clientX: number, clientY: number, node: Node | null) {
+  ctxFocusedIndex.value = -1;
+  const coarse = isNarrow.value || (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches);
+  const estWidth = coarse ? 220 : 205;
+  const estHeight = coarse ? 340 : 290;
+  const pos = clampCtxPosition(clientX, clientY, estWidth, estHeight);
+  ctx.value = { x: pos.x, y: pos.y, node };
+  void nextTick(() => {
+    const el = ctxMenuRef.value;
+    if (el && ctx.value) {
+      const rect = el.getBoundingClientRect();
+      const refined = clampCtxPosition(clientX, clientY, rect.width || estWidth, rect.height || estHeight);
+      ctx.value = { ...ctx.value, x: refined.x, y: refined.y };
+      el.focus();
+    }
+  });
+}
+
 function openCtx(e: MouseEvent, node: Node | null) {
   e.preventDefault();
   e.stopPropagation();
-  ctxFocusedIndex.value = -1;
-  const menuWidth = 205;
-  const menuHeight = 290;
-  const x = Math.min(e.clientX, window.innerWidth - menuWidth - 10);
-  const y = Math.min(e.clientY, window.innerHeight - menuHeight - 10);
-  ctx.value = { x: Math.max(10, x), y: Math.max(10, y), node };
-  void nextTick(() => {
-    ctxMenuRef.value?.focus();
-  });
+  let x = e.clientX;
+  let y = e.clientY;
+  // When opened via row action button or keyboard, anchor neatly to the trigger element
+  const target = e.currentTarget as HTMLElement | null;
+  if (target?.classList?.contains('ftree__row-more')) {
+    if (ctx.value && node && ctx.value.node?.path === node.path) {
+      closeCtx();
+      return;
+    }
+    const rect = target.getBoundingClientRect();
+    x = rect.right - 205;
+    y = rect.bottom + 4;
+  } else if (x === 0 && y === 0 && target) {
+    const rect = target.getBoundingClientRect();
+    x = rect.left + 12;
+    y = rect.bottom + 4;
+  }
+  openCtxAt(x, y, node);
 }
 function closeCtx() {
   ctx.value = null;
@@ -730,6 +827,7 @@ function onRenameKey(e: KeyboardEvent) {
  *  delete actually took effect. */
 function forgetRecentPaths(path: string, isDir: boolean) {
   workspace.removeRecent(path);
+  workspace.removeStarred(path);
   recentEdits.forget(path);
   if (!isDir) return;
   const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/';
@@ -822,6 +920,7 @@ async function deleteNode(node: Node) {
  *  MRU slot and the MFU edit count from the old path onto the new one, so the
  *  quick switcher keeps tracking the file instead of offering a dead path. */
 function migrateRecentPaths(from: string, to: string) {
+  workspace.migrateStarred(from, to);
   const paths = new Set([...workspace.recentFiles, ...Object.keys(recentEdits.counts)]);
   for (const path of paths) {
     const target = migratedNotePath(path, from, to);
@@ -994,7 +1093,57 @@ const SUPPRESS_CLICK_MS = 400;
 const dragNodePath = ref('');
 const dropDirPath = ref('');
 
+// Touch long-press context menu (never blocks vertical scroll)
+const LONG_PRESS_MS = 520;
+const LONG_PRESS_MOVE_PX = 8;
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let longPressStart: { x: number; y: number; node: Node } | null = null;
+
+function cancelLongPress() {
+  if (longPressTimer) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+  longPressStart = null;
+  window.removeEventListener('pointermove', onLongPressMove);
+  window.removeEventListener('pointerup', cancelLongPress);
+  window.removeEventListener('pointercancel', cancelLongPress);
+  window.removeEventListener('scroll', cancelLongPress, true);
+}
+
+function onLongPressMove(e: PointerEvent) {
+  if (!longPressStart) return;
+  const dx = e.clientX - longPressStart.x;
+  const dy = e.clientY - longPressStart.y;
+  if (dx * dx + dy * dy > LONG_PRESS_MOVE_PX * LONG_PRESS_MOVE_PX) {
+    cancelLongPress();
+  }
+}
+
 function onNodeDragDown(e: PointerEvent, node: Node) {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.ftree__row-more')) return;
+
+  if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+    cancelLongPress();
+    longPressStart = { x: e.clientX, y: e.clientY, node };
+    window.addEventListener('pointermove', onLongPressMove, { passive: true });
+    window.addEventListener('pointerup', cancelLongPress, { passive: true });
+    window.addEventListener('pointercancel', cancelLongPress, { passive: true });
+    window.addEventListener('scroll', cancelLongPress, true);
+    longPressTimer = setTimeout(() => {
+      const start = longPressStart;
+      cancelLongPress();
+      if (!start) return;
+      suppressClickUntil = Date.now() + SUPPRESS_CLICK_MS;
+      try {
+        navigator.vibrate?.(12);
+      } catch {}
+      openCtxAt(start.x, start.y, start.node);
+    }, LONG_PRESS_MS);
+    return;
+  }
+
   if (e.pointerType !== 'mouse' || e.button !== 0) return;
   dragPress = { x: e.clientX, y: e.clientY, node };
   dragActive = false;
@@ -1187,6 +1336,12 @@ function getCtxActionButtons(): HTMLButtonElement[] {
 
 // Close the context menu on any outside click / escape.
 function onWindowPointerDown(e: PointerEvent) {
+  if (templateMenuOpen.value) {
+    const target = e.target as HTMLElement | null;
+    if (!target?.closest('.ftree__tpl-popover') && !target?.closest('.ftree__quick-btn--tpl')) {
+      closeTemplateMenu();
+    }
+  }
   if (switcherOpen.value) {
     const target = e.target as HTMLElement | null;
     if (!target?.closest('.ftree__switcher-menu') && !target?.closest('.ftree__switcher-btn')) {
@@ -1237,6 +1392,7 @@ function onWindowKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     closeCtx();
     closeSwitcher();
+    closeTemplateMenu();
     if (editing.value) editing.value = null;
   }
 }
@@ -1256,6 +1412,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKey);
   window.removeEventListener('click', onCaptureClick, true);
   cleanupDragState();
+  cancelLongPress();
   if (modePillTimer) clearTimeout(modePillTimer);
   if (fileDotTimer) clearTimeout(fileDotTimer);
   if (fileSyncRaf) cancelAnimationFrame(fileSyncRaf);
@@ -1516,6 +1673,54 @@ watch(fileListRef, (el) => {
       </div>
     </div>
 
+    <!-- Quick Create Bar: Daily Note + Note Templates -->
+    <div class="ftree__quickbar-wrap">
+      <div class="ftree__quickbar">
+        <button
+          type="button"
+          class="ftree__quick-btn ftree__quick-btn--daily"
+          :title="t('explorer.dailyTodayTooltip')"
+          @click="onOpenDailyToday"
+        >
+          <span class="ftree__quick-label">{{ t('explorer.dailyToday') }}</span>
+        </button>
+        <button
+          type="button"
+          class="ftree__quick-btn ftree__quick-btn--tpl"
+          :class="{ 'is-open': templateMenuOpen }"
+          :title="t('explorer.newFromTemplateTooltip')"
+          :aria-expanded="templateMenuOpen"
+          @click.stop="toggleTemplateMenu"
+        >
+          <span class="ftree__quick-label">{{ t('explorer.newFromTemplate') }}</span>
+          <span class="ftree__quick-caret" aria-hidden="true">▾</span>
+        </button>
+      </div>
+      <Transition name="ftree-ctx">
+        <div
+          v-if="templateMenuOpen"
+          class="ftree__tpl-popover"
+          role="menu"
+          @click.stop
+        >
+          <button
+            v-for="tpl in NOTE_TEMPLATES"
+            :key="tpl.id"
+            type="button"
+            class="ftree__tpl-item"
+            role="menuitem"
+            :title="t(tpl.descKey)"
+            @click="onPickTemplate(tpl)"
+          >
+            <span class="ftree__tpl-text">
+              <span class="ftree__tpl-title">{{ t(tpl.labelKey) }}</span>
+              <span class="ftree__tpl-desc">{{ t(tpl.descKey) }}</span>
+            </span>
+          </button>
+        </div>
+      </Transition>
+    </div>
+
     <!-- Instant Filter & Search Bar -->
     <div v-if="root" class="ftree__filter-box">
       <div class="ftree__filter-input-wrap">
@@ -1582,6 +1787,71 @@ watch(fileListRef, (el) => {
         </button>
       </div>
     </div>
+
+    <!-- Pinned Starred Favorites Section -->
+    <section
+      v-if="workspace.starredFiles.length > 0 && !(root && searchMode === 'content' && searchQuery.trim())"
+      class="ftree__starred"
+      :aria-label="t('explorer.starredSection')"
+    >
+      <button
+        type="button"
+        class="ftree__starred-head"
+        :aria-expanded="starredExpanded"
+        @click="starredExpanded = !starredExpanded"
+      >
+        <svg
+          class="ftree__starred-caret"
+          :class="{ 'is-open': starredExpanded }"
+          viewBox="0 0 16 16"
+          width="10"
+          height="10"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M5.5 3.5l4.5 4.5L5.5 12.5" />
+        </svg>
+        <svg
+          class="ftree__starred-star"
+          viewBox="0 0 16 16"
+          width="11"
+          height="11"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.33L8 11.53 4.11 13.58l.74-4.33L1.7 6.18l4.35-.63L8 1.6z" />
+        </svg>
+        <span class="ftree__starred-title">{{ t('explorer.starredSection') }}</span>
+        <span class="ftree__starred-count">{{ workspace.starredFiles.length }}</span>
+      </button>
+      <ul v-if="starredExpanded" class="ftree__starred-list">
+        <li
+          v-for="starPath in workspace.starredFiles"
+          :key="starPath"
+          class="ftree__starred-item"
+          :class="{ 'is-active': isStarredPathActive(starPath) }"
+          :title="starPath"
+          @click="onOpenStarredFile(starPath)"
+        >
+          <span class="ftree__starred-name">{{ starredFileName(starPath) }}</span>
+          <button
+            type="button"
+            class="ftree__starred-unstar"
+            :title="t('explorer.unstar')"
+            :aria-label="t('explorer.unstar')"
+            @click.stop="toggleStarPath(starPath)"
+          >
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true">
+              <path d="M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.33L8 11.53 4.11 13.58l.74-4.33L1.7 6.18l4.35-.63L8 1.6z" />
+            </svg>
+          </button>
+        </li>
+      </ul>
+    </section>
 
     <div v-if="!root" class="ftree__empty">
       <div class="ftree__empty-orb" aria-hidden="true">
@@ -1774,7 +2044,7 @@ watch(fileListRef, (el) => {
         <div v-if="searchMode === 'name' && searchQuery.trim() && matchCount === 0" class="ftree__empty-search">
           <p class="ftree__empty-msg">{{ t('explorer.noMatchingFiles') || '未找到匹配文件' }}</p>
           <button type="button" class="ftree__empty-action" @click="setSearchMode('content')">
-            👉 {{ (t('explorer.searchInContentAction') || '在全文内容中检索 “{query}” (Enter)').replace('{query}', searchQuery) }}
+            {{ (t('explorer.searchInContentAction') || '在全文内容中检索 “{query}” (Enter)').replace('{query}', searchQuery) }}
           </button>
         </div>
 
@@ -1821,6 +2091,7 @@ watch(fileListRef, (el) => {
               @toggle="toggle"
               @contextmenu="openCtx"
               @nodedrag="onNodeDragDown"
+              @toggle-star="toggleStarPath"
             />
             <li v-if="root.truncated" class="ftree__truncated" :title="t('explorer.folderTruncatedHint')">
               {{ t('explorer.folderTruncated') }}
@@ -1849,6 +2120,15 @@ watch(fileListRef, (el) => {
               <span class="ftree__ctx-label">{{ t('explorer.newFolder') }}</span>
             </button>
           </template>
+          <button
+            v-if="ctx.node && !ctx.node.is_dir"
+            class="ftree__ctx-item ftree__ctx-item--star"
+            @click="toggleNodeStar(ctx.node)"
+          >
+            <span class="ftree__ctx-label">
+              {{ workspace.isStarred(ctx.node.path) ? t('explorer.unstar') : t('explorer.star') }}
+            </span>
+          </button>
           <div v-if="ctx.node" class="ftree__ctx-sep"></div>
           <button v-if="ctx.node" class="ftree__ctx-item" @click="startRename(ctx.node)">
             <span class="ftree__ctx-label">{{ t('explorer.rename') }}</span>
@@ -1912,12 +2192,14 @@ export const FileTreeNode = defineComponent({
     dragPath: { type: String, default: '' },
     dropPath: { type: String, default: '' },
   },
-  emits: ['toggle', 'contextmenu', 'nodedrag'],
+  emits: ['toggle', 'contextmenu', 'nodedrag', 'toggle-star'],
   setup(props, { emit }) {
     // #182 — the full-names toggle lives in settings; this inner component is
     // module-scoped so it can't close over <script setup>'s store instance.
     const nodeSettings = useSettingsStore();
     const nodeTabs = useTabsStore();
+    const nodeWorkspace = useWorkspaceStore();
+    const { t: nodeT } = useI18n();
     const subtreeHasInbox = (node: any): boolean => {
       if (!node.is_dir) return props.inboxPaths.has(node.path);
       if (!node.children) return false;
@@ -2242,6 +2524,65 @@ export const FileTreeNode = defineComponent({
             !n.is_dir && props.inboxPaths.has(n.path)
               ? h('span', { class: 'ftree__inbox-dot', title: 'inbox' }, '●')
               : null,
+            !n.is_dir
+              ? h(
+                  'button',
+                  {
+                    class: ['ftree__row-star', { 'is-starred': nodeWorkspace.isStarred(n.path) }],
+                    type: 'button',
+                    title: nodeWorkspace.isStarred(n.path) ? nodeT('explorer.unstar') : nodeT('explorer.star'),
+                    'aria-label': nodeWorkspace.isStarred(n.path) ? nodeT('explorer.unstar') : nodeT('explorer.star'),
+                    'aria-pressed': nodeWorkspace.isStarred(n.path),
+                    onPointerdown: (e: PointerEvent) => {
+                      e.stopPropagation();
+                    },
+                    onClick: (e: MouseEvent) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      emit('toggle-star', n.path);
+                    },
+                  },
+                  [
+                    h(
+                      'svg',
+                      {
+                        viewBox: '0 0 16 16',
+                        width: 11,
+                        height: 11,
+                        fill: nodeWorkspace.isStarred(n.path) ? 'currentColor' : 'none',
+                        stroke: 'currentColor',
+                        strokeWidth: '1.5',
+                        strokeLinecap: 'round',
+                        strokeLinejoin: 'round',
+                        'aria-hidden': 'true',
+                      },
+                      [
+                        h('path', {
+                          d: 'M8 1.6l1.95 3.95 4.35.63-3.15 3.07.74 4.33L8 11.53 4.11 13.58l.74-4.33L1.7 6.18l4.35-.63L8 1.6z',
+                        }),
+                      ],
+                    ),
+                  ],
+                )
+              : null,
+            h(
+              'button',
+              {
+                class: 'ftree__row-more',
+                type: 'button',
+                title: nodeT('mobileUi.moreRowActions'),
+                'aria-label': nodeT('mobileUi.moreRowActions'),
+                onPointerdown: (e: PointerEvent) => {
+                  e.stopPropagation();
+                },
+                onClick: (e: MouseEvent) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  emit('contextmenu', e, n);
+                },
+              },
+              '⋯'
+            ),
           ]
         ),
       ];
@@ -2262,6 +2603,7 @@ export const FileTreeNode = defineComponent({
               onToggle: (target: any) => emit('toggle', target),
               onContextmenu: (event: MouseEvent, target: any) => emit('contextmenu', event, target),
               onNodedrag: (event: PointerEvent, target: any) => emit('nodedrag', event, target),
+              onToggleStar: (path: string) => emit('toggle-star', path),
             })
           );
         }
@@ -2334,6 +2676,295 @@ export const FileTreeNode = defineComponent({
 .ftree__hbtn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+/* Quick Create Bar (Daily Note + Note Templates) */
+.ftree__quickbar-wrap {
+  position: relative;
+  padding: 2px 10px 6px;
+  flex-shrink: 0;
+}
+.ftree__quickbar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-hover) 40%, transparent);
+  overflow: hidden;
+}
+.ftree__quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.ftree__quick-btn + .ftree__quick-btn {
+  border-left: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+}
+.ftree__quick-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.ftree__quick-btn:active {
+  background: color-mix(in srgb, var(--bg-active, var(--bg-hover)) 85%, transparent);
+}
+.ftree__quick-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+}
+.ftree__quick-btn.is-open {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  color: var(--accent);
+}
+.ftree__quick-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ftree__quick-caret {
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+.ftree__quick-btn.is-open .ftree__quick-caret {
+  transform: rotate(180deg);
+  opacity: 1;
+}
+
+/* Compact text-only template picker popover */
+.ftree__tpl-popover {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 10px;
+  right: 10px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid var(--glass-border, var(--border));
+  box-shadow: var(--glass-shadow-pop, 0 10px 28px rgba(0, 0, 0, 0.18)), var(--glass-highlight);
+  max-height: min(280px, 50vh);
+  overflow-y: auto;
+}
+.ftree__tpl-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.ftree__tpl-item:hover,
+.ftree__tpl-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.ftree__tpl-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.ftree__tpl-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ftree__tpl-desc {
+  font-size: 10.5px;
+  color: var(--text-faint);
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Starred Favorites Section */
+.ftree__starred {
+  margin: 0 8px 6px;
+  padding: 3px 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-hover) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  flex-shrink: 0;
+}
+.ftree__starred-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 24px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.ftree__starred-head:hover {
+  background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
+  color: var(--text);
+}
+.ftree__starred-caret {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  transition: transform 0.18s ease;
+}
+.ftree__starred-caret.is-open {
+  transform: rotate(90deg);
+}
+.ftree__starred-star {
+  width: 11px;
+  height: 11px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.ftree__starred-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ftree__starred-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.ftree__starred-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.ftree__starred-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  margin: 1px 0;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.ftree__starred-item:hover {
+  background: color-mix(in srgb, var(--bg-hover) 75%, transparent);
+  color: var(--text);
+}
+.ftree__starred-item.is-active {
+  background: linear-gradient(90deg, var(--accent-soft), transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+.ftree__starred-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ftree__starred-unstar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, transform 0.14s ease, background-color 0.14s ease;
+}
+.ftree__starred-unstar:hover {
+  opacity: 1;
+  background: var(--accent-soft);
+  transform: scale(1.06);
+}
+
+/* Inline star toggle button inside file tree rows */
+:deep(.ftree__row-star) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 0;
+  height: 20px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  overflow: hidden;
+  opacity: 0;
+  transition: width 0.14s ease, opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+:deep(.ftree__item:hover .ftree__row-star),
+:deep(.ftree__item:focus-within .ftree__row-star),
+:deep(.ftree__item--context-target .ftree__row-star) {
+  width: 20px;
+  opacity: 0.72;
+}
+:deep(.ftree__row-star.is-starred) {
+  width: 20px;
+  opacity: 1;
+  color: var(--accent);
+}
+:deep(.ftree__row-star:hover),
+:deep(.ftree__row-star:focus-visible) {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--accent-soft);
+  outline: none;
 }
 
 /* Filter & Search Bar */
@@ -3150,13 +3781,16 @@ body.dark .ftree__inbox:hover {
 .ftree__ctx {
   position: fixed;
   z-index: 10000;
-  min-width: 195px;
-  padding: 5px;
+  min-width: 180px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
+  padding: 4px;
   background: var(--glass-popover, var(--bg-elev));
   backdrop-filter: blur(22px) saturate(175%);
   -webkit-backdrop-filter: blur(22px) saturate(175%);
   border: 1px solid var(--glass-border, var(--border));
-  border-radius: 10px;
+  border-radius: 8px;
   box-shadow: var(--glass-shadow-pop, 0 16px 36px rgba(0, 0, 0, 0.12)), var(--glass-highlight);
   user-select: none;
   outline: none;
@@ -3167,19 +3801,20 @@ body.dark .ftree__inbox:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   width: 100%;
-  min-height: 28px;
-  padding: 5px 9px;
-  border-radius: 6px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--text);
   cursor: pointer;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 450;
-  line-height: 1.4;
+  line-height: 1;
   text-align: left;
   transition: background-color 0.12s ease, color 0.12s ease;
   user-select: none;
@@ -3194,16 +3829,20 @@ body.dark .ftree__inbox:hover {
 
 .ftree__ctx-label {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .ftree__ctx-kbd {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 400;
   color: var(--text-faint);
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
   margin-left: auto;
+  flex-shrink: 0;
   opacity: 0.75;
 }
 
@@ -3226,7 +3865,7 @@ body.dark .ftree__inbox:hover {
 .ftree__ctx-sep {
   height: 1px;
   background: var(--glass-border, var(--border));
-  margin: 4px 6px;
+  margin: 3px 6px;
 }
 
 /* Context menu animation */
@@ -3285,14 +3924,51 @@ body.dark .ftree__inbox:hover {
   flex: 1;
 }
 
-/* Mobile touch ergonomics (<640px) */
+/* Row context menu trigger button */
+:deep(.ftree__row-more) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-left: 0;
+  margin-right: -4px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+:deep(.ftree__item:hover .ftree__row-more),
+:deep(.ftree__item:focus-within .ftree__row-more),
+:deep(.ftree__item--context-target .ftree__row-more) {
+  opacity: 0.9;
+}
+
+:deep(.ftree__row-more:hover),
+:deep(.ftree__row-more:focus-visible) {
+  opacity: 1;
+  background: var(--bg-active, var(--bg-hover));
+  border-color: var(--glass-border, var(--border));
+  color: var(--text);
+  outline: none;
+}
+
+/* Mobile & touch ergonomics (<640px, coarse pointer, or narrow-viewport) */
 @media (max-width: 640px) {
   :deep(.ftree__item) {
-    min-height: 36px;
-    height: 36px;
+    min-height: 38px;
+    height: 38px;
     font-size: 14px;
     gap: 8px;
-    padding-right: 10px;
+    padding-right: 8px;
     margin: 2px 0;
   }
   :deep(.ftree__chevron-wrap) {
@@ -3304,9 +3980,34 @@ body.dark .ftree__inbox:hover {
     width: 16px;
     height: 16px;
   }
-  .ftree__hbtn {
+  :deep(.ftree__row-star) {
     width: 28px;
     height: 28px;
+    opacity: 0.65;
+  }
+  :deep(.ftree__row-star.is-starred) {
+    opacity: 1;
+  }
+  :deep(.ftree__row-more) {
+    opacity: 0.72;
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+    margin-right: -2px;
+    border-radius: 8px;
+  }
+  .ftree__hbtn {
+    width: 32px;
+    height: 32px;
+  }
+  .ftree__ctx-item {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .ftree__ctx-kbd {
+    display: none;
   }
   .ftree__filter-box {
     padding: 8px 10px;
@@ -3322,5 +4023,115 @@ body.dark .ftree__inbox:hover {
     font-size: 12px;
     padding: 0 8px;
   }
+  .ftree__quickbar {
+    height: 32px;
+  }
+  .ftree__quick-btn {
+    font-size: 12.5px;
+  }
+  .ftree__tpl-item {
+    min-height: 38px;
+    padding: 5px 10px;
+  }
+  .ftree__starred-item {
+    height: 34px;
+    font-size: 13px;
+  }
+  .ftree__starred-unstar {
+    width: 28px;
+    height: 28px;
+    opacity: 0.92;
+  }
+}
+
+@media (pointer: coarse) {
+  :deep(.ftree__row-star) {
+    width: 28px;
+    height: 28px;
+    opacity: 0.65;
+  }
+  :deep(.ftree__row-star.is-starred) {
+    opacity: 1;
+  }
+  :deep(.ftree__row-more) {
+    opacity: 0.72;
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+    margin-right: -2px;
+    border-radius: 8px;
+  }
+  .ftree__hbtn {
+    width: 32px;
+    height: 32px;
+  }
+  .ftree__ctx-item {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .ftree__ctx-kbd {
+    display: none;
+  }
+}
+</style>
+
+<style>
+:root.narrow-viewport .ftree .ftree__hbtn {
+  width: 32px;
+  height: 32px;
+}
+:root.narrow-viewport .ftree .ftree__item {
+  min-height: 38px;
+  height: 38px;
+  font-size: 14px;
+  gap: 8px;
+  padding-right: 8px;
+  margin: 2px 0;
+}
+:root.narrow-viewport .ftree .ftree__row-star {
+  width: 28px;
+  height: 28px;
+  opacity: 0.65;
+}
+:root.narrow-viewport .ftree .ftree__row-star.is-starred {
+  opacity: 1;
+}
+:root.narrow-viewport .ftree .ftree__row-more {
+  opacity: 0.72;
+  width: 32px;
+  height: 32px;
+  font-size: 16px;
+  margin-right: -2px;
+  border-radius: 8px;
+}
+:root.narrow-viewport .ftree__ctx .ftree__ctx-item {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+:root.narrow-viewport .ftree__ctx .ftree__ctx-kbd {
+  display: none;
+}
+:root.narrow-viewport .ftree .ftree__quickbar {
+  height: 32px;
+}
+:root.narrow-viewport .ftree .ftree__quick-btn {
+  font-size: 12.5px;
+}
+:root.narrow-viewport .ftree .ftree__tpl-item {
+  min-height: 38px;
+  padding: 5px 10px;
+}
+:root.narrow-viewport .ftree .ftree__starred-item {
+  height: 34px;
+  font-size: 13px;
+}
+:root.narrow-viewport .ftree .ftree__starred-unstar {
+  width: 28px;
+  height: 28px;
+  opacity: 0.92;
 }
 </style>

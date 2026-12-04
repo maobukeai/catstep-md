@@ -1,26 +1,13 @@
 <script setup lang="ts">
 /**
- * F3 — Typed relationships panel (v4.6, design-system rebuild in v4.6.1).
+ * F3 — Typed relationships panel (v4.6, design-system rebuild in v4.6.1,
+ * Wave 5 aurora card hierarchy & narrow-viewport touch ergonomics upgrade).
  *
- * Two stacked sections in one right-sidebar pane, built entirely on the `ui/`
- * design system (DsPanel / DsButton / DsInput / DsChip / DsListRow / DsTooltip)
- * — no raw hex, no ad-hoc CSS islands — matching NeighborhoodPanel / InboxView /
- * TypesPanel for density and focus rings:
+ * Two stacked sections in one right-sidebar pane, built on the `ui/`
+ * design system (DsPanel / DsButton / DsInput / DsChip / DsListRow / DsTooltip):
  *   1. "Relationships" — editable FORWARD edges authored in the active doc's
- *      YAML front matter: one group per relationship key (humanized label),
- *      clickable removable ref chips (DsChip), an inline note-search "add target"
- *      control per group, plus an "Add relationship" key+target form. Suggested
- *      starter keys (belongs_to / related_to / has) appear as faint placeholder
- *      slots when absent.
- *   2. "Referenced by" — read-only DERIVED inverse edges, grouped by resolved
- *      inverse label (Children / Referenced by / ← Custom), rows via DsListRow.
- *
- * Dirty guard: when the active buffer is dirty (`editability.canEdit === false`)
- * a "save the doc first" banner shows and every edit affordance is disabled, so
- * the guard is *visible* before a click — not just a toast after the failed write.
- *
- * All edits go through useRelationships → write_file; after the watcher emits
- * `solomd://index-updated`, idx.entries refreshes and both sections recompute.
+ *      YAML front matter.
+ *   2. "Referenced by" — read-only DERIVED inverse edges.
  */
 import { computed, onMounted, ref, watch, nextTick } from 'vue';
 import { useTabsStore } from '../stores/tabs';
@@ -49,8 +36,6 @@ const { t } = useI18n();
 defineProps<{ collapsed?: boolean }>();
 const emit = defineEmits<{ close: []; 'toggle-collapse': [] }>();
 
-/** Suggested starter relationship keys, shown as placeholder slots when the
- *  active doc doesn't already declare them. */
 const SUGGESTED_KEYS = ['belongs_to', 'related_to', 'has'];
 
 const activePath = computed(() => tabs.activeTab?.filePath ?? null);
@@ -61,8 +46,6 @@ const activeStem = computed(() => {
 });
 const isMarkdown = computed(() => tabs.activeTab?.language === 'markdown');
 
-/** Reactive editability — drives the dirty-guard banner and disables every
- *  edit affordance while the active buffer has unsaved changes. */
 const editability = rel.editability;
 const canEdit = computed(() => editability.value.canEdit);
 
@@ -76,7 +59,6 @@ const suggestedAbsent = computed(() =>
   SUGGESTED_KEYS.filter((k) => !forwardKeys.value.some((fk) => fk.toLowerCase() === k)),
 );
 
-/** Resolve a `[[stem]]` ref to a display title (index title or the stem). */
 function refTitle(ref: string): string {
   const target = parseWikilinkTarget(ref);
   const e = idx.byStem.get(target.toLowerCase());
@@ -136,7 +118,6 @@ watch(activeStem, reloadInverse);
 watch(() => idx.entries, reloadInverse);
 onMounted(reloadInverse);
 
-/** Whether the forward section is entirely empty (no groups, no suggestions). */
 const forwardEmpty = computed(
   () => forwardKeys.value.length === 0 && suggestedAbsent.value.length === 0,
 );
@@ -164,8 +145,6 @@ function focusAddInput() {
   root?.querySelector?.('input')?.focus();
 }
 
-/** Note-search candidates over the index, filtered by stem/title, excluding
- *  the active doc and refs already present under the open key. */
 const addCandidates = computed<IndexEntry[]>(() => {
   if (!addOpenKey.value) return [];
   const q = addQuery.value.trim().toLowerCase();
@@ -271,16 +250,36 @@ async function commitAddRel(stem: string) {
 </script>
 
 <template>
-  <DsPanel grip :collapsed="collapsed" @close="emit('close')" @toggle-collapse="emit('toggle-collapse')">
+  <DsPanel
+    class="rel"
+    grip
+    :collapsed="collapsed"
+    @close="emit('close')"
+    @toggle-collapse="emit('toggle-collapse')"
+  >
     <template #title>{{ t('relationships.heading') }}</template>
 
-    <div v-if="!idx.ready" class="rel__empty">
-      <div class="rel__empty-icon" aria-hidden="true">🔗</div>
+    <div v-if="!idx.ready" class="rel__empty rel__empty--card">
+      <div class="rel__empty-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+      </div>
       <p class="rel__empty-title">{{ t('relationships.openFolder') }}</p>
+      <p class="rel__empty-hint">{{ t('ragPro.addRelationHint') }}</p>
     </div>
-    <div v-else-if="!activePath || !isMarkdown" class="rel__empty">
-      <div class="rel__empty-icon" aria-hidden="true">📄</div>
+    <div v-else-if="!activePath || !isMarkdown" class="rel__empty rel__empty--card">
+      <div class="rel__empty-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="13" y2="17" />
+        </svg>
+      </div>
       <p class="rel__empty-title">{{ t('relationships.noActive') }}</p>
+      <p class="rel__empty-hint">{{ t('ragPro.addRelationHint') }}</p>
     </div>
 
     <div v-else class="rel__body">
@@ -291,14 +290,18 @@ async function commitAddRel(stem: string) {
 
       <!-- SECTION 1 — Forward (editable) -->
       <section class="rel__region">
-        <div class="rel__region-label">{{ t('relationships.forward') }}</div>
+        <div class="rel__region-label">
+          <span>{{ t('relationships.forward') }}</span>
+          <DsChip v-if="forwardKeys.length" size="sm">{{ forwardKeys.length }}</DsChip>
+        </div>
 
         <div v-if="forwardEmpty" class="rel__region-empty">
-          {{ t('relationships.noForward') }}
+          <p class="rel__region-empty-title">{{ t('relationships.noForward') }}</p>
+          <p class="rel__region-empty-hint">{{ t('ragPro.addRelationHint') }}</p>
         </div>
 
         <div v-for="key in forwardKeys" :key="key" class="rel__group">
-          <div class="rel__group-label">{{ humanizeKey(key) }}</div>
+          <div class="rel__group-label" :title="humanizeKey(key)">{{ humanizeKey(key) }}</div>
           <div class="rel__chips">
             <DsChip
               v-for="ref in forward[key]"
@@ -309,7 +312,7 @@ async function commitAddRel(stem: string) {
               class="rel__chip"
               @remove="onRemove(key, ref)"
             >
-              <button class="rel__chip-link" type="button" @click="openRef(ref)">
+              <button class="rel__chip-link" type="button" :title="refTitle(ref)" @click="openRef(ref)">
                 {{ refTitle(ref) }}
               </button>
             </DsChip>
@@ -330,10 +333,12 @@ async function commitAddRel(stem: string) {
                 :key="c.path"
                 as="div"
                 :active="i === addHighlight"
+                :title="c.title || c.stem"
+                class="rel__add-option"
                 @mousedown.prevent="commitAdd(c.stem)"
                 @mouseenter="addHighlight = i"
               >
-                {{ c.title || c.stem }}
+                <span class="rel__row-text">{{ c.title || c.stem }}</span>
               </DsListRow>
             </ul>
           </div>
@@ -355,7 +360,7 @@ async function commitAddRel(stem: string) {
           :key="`sug-${key}`"
           class="rel__group rel__group--ghost"
         >
-          <div class="rel__group-label rel__group-label--ghost">{{ humanizeKey(key) }}</div>
+          <div class="rel__group-label rel__group-label--ghost" :title="humanizeKey(key)">{{ humanizeKey(key) }}</div>
           <DsButton
             variant="ghost"
             size="sm"
@@ -398,10 +403,12 @@ async function commitAddRel(stem: string) {
                 :key="c.path"
                 as="div"
                 :active="i === newTargetHighlight"
+                :title="c.title || c.stem"
+                class="rel__add-option"
                 @mousedown.prevent="commitAddRel(c.stem)"
                 @mouseenter="newTargetHighlight = i"
               >
-                {{ c.title || c.stem }}
+                <span class="rel__row-text">{{ c.title || c.stem }}</span>
               </DsListRow>
             </ul>
             <DsButton variant="ghost" size="sm" @click="closeAddRel">
@@ -413,7 +420,10 @@ async function commitAddRel(stem: string) {
 
       <!-- SECTION 2 — Referenced by (read-only, derived) -->
       <section class="rel__region">
-        <div class="rel__region-label">{{ t('relationships.referencedBy') }}</div>
+        <div class="rel__region-label">
+          <span>{{ t('relationships.referencedBy') }}</span>
+          <DsChip v-if="inverse.length" size="sm">{{ inverse.length }}</DsChip>
+        </div>
         <div v-if="loadingInverse" class="rel__region-empty">
           {{ t('relationships.loading') }}
         </div>
@@ -421,7 +431,7 @@ async function commitAddRel(stem: string) {
           {{ t('relationships.noReferencedBy') }}
         </div>
         <div v-for="g in inverseGroups" :key="g.label" class="rel__group">
-          <div class="rel__group-label">{{ g.label }}</div>
+          <div class="rel__group-label" :title="g.label">{{ g.label }}</div>
           <div class="rel__inv-list" role="list">
             <DsTooltip
               v-for="(r, i) in g.items"
@@ -434,7 +444,7 @@ async function commitAddRel(stem: string) {
                 :title="r.from_path"
                 @click="openInverse(r)"
               >
-                {{ r.from_name }}
+                <span class="rel__row-text" :title="r.from_path || r.from_name">{{ r.from_name }}</span>
               </DsListRow>
             </DsTooltip>
           </div>
@@ -447,6 +457,9 @@ async function commitAddRel(stem: string) {
 <style scoped>
 .rel__body {
   padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
 }
 
 /* Empty / loading state ----------------------------------------------------*/
@@ -455,68 +468,136 @@ async function commitAddRel(stem: string) {
   text-align: center;
   color: var(--text-faint);
 }
-.rel__empty-icon {
-  font-size: 28px;
-  opacity: 0.5;
-  margin-bottom: var(--sp-3);
+
+.rel__empty--card {
+  margin: var(--sp-3);
+  padding: var(--sp-5) var(--sp-4);
+  border-radius: 14px;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--bg-elev) 90%, transparent),
+    color-mix(in srgb, var(--accent, #ff9f40) 6%, var(--bg-elev))
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
 }
+
+.rel__empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  opacity: 0.7;
+  margin-bottom: var(--sp-2);
+}
+
 .rel__empty-title {
   margin: 0;
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.rel__empty-hint {
+  margin: var(--sp-2) 0 0;
+  font-size: 11px;
+  color: var(--text-faint);
   line-height: 1.5;
 }
 
 /* Dirty guard banner -------------------------------------------------------*/
 .rel__guard {
-  margin: 0 var(--sp-1) var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--accent-soft);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-muted);
+  padding: 8px 11px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--bg-elev)),
+    color-mix(in srgb, #7c3aed 8%, var(--bg-elev))
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 32%, var(--border));
+  border-radius: 11px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
 }
 
-/* Regions ------------------------------------------------------------------*/
-.rel__region + .rel__region {
-  margin-top: var(--sp-3);
-  padding-top: var(--sp-3);
-  border-top: 1px solid var(--border);
+/* Aurora card regions ------------------------------------------------------*/
+.rel__region {
+  padding: var(--sp-2);
+  border-radius: 13px;
+  background: linear-gradient(
+    155deg,
+    color-mix(in srgb, var(--bg-elev) 90%, transparent),
+    color-mix(in srgb, var(--accent, #ff9f40) 4%, var(--bg-elev))
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 15%, var(--border));
+  box-shadow: 0 4px 16px -12px rgba(0, 0, 0, 0.2);
 }
+
 .rel__region-label {
-  padding: var(--sp-1) var(--sp-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 2px var(--sp-2) var(--sp-2);
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-faint);
 }
+
 .rel__region-empty {
-  padding: var(--sp-2) var(--sp-2) var(--sp-3);
+  padding: var(--sp-2);
   font-size: 12px;
   color: var(--text-faint);
   line-height: 1.5;
 }
 
+.rel__region-empty-title {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.rel__region-empty-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
 /* Groups -------------------------------------------------------------------*/
 .rel__group {
-  padding: var(--sp-1) var(--sp-2);
-  border-radius: var(--r-sm);
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  transition: border-color 0.16s ease, background 0.16s ease;
 }
+
+.rel__group:hover {
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, var(--border));
+}
+
 .rel__group + .rel__group {
-  margin-top: var(--sp-1);
+  margin-top: 6px;
 }
+
 .rel__group--ghost {
-  opacity: 0.75;
+  opacity: 0.78;
+  border-style: dashed;
+  background: transparent;
 }
+
 .rel__group-label {
   font-size: 11px;
   font-weight: 600;
   color: var(--text);
   margin-bottom: var(--sp-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
 .rel__group-label--ghost {
   color: var(--text-faint);
   font-weight: 500;
@@ -526,11 +607,24 @@ async function commitAddRel(stem: string) {
 .rel__chips {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-1);
+  gap: 5px;
   margin-bottom: var(--sp-1);
 }
-/* DsChip wraps the clickable title; the chip itself carries the surface. */
+
+.rel__chip {
+  max-width: 100%;
+  min-width: 0;
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 24%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 10%, var(--bg-elev)),
+    color-mix(in srgb, #7c3aed 6%, var(--bg-elev))
+  );
+}
+
 .rel__chip-link {
+  display: inline-block;
+  min-width: 0;
   background: transparent;
   border: none;
   padding: 0;
@@ -542,9 +636,11 @@ async function commitAddRel(stem: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .rel__chip-link:hover {
   text-decoration: underline;
 }
+
 .rel__chip-link:focus-visible {
   outline: none;
   box-shadow: var(--ring);
@@ -555,38 +651,97 @@ async function commitAddRel(stem: string) {
 .rel__add {
   position: relative;
 }
+
 .rel__add-list {
   list-style: none;
   margin: var(--sp-1) 0 0;
   padding: var(--sp-1);
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, var(--border));
+  border-radius: 10px;
   box-shadow: var(--sh-1);
 }
+
 .rel__add-btn {
-  margin-left: calc(-1 * var(--sp-2));
+  margin-left: calc(-1 * var(--sp-1));
 }
+
 .rel__add-btn--ghost {
   color: var(--text-faint);
 }
+
 .rel__addrel {
-  padding: var(--sp-1) var(--sp-2);
-  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
 }
+
 .rel__addrel-form {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
+  padding: 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 22%, var(--border));
 }
 
 /* Referenced-by list -------------------------------------------------------*/
 .rel__inv-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
-.rel__inv-row {
+
+.rel__inv-row,
+.rel__add-option {
   font-size: 12px;
+  min-height: 26px;
+  padding-block: 2px;
+}
+
+.rel__row-text {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>
+
+<style>
+:root.narrow-viewport .rel .rel__body {
+  padding: 10px;
+  gap: 10px;
+}
+
+:root.narrow-viewport .rel .rel__group {
+  padding: 10px 11px;
+}
+
+:root.narrow-viewport .rel .rel__chip {
+  min-height: 32px;
+  padding-inline: 10px;
+}
+
+:root.narrow-viewport .rel .rel__chip-link {
+  font-size: 13px;
+  max-width: 210px;
+}
+
+:root.narrow-viewport .rel .rel__add-btn,
+:root.narrow-viewport .rel .rel__addrel-btn {
+  min-height: 38px;
+  font-size: 13px;
+}
+
+:root.narrow-viewport .rel .rel__inv-row,
+:root.narrow-viewport .rel .rel__add-option {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+:root.narrow-viewport .rel input {
+  font-size: 14px;
+  min-height: 38px;
 }
 </style>

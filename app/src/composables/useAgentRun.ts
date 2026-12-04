@@ -38,6 +38,7 @@ import {
   type RevertEntry,
 } from '../lib/agent-events';
 import { ThinkTagSplitter } from '../lib/think-splitter';
+import { isTauri } from '../lib/platform';
 import { useFiles } from './useFiles';
 import { useI18n } from '../i18n';
 
@@ -824,6 +825,7 @@ export function useAgentRun(options: UseAgentRunOptions) {
    */
   async function setupAgentStream(): Promise<void> {
     cleanupListeners();
+    if (!isTauri()) return;
     const currentToken = ++agentMountToken;
 
     window.__solomd_agent_cleanup = cleanupListeners;

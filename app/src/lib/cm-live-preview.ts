@@ -5,9 +5,10 @@
  *   1. `markdownRichStyle` — a HighlightStyle that makes headings bigger,
  *      bold actually bold, code monospaced with accent color, etc.
  *   2. `liveMarkdownPlugin` — a ViewPlugin that hides marker characters
- *      (`#`, `**`, `*`, `` ` ``, `[`, `]`, `(`, `)` …) on every line that
- *      does NOT currently contain (or touch) the user selection. Move the
- *      cursor onto a heading line and the `#` re-appears so you can edit it.
+ *      (`#`, `**`, `*`, `~~`, `==` …) and renders GitHub Callouts
+ *      (`> [!NOTE]` .. `> [!CAUTION]`) on every line / span that does NOT
+ *      currently contain (or touch) the user selection. Move the cursor
+ *      onto a marker line/span and raw syntax re-appears so you can edit it.
  *
  * Combined effect: a Typora / Obsidian Live Preview style experience while
  * keeping the underlying buffer as plain markdown source.
@@ -25,7 +26,20 @@ import {
 import { frozenDuringComposition, isImeSafeFlushTransaction } from './cm-ime-guard';
 import { tags as t } from '@lezer/highlight';
 import { isDragging, isDragEndTransaction } from './cm-drag-aware';
-import { bulletDeco, hrDeco, listItemHasTask, caretTouchesInline, getInlineContainer, type MdSyntaxNode } from './cm-live-render';
+import {
+  bulletDeco,
+  hrDeco,
+  listItemHasTask,
+  caretTouchesInline,
+  getInlineContainer,
+  taskCheckboxTouchGuard,
+  parseCalloutHeader,
+  calloutLine,
+  calloutBadgeDeco,
+  highlightMark,
+  type MdSyntaxNode,
+} from './cm-live-render';
+import { findMarkSpans, maskInlineCode } from './html-live-render';
 
 // Marker node names (from @lezer/markdown) we want to hide off-line.
 // LinkMark (brackets) and CodeMark (backticks) intentionally kept visible —
@@ -75,6 +89,7 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
       const sel = view.state.selection.main;
       const fromLine = view.state.doc.lineAt(sel.from).number;
       const toLine = view.state.doc.lineAt(sel.to).number;
+      const isMultiLineSelection = !sel.empty && fromLine !== toLine;
       const tree = syntaxTree(view.state);
 
       let fmEndLine = 0;
@@ -89,7 +104,15 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
         }
       }
 
+      const seenFencedLines = new Set<number>();
+      const seenCalloutLines = new Set<number>();
+      const seenCalloutHeaders = new Set<number>();
+      const seenHighlightLines = new Set<number>();
+
       for (const { from, to } of view.visibleRanges) {
+        const firstVisLine = view.state.doc.lineAt(from).number;
+        const lastVisLine = view.state.doc.lineAt(Math.min(to, view.state.doc.length)).number;
+
         tree.iterate({
           from,
           to,
@@ -97,9 +120,70 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
             const name = node.name;
             const lineObj = view.state.doc.lineAt(node.from);
             const line = lineObj.number;
-            if (fmEndLine > 0 && line <= fmEndLine) return false;
+            const lineEnd = view.state.doc.lineAt(
+              Math.min(node.to, view.state.doc.length),
+            ).number;
+            if (fmEndLine > 0 && lineEnd <= fmEndLine) return false;
+            if (fmEndLine > 0 && line <= fmEndLine) return;
             // Keep everything raw on the line(s) the cursor / selection touches.
             const onCaretLine = line >= fromLine && line <= toLine;
+
+            if (name === 'FencedCode' || name === 'CodeBlock') {
+              const startLine = line;
+              const endLine = view.state.doc.lineAt(
+                Math.min(node.to, view.state.doc.length),
+              ).number;
+              const lo = Math.max(startLine, firstVisLine);
+              const hi = Math.min(endLine, lastVisLine);
+              for (let ln = lo; ln <= hi; ln += 1) {
+                seenFencedLines.add(view.state.doc.line(ln).from);
+              }
+              return;
+            }
+
+            if (name === 'Blockquote') {
+              const startLine = line;
+              const endLine = view.state.doc.lineAt(
+                Math.min(node.to, view.state.doc.length),
+              ).number;
+              const firstLine = view.state.doc.line(startLine);
+              const calloutHeader = parseCalloutHeader(firstLine.text);
+              if (calloutHeader) {
+                const caretOnHeader =
+                  !isMultiLineSelection && startLine >= fromLine && startLine <= toLine;
+                const mFrom = firstLine.from + calloutHeader.markerFrom;
+                const mTo = firstLine.from + calloutHeader.markerTo;
+                if (
+                  !caretOnHeader &&
+                  mFrom >= from &&
+                  mTo <= to &&
+                  !seenCalloutHeaders.has(firstLine.from)
+                ) {
+                  seenCalloutHeaders.add(firstLine.from);
+                  ranges.push(calloutBadgeDeco(calloutHeader.kind).range(mFrom, mTo));
+                }
+                const lo = Math.max(startLine, firstVisLine);
+                const hi = Math.min(endLine, lastVisLine);
+                for (let ln = lo; ln <= hi; ln += 1) {
+                  const qLine = view.state.doc.line(ln);
+                  if (!seenCalloutLines.has(qLine.from)) {
+                    seenCalloutLines.add(qLine.from);
+                    const isStart = ln === startLine;
+                    const isEnd = ln === endLine;
+                    const edge =
+                      isStart && isEnd
+                        ? ' cm-md-quote-start cm-md-quote-end cm-md-callout-head'
+                        : isStart
+                          ? ' cm-md-quote-start cm-md-callout-head'
+                          : isEnd
+                            ? ' cm-md-quote-end'
+                            : '';
+                    ranges.push(calloutLine(calloutHeader.kind, edge).range(qLine.from));
+                  }
+                }
+              }
+              return;
+            }
 
             if (HIDDEN_MARK_NODES.has(name)) {
               const inlineContainer = getInlineContainer(node);
@@ -158,6 +242,36 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
             }
           },
         });
+
+        // Inline `==highlight==` rendering (skipping frontmatter, code blocks, and inline code).
+        for (let lineNo = firstVisLine; lineNo <= lastVisLine; lineNo += 1) {
+          if (fmEndLine > 0 && lineNo <= fmEndLine) continue;
+          if (seenHighlightLines.has(lineNo)) continue;
+          seenHighlightLines.add(lineNo);
+          const lineObj = view.state.doc.line(lineNo);
+          if (seenFencedLines.has(lineObj.from)) continue;
+          const base = lineObj.from;
+          const scanText = maskInlineCode(lineObj.text);
+          for (const span of findMarkSpans(scanText)) {
+            const spanFrom = base + span.openFrom;
+            const spanTo = base + span.closeTo;
+            const touches = caretTouchesInline(
+              spanFrom,
+              spanTo,
+              sel.from,
+              sel.to,
+              lineObj.from,
+              lineObj.to,
+            );
+            if (!touches) {
+              ranges.push(hideDeco.range(base + span.openFrom, base + span.openTo));
+            }
+            ranges.push(highlightMark.range(base + span.contentFrom, base + span.contentTo));
+            if (!touches) {
+              ranges.push(hideDeco.range(base + span.closeFrom, base + span.closeTo));
+            }
+          }
+        }
       }
       return Decoration.set(ranges, true);
     }
@@ -169,12 +283,12 @@ const liveMarkdownPlugin = ViewPlugin.fromClass(
 // scale with the user's font-size setting. Heading colors gradient from
 // stronger (h1) to softer (h6) for visual hierarchy.
 export const markdownRichStyle = HighlightStyle.define([
-  { tag: t.heading1, fontSize: '1.7em', fontWeight: '700', color: 'var(--md-h1)' },
-  { tag: t.heading2, fontSize: '1.4em', fontWeight: '700', color: 'var(--md-h2)' },
+  { tag: t.heading1, fontSize: '1.85em', fontWeight: '700', color: 'var(--md-h1)' },
+  { tag: t.heading2, fontSize: '1.5em', fontWeight: '700', color: 'var(--md-h2)' },
   { tag: t.heading3, fontSize: '1.22em', fontWeight: '700', color: 'var(--md-h3)' },
   { tag: t.heading4, fontSize: '1.1em', fontWeight: '700', color: 'var(--md-h4)' },
   { tag: t.heading5, fontWeight: '700', color: 'var(--md-h5)' },
-  { tag: t.heading6, fontWeight: '700', color: 'var(--md-h6)' },
+  { tag: t.heading6, fontSize: '0.95em', fontWeight: '700', color: 'var(--md-h6, var(--text-muted))' },
   { tag: t.strong, fontWeight: '700', color: 'var(--md-strong)' },
   { tag: t.emphasis, fontStyle: 'italic', color: 'var(--md-em)' },
   { tag: t.strikethrough, textDecoration: 'line-through', color: 'var(--text-muted)' },
@@ -226,7 +340,7 @@ const liveTheme = EditorView.theme({
 
 /** Full live-preview extension bundle. Pass `[]` to disable. */
 export function livePreviewExtension() {
-  return [syntaxHighlighting(markdownRichStyle), liveMarkdownPlugin, liveTheme];
+  return [syntaxHighlighting(markdownRichStyle), liveMarkdownPlugin, taskCheckboxTouchGuard(), liveTheme];
 }
 
 

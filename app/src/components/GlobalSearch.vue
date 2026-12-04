@@ -86,7 +86,11 @@ const { result: stats, loading, refresh } = useDebouncedSearch(() => {
   return q && folder ? () => search.search(q, folder, 200, options, filter) : null;
 });
 const hits = computed(() => stats.value?.hits ?? []);
-watch(stats, () => { selectedIdx.value = 0; });
+const collapsedFiles = ref<Record<string, boolean>>({});
+watch(stats, () => {
+  selectedIdx.value = 0;
+  collapsedFiles.value = {};
+});
 
 onMounted(async () => {
   await nextTick();
@@ -173,6 +177,31 @@ const grouped = computed(() => {
   return Array.from(map.entries());
 });
 
+const allFilesCollapsed = computed(
+  () =>
+    grouped.value.length > 0 &&
+    grouped.value.every(([file]) => !!collapsedFiles.value[file]),
+);
+
+function toggleFileGroup(file: string) {
+  collapsedFiles.value = {
+    ...collapsedFiles.value,
+    [file]: !collapsedFiles.value[file],
+  };
+}
+
+function toggleAllFiles() {
+  if (allFilesCollapsed.value) {
+    collapsedFiles.value = {};
+    return;
+  }
+  const next: Record<string, boolean> = {};
+  for (const [file] of grouped.value) {
+    next[file] = true;
+  }
+  collapsedFiles.value = next;
+}
+
 function shortPath(p: string) {
   const folder = workspace.currentFolder;
   if (folder && p.startsWith(folder)) {
@@ -244,7 +273,10 @@ function onKey(e: KeyboardEvent) {
 <template>
   <div class="sp">
     <header class="sp__head">
-      <div class="rs-pane-title-group" :title="collapsed ? '展开面板' : '折叠面板'">
+      <div
+        class="rs-pane-title-group"
+        :title="collapsed ? t('knowledge.expandPane') : t('knowledge.collapsePane')"
+      >
         <span class="rs-pane-chevron" :class="{ 'is-collapsed': collapsed }">
           <svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <polyline points="4 6 8 10 12 6" />
@@ -253,17 +285,59 @@ function onKey(e: KeyboardEvent) {
         <span class="sp__title">{{ t('search.heading') }}</span>
         <span v-if="hits.length > 0" class="sp__count-badge">{{ hits.length }}</span>
       </div>
-      <button
-        class="rs-pane-close"
-        type="button"
-        :title="t('rightSidebar.hidePane')"
-        @click.stop="emit('close')"
-      >
-        <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-          <line x1="3" y1="3" x2="13" y2="13" />
-          <line x1="13" y1="3" x2="3" y2="13" />
-        </svg>
-      </button>
+      <div class="sp__head-right">
+        <button
+          v-if="!collapsed && grouped.length > 0"
+          type="button"
+          class="sp__collapse-all-btn"
+          :title="allFilesCollapsed ? t('knowledge.expandAllFiles') : t('knowledge.collapseAllFiles')"
+          :aria-label="allFilesCollapsed ? t('knowledge.expandAllFiles') : t('knowledge.collapseAllFiles')"
+          @pointerdown.stop
+          @click.stop="toggleAllFiles"
+        >
+          <svg
+            v-if="!allFilesCollapsed"
+            viewBox="0 0 16 16"
+            width="11"
+            height="11"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="4 6 8 2.5 12 6" />
+            <polyline points="4 10 8 13.5 12 10" />
+          </svg>
+          <svg
+            v-else
+            viewBox="0 0 16 16"
+            width="11"
+            height="11"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="4 3.5 8 7 12 3.5" />
+            <polyline points="4 12.5 8 9 12 12.5" />
+          </svg>
+        </button>
+        <button
+          class="rs-pane-close"
+          type="button"
+          :title="t('rightSidebar.hidePane')"
+          @click.stop="emit('close')"
+        >
+          <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="3" y1="3" x2="13" y2="13" />
+            <line x1="13" y1="3" x2="3" y2="13" />
+          </svg>
+        </button>
+      </div>
     </header>
     <div v-show="!collapsed" class="sp__body">
       <div class="sp__mode-bar">
@@ -294,7 +368,12 @@ function onKey(e: KeyboardEvent) {
             class="search-mode-btn is-active"
             :title="t('search.modeExact')"
           >
-            <span class="search-mode-btn__icon" aria-hidden="true">🔍</span>
+            <span class="search-mode-btn__icon" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <circle cx="7" cy="7" r="4.5" />
+                <line x1="10.5" y1="10.5" x2="14" y2="14" />
+              </svg>
+            </span>
             <span class="search-mode-btn__text">{{ t('search.modeExact') }}</span>
           </button>
         </div>
@@ -379,7 +458,10 @@ function onKey(e: KeyboardEvent) {
       <div v-if="!workspace.currentFolder" class="sp__empty">
         <p class="sp__msg">{{ t('search.openFolder') }}</p>
         <button class="sp__open-btn" type="button" @click="files.openFolder">
-          📁 {{ t('menubar.openFolder') }}
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z" />
+          </svg>
+          <span>{{ t('menubar.openFolder') }}</span>
         </button>
       </div>
       <div v-else-if="!query.trim()" class="sp__empty">
@@ -390,26 +472,47 @@ function onKey(e: KeyboardEvent) {
       </div>
       <div v-else class="sp__results">
         <div v-for="[file, fileHits] in grouped" :key="file" class="sp__group">
-          <div
+          <button
+            type="button"
             class="sp__file"
             :class="{ 'sp__file--active': file === activeFilePath }"
+            :aria-expanded="!collapsedFiles[file]"
+            @click="toggleFileGroup(file)"
           >
+            <svg
+              class="sp__file-chev"
+              :class="{ 'is-collapsed': !!collapsedFiles[file] }"
+              viewBox="0 0 16 16"
+              width="9"
+              height="9"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <polyline points="4 6 8 10 12 6" />
+            </svg>
             <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="sp__file-icon" aria-hidden="true">
               <path d="M9 2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6l-4-4z" />
               <polyline points="9 2 9 6 13 6" />
             </svg>
-            <span class="sp__file-name">{{ shortPath(file) }}</span>
-          </div>
-          <div
-            v-for="{ hit, index } in fileHits"
-            :key="hit.line"
-            class="sp__hit"
-            :class="{ 'sp__hit--active': index === selectedIdx }"
-            @click="openHit(hit)"
-            @mouseenter="selectedIdx = index"
-          >
-            <span class="sp__lineno">L{{ hit.line }}</span>
-            <SearchSnippet class="sp__snippet" :text="hit.snippet" :pattern="highlightPattern" />
+            <span class="sp__file-name" :title="file">{{ shortPath(file) }}</span>
+            <span class="sp__file-count">{{ fileHits.length }}</span>
+          </button>
+          <div v-show="!collapsedFiles[file]" class="sp__group-hits">
+            <div
+              v-for="{ hit, index } in fileHits"
+              :key="hit.line"
+              class="sp__hit"
+              :class="{ 'sp__hit--active': index === selectedIdx }"
+              :title="hit.snippet"
+              @click="openHit(hit)"
+              @mouseenter="selectedIdx = index"
+            >
+              <span class="sp__lineno">L{{ hit.line }}</span>
+              <SearchSnippet class="sp__snippet" :text="hit.snippet" :pattern="highlightPattern" />
+            </div>
           </div>
         </div>
       </div>
@@ -488,6 +591,31 @@ function onKey(e: KeyboardEvent) {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   line-height: 1;
+}
+.sp__head-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.sp__collapse-all-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--accent, #ff9f40) 8%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  border-radius: 7px;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.sp__collapse-all-btn:hover {
+  color: var(--accent, #ff9f40);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, transparent);
 }
 .sp__close {
   width: 22px;
@@ -661,6 +789,10 @@ function onKey(e: KeyboardEvent) {
   margin: 0 0 12px;
 }
 .sp__open-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: linear-gradient(
     135deg,
     var(--accent, #ff9f40),
@@ -692,40 +824,71 @@ function onKey(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  width: 100%;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 3px 10px;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text);
   letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+  border: none;
   background: color-mix(in srgb, var(--bg-soft) 72%, transparent);
   border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.sp__file:hover {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 8%, var(--bg-soft));
+}
+.sp__file-chev {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  transition: transform 0.16s ease;
+}
+.sp__file-chev.is-collapsed {
+  transform: rotate(-90deg);
 }
 .sp__file--active {
   color: var(--accent);
-}
-.sp__file--active::after {
-  content: ' ●';
-  font-size: 8px;
-  color: var(--accent);
-  margin-left: 2px;
 }
 .sp__file-icon {
   color: var(--accent);
   flex-shrink: 0;
 }
 .sp__file-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.sp__file-count {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #ff9f40);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
 }
 .sp__hit {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 26px;
   margin: 1px 6px;
-  padding: 5px 10px 5px 14px;
-  border-radius: 8px;
+  padding: 0 10px 0 14px;
+  border-radius: 7px;
   font-size: 12px;
   cursor: pointer;
   font-family: var(--font-mono);
@@ -734,6 +897,7 @@ function onKey(e: KeyboardEvent) {
   text-overflow: ellipsis;
   color: var(--text);
   border-left: 2.5px solid transparent;
+  min-width: 0;
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .sp__hit:hover {
@@ -752,9 +916,12 @@ function onKey(e: KeyboardEvent) {
   width: 32px;
 }
 .sp__snippet {
+  flex: 1;
+  min-width: 0;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sp__snippet :deep(mark) {
   background: var(--accent, #ff9f40);
@@ -903,8 +1070,56 @@ function onKey(e: KeyboardEvent) {
   .sp__replace-btn,
   .sp__open-btn,
   .sp__hit,
+  .sp__file,
+  .sp__file-chev,
+  .sp__collapse-all-btn,
   .search-mode-btn {
     transition-duration: 0.01ms !important;
   }
+}
+</style>
+
+<style>
+:root.narrow-viewport .sp .sp__collapse-all-btn {
+  width: 28px;
+  height: 28px;
+}
+:root.narrow-viewport .sp .search-mode-btn {
+  height: 32px;
+  font-size: 12px;
+}
+:root.narrow-viewport .sp .search-mode-btn__kbd {
+  display: none;
+}
+:root.narrow-viewport .sp .sp__input-wrap {
+  min-height: 38px;
+  padding: 7px 11px;
+}
+:root.narrow-viewport .sp .sp__input {
+  font-size: 14px;
+}
+:root.narrow-viewport .sp .sp__opt {
+  min-width: 34px;
+  height: 32px;
+  font-size: 12px;
+}
+:root.narrow-viewport .sp .sp__filter-input {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 13px;
+}
+:root.narrow-viewport .sp .sp__replace-btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+:root.narrow-viewport .sp .sp__file {
+  min-height: 38px;
+  font-size: 12.5px;
+}
+:root.narrow-viewport .sp .sp__hit {
+  min-height: 36px;
+  padding: 7px 10px 7px 12px;
+  font-size: 12.5px;
 }
 </style>

@@ -120,9 +120,7 @@ function handleKeyDown(e: KeyboardEvent) {
   // A primary key was pressed! Check that modifier requirement is met
   const hasModifier = validateModifierRequirement(heldModifiers.value, keyName);
   if (!hasModifier) {
-    validationError.value =
-      t('settings.shortcutRecorderPressModifier') ||
-      '全局快捷键必须包含至少一个修饰键（如 Ctrl、Alt 或 Shift）';
+    validationError.value = t('settings.shortcutRecorderPressModifier');
     return;
   }
 
@@ -182,7 +180,7 @@ onUnmounted(() => {
         }"
         role="button"
         tabindex="0"
-        :aria-label="isRecording ? (t('settings.shortcutRecorderRecording') || '正在录制快捷键') : (t('settings.shortcutRecorderClickToRecord') || '点击录制快捷键')"
+        :aria-label="isRecording ? t('settings.shortcutRecorderRecording') : t('settings.shortcutRecorderClickToRecord')"
         @click="isRecording ? stopRecording() : startRecording()"
         @keydown.enter.prevent="isRecording ? stopRecording() : startRecording()"
         @keydown.space.prevent="isRecording ? stopRecording() : startRecording()"
@@ -201,7 +199,7 @@ onUnmounted(() => {
               <span class="shortcut-live-cue">…</span>
             </div>
             <span v-else class="recording-hint-text">
-              {{ t('settings.shortcutRecorderRecording') || '请在键盘上按下快捷键组合…（按 Esc 取消）' }}
+              {{ t('settings.shortcutRecorderRecording') }}
             </span>
           </div>
         </template>
@@ -221,7 +219,7 @@ onUnmounted(() => {
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
-            {{ t('settings.shortcutRecorderClickToRecord') || '点击录制快捷键' }}
+            {{ t('settings.shortcutRecorderClickToRecord') }}
           </span>
         </template>
       </div>
@@ -234,7 +232,7 @@ onUnmounted(() => {
           class="sc-btn sc-btn--cancel"
           @click.stop="stopRecording"
         >
-          {{ t('settings.keysCancel') || '取消' }}
+          {{ t('settings.keysCancel') }}
         </button>
 
         <template v-else>
@@ -242,21 +240,21 @@ onUnmounted(() => {
             v-if="isCustomized"
             type="button"
             class="sc-btn sc-btn--reset"
-            :title="t('settings.quickCaptureReset') || '恢复默认'"
+            :title="t('settings.quickCaptureReset')"
             :disabled="disabled"
             @click.stop="resetToDefault"
           >
-            {{ t('settings.quickCaptureReset') || '恢复默认' }}
+            {{ t('settings.quickCaptureReset') }}
           </button>
           <button
             v-if="modelValue && allowClear"
             type="button"
             class="sc-btn sc-btn--clear"
-            :title="t('settings.quickCaptureClear') || '清除'"
+            :title="t('settings.quickCaptureClear')"
             :disabled="disabled"
             @click.stop="clearShortcut"
           >
-            {{ t('settings.quickCaptureClear') || '清除' }}
+            {{ t('settings.quickCaptureClear') }}
           </button>
         </template>
       </div>

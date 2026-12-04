@@ -32,27 +32,27 @@ async function setAsDefault() {
 
 const defaultBtnText = computed(() => {
   if (settingDefault.value) {
-    return isZh.value ? '正在设置…' : t('settings.settingDefault');
+    return t('settings.settingDefault');
   }
   const raw = t('settings.setDefault');
-  return raw.replace(/^[^\w\u4e00-\u9fa5]+/, '').trim() || (isZh.value ? '设为默认 Markdown 编辑器' : 'Set as Default');
+  return raw.replace(/^[^\w\u4e00-\u9fa5]+/, '').trim() || raw;
 });
 </script>
 
 <template>
   <div class="settings-tab-pane">
-    <!-- Group 1: 每日笔记与日记 -->
+    <!-- Group 1: Daily Notes & Journal -->
     <div class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? '每日笔记与日记' : 'Daily Notes & Journal' }}
+        {{ t('settingsPreview.groupDailyNotes') }}
       </div>
       <div class="settings-group__card">
-        <!-- 每日笔记文件夹 -->
+        <!-- Daily Notes Folder -->
         <div class="setting-row" data-setting-anchor="dailyNotes">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.dailyNotesFolder') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? '相对工作区根目录的存储路径，日历与快捷键新建日记时保存在此' : 'Relative folder in workspace where daily notes are stored' }}
+              {{ t('settingsPreview.dailyNotesFolderHint') }}
             </span>
           </div>
           <div class="setting-row__control">
@@ -66,12 +66,12 @@ const defaultBtnText = computed(() => {
           </div>
         </div>
 
-        <!-- 每日笔记文件名格式 -->
+        <!-- Daily Notes Filename Format -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.dailyNotesFormat') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? '日记命名模板，支持 YYYY（年）、MM（月）、DD（日）等时间变量' : 'Naming format template with YYYY, MM, DD tokens' }}
+              {{ t('settingsPreview.dailyNotesFormatHint') }}
             </span>
           </div>
           <div class="setting-row__control">
@@ -87,13 +87,13 @@ const defaultBtnText = computed(() => {
       </div>
     </div>
 
-    <!-- Group 2: 启动与窗口会话 -->
+    <!-- Group 2: Startup & Session -->
     <div class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? '启动与窗口会话' : 'Startup & Session' }}
+        {{ t('settingsPreview.groupStartupSession') }}
       </div>
       <div class="settings-group__card">
-        <!-- 启动时恢复上次的标签页和分屏 -->
+        <!-- Restore Session -->
         <label class="setting-row setting-row--clickable" data-setting-anchor="restoreSession">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.restoreSession') }}</span>
@@ -109,7 +109,7 @@ const defaultBtnText = computed(() => {
           </div>
         </label>
 
-        <!-- 启动时的视图模式 -->
+        <!-- Startup View Mode -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.startupViewMode') }}</label>
@@ -122,16 +122,16 @@ const defaultBtnText = computed(() => {
               @change="settings.setStartupViewMode((($event.target as HTMLSelectElement).value || null) as any)"
             >
               <option value="">{{ t('settings.startupViewModeLastUsed') }}</option>
-              <option value="edit">{{ isZh ? '编辑模式' : 'Edit' }}</option>
-              <option value="liveEdit">{{ isZh ? '即时渲染' : 'Live edit' }}</option>
-              <option v-if="!isNarrow" value="split">{{ isZh ? '双栏分屏' : 'Split' }}</option>
-              <option value="preview">{{ isZh ? '预览模式' : 'Preview' }}</option>
-              <option value="reading">{{ isZh ? '纯净阅读' : 'Reading' }}</option>
+              <option value="edit">{{ t('settingsPreview.viewModeEdit') }}</option>
+              <option value="liveEdit">{{ t('settingsPreview.viewModeLiveEdit') }}</option>
+              <option v-if="!isNarrow" value="split">{{ t('settingsPreview.viewModeSplit') }}</option>
+              <option value="preview">{{ t('settingsPreview.viewModePreview') }}</option>
+              <option value="reading">{{ t('settingsPreview.viewModeReading') }}</option>
             </select>
           </div>
         </div>
 
-        <!-- 标签页按文件夹隔离 -->
+        <!-- Per-workspace Tabs -->
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.perWorkspaceTabs') }}</span>
@@ -147,7 +147,7 @@ const defaultBtnText = computed(() => {
           </div>
         </label>
 
-        <!-- 用新窗口打开文件 (Desktop only) -->
+        <!-- Open file in new window (Desktop only) -->
         <label v-if="!isMobilePlatform && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.openFileInNewWindow') }}</span>
@@ -165,10 +165,10 @@ const defaultBtnText = computed(() => {
       </div>
     </div>
 
-    <!-- Group 3: 文件读写与自动化 -->
+    <!-- Group 3: File Behavior & Automation -->
     <div class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? '文件读写与自动化' : 'File Behavior & Automation' }}
+        {{ t('settingsPreview.groupFileBehavior') }}
       </div>
       <div class="settings-group__card">
         <!-- 自动刷新被外部修改的文件 -->
@@ -237,10 +237,10 @@ const defaultBtnText = computed(() => {
       </div>
     </div>
 
-    <!-- Group 4: 系统文件关联 (Desktop only) -->
+    <!-- Group 4: System & File Association (Desktop only) -->
     <div v-if="!isMobilePlatform && !isNarrow" class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? '系统与文件关联' : 'System & File Association' }}
+        {{ t('settingsPreview.groupSystemFileAssoc') }}
       </div>
       <div class="settings-group__card">
         <div class="setting-row" data-setting-anchor="fileAssoc">
@@ -267,108 +267,28 @@ const defaultBtnText = computed(() => {
 <style scoped>
 @import './settings-common.css';
 
-.settings-tab-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.settings-group {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 0;
-}
-
-.settings-group__title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin: 0 0 6px 2px;
-}
-
-.settings-group__card {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  transition: background-color 0.12s ease;
-  margin: 0;
-}
-
-.setting-row:last-child {
-  border-bottom: none;
-}
-
-.setting-row--clickable {
-  cursor: pointer;
-  user-select: none;
-}
-
-.setting-row:hover {
-  background: color-mix(in srgb, var(--bg-hover) 40%, transparent);
-}
-
-.setting-row__info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.setting-row__title {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text);
-  line-height: 1.35;
-}
-
-.setting-row__desc {
-  font-size: 10.5px;
-  color: var(--text-faint);
-  line-height: 1.35;
-}
-
-.setting-row__control {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
 .setting-compact-input {
-  width: 180px;
-  height: 27px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  border-radius: 4px;
-  background: var(--bg);
+  width: 184px;
+  height: 30px;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: inherit;
   box-sizing: border-box;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .setting-compact-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 .setting-compact-select {
-  width: 140px;
+  width: 148px;
   height: 30px;
   padding: 2px 28px 2px 10px;
   border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
@@ -384,15 +304,16 @@ const defaultBtnText = computed(() => {
 
 .setting-compact-select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 /* Micro Toggle Switch */
 .micro-toggle {
   appearance: none;
   -webkit-appearance: none;
-  width: 30px !important;
-  height: 17px !important;
-  border-radius: 17px !important;
+  width: 32px !important;
+  height: 18px !important;
+  border-radius: 18px !important;
   background: color-mix(in srgb, var(--text-faint) 45%, transparent) !important;
   cursor: pointer;
   position: relative;
@@ -408,8 +329,8 @@ const defaultBtnText = computed(() => {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 11px !important;
-  height: 11px !important;
+  width: 12px !important;
+  height: 12px !important;
   border-radius: 50% !important;
   background: #ffffff !important;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25) !important;
@@ -421,33 +342,44 @@ const defaultBtnText = computed(() => {
 }
 
 .micro-toggle:checked::after {
-  transform: translateX(13px) !important;
+  transform: translateX(14px) !important;
 }
 
 /* Text Action Button */
 .btn-setting-action {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   color: var(--text);
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  padding: 3px 10px;
-  font-size: 11px;
-  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   line-height: 1.3;
-  transition: all 0.12s ease;
+  transition: all 0.15s ease;
   white-space: nowrap;
 }
 
 .btn-setting-action:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg));
 }
 
 .btn-setting-action:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+</style>
+
+<style>
+:root.narrow-viewport .setting-compact-input,
+:root.narrow-viewport .setting-compact-select {
+  width: 100%;
+  max-width: 100%;
+  min-height: 36px;
 }
 </style>

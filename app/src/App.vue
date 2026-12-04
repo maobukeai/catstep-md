@@ -93,6 +93,7 @@ import { usePomodoroStore } from './stores/pomodoro';
 import { useToastsStore } from './stores/toasts';
 import { useFiles } from './composables/useFiles';
 import { useDailyNotes } from './composables/useDailyNotes';
+import { getNoteTemplate } from './lib/note-templates';
 import { useExport } from './composables/useExport';
 import { useShortcuts } from './composables/useShortcuts';
 import { useFileWatcher } from './composables/useFileWatcher';
@@ -114,6 +115,9 @@ import { useSavedViewsStore } from './stores/savedViews';
 import { usePropertiesStore } from './stores/properties';
 import { useRagStore } from './stores/rag';
 import { IS_APP_STORE_BUILD } from './lib/app-build';
+if (IS_APP_STORE_BUILD && typeof document !== 'undefined') {
+  document.documentElement.dataset.appStoreBuild = '1';
+}
 const UiPreview = defineAsyncComponent(() => import('./components/UiPreview.vue'));
 
 /* v4.6 dev-only UI gallery. `?uikit` renders ONLY the design-system preview
@@ -137,7 +141,7 @@ async function saveActiveFromMobile() {
     mobileSavePending.value = false;
   }
 }
-const { openTodayNote } = useDailyNotes();
+const { openTodayNote, openYesterday, openTomorrow } = useDailyNotes();
 const exporter = useExport();
 const workspace = useWorkspaceStore();
 const toasts = useToastsStore();
@@ -208,7 +212,11 @@ async function doAndroidRestart() {
 function onAndroidFolderPick(path: string) {
   androidPickerOpen.value = false;
   workspace.setFolder(path);
-  if (!settings.showFileTree) settings.toggleFileTree();
+  if (isOverlayLayout.value) {
+    openOverlayLeftDrawer('files');
+  } else if (!settings.showFileTree) {
+    settings.toggleFileTree();
+  }
 }
 async function requestAndroidStorage() {
   const toasts = (await import('./stores/toasts')).useToastsStore();
@@ -566,7 +574,11 @@ function onEsc(e: KeyboardEvent) {
   else if (settingsOpen.value) settingsOpen.value = false;
   // v2.4: reading mode is "modal-like" too — Esc exits back to the
   // previous view. Lowest priority so any open dialog beats it.
-  else if (settings.viewMode === 'reading') settings.exitReadingMode();
+  // When ReadingView is mounted, let its own Esc handler run so it captures
+  // the active scroll line before exiting and avoids double-exit.
+  else if (settings.viewMode === 'reading' && !document.querySelector('[data-reading-view]')) {
+    settings.exitReadingMode();
+  }
 }
 
 function onCursor(line: number, col: number) {
@@ -711,7 +723,8 @@ watch(
 
 // v2.4: on iOS / iPad, default to reading mode whenever a markdown tab
 // becomes active (and the user hasn't opted out via the setting). Skips
-// non-markdown docs so plaintext tabs still get the editor.
+// non-markdown docs and brand-new blank untitled notes so the user can
+// start writing immediately.
 watch(
   () => tabs.activeId,
   (newActiveId) => {
@@ -720,10 +733,14 @@ watch(
     if (!settings.readingByDefaultOnMobile) return;
     const t = tabs.activeTab;
     if (!t || t.language !== 'markdown') return;
+    if (!t.filePath && !t.content.trim()) {
+      if (settings.viewMode === 'reading') {
+        settings.setTripleMode('edit');
+      }
+      return;
+    }
     if (settings.viewMode === 'reading') return;
-    settings.lastNonReadingViewMode = settings.viewMode;
-    settings.viewMode = 'reading';
-    settings.persist();
+    settings.setTripleMode('reading');
   },
   { immediate: true },
 );
@@ -1114,12 +1131,61 @@ async function openExternalFile() {
 
 function dispatchMenuAction(id: string) {
   if (updateInteractionLocked.value) return;
+  if (id.startsWith('note.fromTemplate:')) {
+    const tplId = id.slice('note.fromTemplate:'.length);
+    const tpl = getNoteTemplate(tplId);
+    if (!tpl) {
+      console.warn('unknown note template', tplId);
+      return;
+    }
+    const now = new Date();
+    const langCode = settings.language?.startsWith('zh') ? 'zh' : 'en';
+    const fileName = tpl.buildFileName(now);
+    const content = tpl.buildContent(langCode, now);
+    tabs.newTab({ fileName, content });
+    if (settings.viewMode === 'reading' || settings.viewMode === 'preview') {
+      settings.setTripleMode('edit');
+    }
+    return;
+  }
   switch (id) {
     case 'file.new':
       files.newFile();
       break;
     case 'file.newText':
       files.newTextFile();
+      break;
+    case 'daily.openToday':
+      void openTodayNote();
+      break;
+    case 'daily.openYesterday':
+      void openYesterday();
+      break;
+    case 'daily.openTomorrow':
+      void openTomorrow();
+      break;
+    case 'workspace.toggleStar': {
+      const path = tabs.activeTab?.filePath;
+      if (!path) {
+        toasts.warning(t('explorer.starNeedSavedFile'));
+        break;
+      }
+      const starred = workspace.toggleStar(path);
+      if (starred) toasts.success(t('explorer.starredToast'));
+      else toasts.info(t('explorer.unstarredToast'));
+      break;
+    }
+    case 'tabs.togglePin':
+      if (tabs.activeId) tabs.togglePinTab(tabs.activeId);
+      break;
+    case 'tabs.closeOthers':
+      if (tabs.activeId) tabs.closeOtherTabs(tabs.activeId);
+      break;
+    case 'tabs.closeSaved':
+      tabs.closeSavedTabs();
+      break;
+    case 'tabs.reopenClosed':
+      tabs.reopenLastClosedTab();
       break;
     case 'file.open':
       files.openFile();
@@ -1164,7 +1230,12 @@ function dispatchMenuAction(id: string) {
       settings.toggleTheme();
       break;
     case 'view.toggleFileTree':
-      settings.toggleFileTree();
+      if (isOverlayLayout.value) {
+        if (narrowDrawer.value) closeNarrowDrawer();
+        else openOverlayLeftDrawer('files');
+      } else {
+        settings.toggleFileTree();
+      }
       break;
     case 'view.toggleOutline':
       if (tabs.activeId) tabs.toggleOutline(tabs.activeId);
@@ -1203,6 +1274,15 @@ function dispatchMenuAction(id: string) {
     case 'palette.open':
     case 'view.cmdPalette':
       paletteOpen.value = true;
+      break;
+    case 'quickSwitcher.open':
+      quickSwitcherOpen.value = true;
+      break;
+    case 'ragSearch.open':
+      ragSearchOpen.value = true;
+      break;
+    case 'themes.marketplace':
+      window.dispatchEvent(new CustomEvent('solomd:open-theme-marketplace'));
       break;
     case 'view.settings':
       settingsOpen.value = true;
@@ -1253,6 +1333,9 @@ function dispatchMenuAction(id: string) {
     case 'format.italic':
     case 'format.underline':
     case 'format.strikethrough':
+    case 'format.highlight':
+    case 'format.callout':
+    case 'format.cjkSpacing':
     case 'format.inlineCode':
     case 'format.code':
     case 'format.link':
@@ -1308,16 +1391,33 @@ function dispatchMenuAction(id: string) {
       settings.setViewMode('split');
       break;
     case 'view.toggleSidebar':
-      settings.toggleLeftSidebar();
+      if (isOverlayLayout.value) {
+        if (narrowDrawer.value) closeNarrowDrawer();
+        else openOverlayLeftDrawer();
+      } else {
+        settings.toggleLeftSidebar();
+      }
       break;
     case 'view.sidebarOutline':
-      settings.setLeftSidebarTab('outline');
+      if (isOverlayLayout.value) {
+        openOverlayLeftDrawer('outline');
+      } else {
+        settings.setLeftSidebarTab('outline');
+      }
       break;
     case 'view.sidebarFiles':
-      settings.setLeftSidebarTab('files');
+      if (isOverlayLayout.value) {
+        openOverlayLeftDrawer('files');
+      } else {
+        settings.setLeftSidebarTab('files');
+      }
       break;
     case 'view.sidebarSearch':
-      settings.setLeftSidebarTab('files');
+      if (isOverlayLayout.value) {
+        openOverlayLeftDrawer('files');
+      } else {
+        settings.setLeftSidebarTab('files');
+      }
       nextTick(() => {
         window.dispatchEvent(new CustomEvent('solomd:focus-file-search'));
       });
@@ -1336,7 +1436,20 @@ function dispatchMenuAction(id: string) {
       break;
     case 'view.toggleAgentPanel':
     case 'tools.agent':
-      settings.toggleAgentPanel();
+      if (isOverlayLayout.value) {
+        if (isNarrow.value) {
+          onOpenMobileAgent();
+        } else if (mobileDrawerSide.value === 'right' && showAgentPane.value) {
+          closeNarrowDrawer();
+        } else {
+          settings.showAgentPanel = true;
+          settings.rightSidebarHidden = false;
+          settings.persist();
+          mobileDrawerSide.value = 'right';
+        }
+      } else {
+        settings.toggleAgentPanel();
+      }
       break;
     case 'file.exportHtml':
       exporter.exportHtml();
@@ -1488,7 +1601,11 @@ onMounted(async () => {
         clearSafPicking(localStorage);
         if (r) {
           workspace.setSafVault(r.treeUri, `saf:${r.rootDocId}`, r.name);
-          if (!settings.showFileTree) settings.toggleFileTree();
+          if (isOverlayLayout.value) {
+            openOverlayLeftDrawer('files');
+          } else if (!settings.showFileTree) {
+            settings.toggleFileTree();
+          }
         }
         return; // resolved (folder or cancel)
       }
@@ -1533,6 +1650,8 @@ onMounted(async () => {
   window.addEventListener('solomd:open-mobile-agent', onOpenMobileAgent);
   window.addEventListener('solomd:open-mobile-outline', onOpenMobileOutline);
   window.addEventListener('solomd:open-mobile-find', onOpenMobileFind);
+  window.addEventListener('solomd:open-right-pane', onOpenRightPane as EventListener);
+  window.addEventListener('solomd:open-left-drawer', onOpenLeftDrawer);
   window.addEventListener('solomd:close-drawer', onHandleCloseDrawer);
   window.addEventListener('focusin', onFocusIn);
   window.addEventListener('focusout', onFocusOut);
@@ -1836,12 +1955,6 @@ onMounted(async () => {
     if (await win.isFullscreen()) {
       await win.setFullscreen(false);
     }
-    // Prevent startup maximized trap — start in standard centered window
-    if (await win.isMaximized()) {
-      try {
-        await win.unmaximize();
-      } catch {}
-    }
     const isMax = await win.isMaximized();
     if (!isMax) {
       const mon = await currentMonitor();
@@ -1852,10 +1965,13 @@ onMounted(async () => {
         const curH = Math.round(outer.height / scale);
         const monW = Math.round(mon.size.width / scale);
         const monH = Math.round(mon.size.height / scale);
-        // If unmaximized window covers the entire screen (leftover from fullscreen 1920x1080)
-        if (curW >= monW && curH >= monH - 20) {
-          const targetW = Math.max(480, Math.min(1200, Math.round(monW * 0.85)));
-          const targetH = Math.max(360, Math.min(800, Math.round(monH * 0.85)));
+        const isOverflowing = curW > monW || curH > monH;
+        const isFullscreenLeftover = curW >= monW && curH >= monH - 20;
+        const isTooSmallOnLargeDisplay =
+          monW >= 1280 && monH >= 800 && (curW < 920 || curH < 620);
+        if (isOverflowing || isFullscreenLeftover || isTooSmallOnLargeDisplay) {
+          const targetW = Math.max(520, Math.min(1680, Math.round(monW * 0.84)));
+          const targetH = Math.max(420, Math.min(1020, Math.round(monH * 0.86)));
           await win.setSize(new LogicalSize(targetW, targetH));
           await win.center();
         }
@@ -2054,6 +2170,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('solomd:open-mobile-agent', onOpenMobileAgent);
   window.removeEventListener('solomd:open-mobile-outline', onOpenMobileOutline);
   window.removeEventListener('solomd:open-mobile-find', onOpenMobileFind);
+  window.removeEventListener('solomd:open-right-pane', onOpenRightPane as EventListener);
+  window.removeEventListener('solomd:open-left-drawer', onOpenLeftDrawer);
   window.removeEventListener('solomd:close-drawer', onHandleCloseDrawer);
   window.removeEventListener('focusin', onFocusIn);
   window.removeEventListener('focusout', onFocusOut);
@@ -2129,14 +2247,14 @@ const showHistoryPane = computed(
     settings.showHistoryPanel &&
     tabs.activeTab?.language === 'markdown',
 );
-// v4.6 F1: Properties inspector — frontmatter editor for the active markdown
-// note. Toggled via ⌘⇧I / command palette `view.toggleInspector`. Requires an
-// open folder (reads parsed frontmatter from the workspace index).
+// v4.6 F1 + Wave 5: Properties inspector — frontmatter editor for the active
+// markdown note. Toggled via ⌘⇧I / command palette `view.toggleInspector`.
+// Works both in indexed workspaces and in single-note direct YAML mode without
+// an open folder.
 const showInspectorPane = computed(
   () =>
     settings.showInspector &&
-    tabs.activeTab?.language === 'markdown' &&
-    !!workspace.currentFolder,
+    tabs.activeTab?.language === 'markdown',
 );
 // v4.0 pillar 1: Agent Panel — workspace-level visibility (not per-tab).
 // Toggled via command palette `view.toggleAgentPanel`; persists in settings.
@@ -2208,6 +2326,125 @@ function onToolbarSearch() {
     onOpenMobileFind();
   } else {
     toggleGlobalSearch();
+  }
+}
+
+function onOpenMobileFiles() {
+  mobileOutlineOpen.value = false;
+  mobileFindOpen.value = false;
+  mobileAgentOpen.value = false;
+  if (isOverlayLayout.value) {
+    if (mobileDrawerSide.value === 'left') {
+      closeNarrowDrawer();
+    } else {
+      openOverlayLeftDrawer('files');
+    }
+    return;
+  }
+  if (settings.showFileTree || settings.showViewsPanel) {
+    if (settings.showFileTree) settings.toggleFileTree();
+    if (settings.showViewsPanel) settings.toggleViewsPanel();
+  } else {
+    if (showRightSidebar.value) settings.toggleRightSidebar();
+    settings.setLeftSidebarTab('files');
+  }
+}
+
+function onOpenMobileSearch() {
+  if (narrowDrawer.value) {
+    closeNarrowDrawer();
+  }
+  mobileOutlineOpen.value = false;
+  mobileFindOpen.value = false;
+  mobileAgentOpen.value = false;
+  quickSwitcherOpen.value = true;
+}
+
+type RightPaneId =
+  | 'search'
+  | 'outline'
+  | 'backlinks'
+  | 'relationships'
+  | 'tags'
+  | 'tasks'
+  | 'neighborhood'
+  | 'types'
+  | 'history'
+  | 'inspector'
+  | 'agent';
+
+function onOpenRightPane(e: Event) {
+  const pane = (e as CustomEvent<{ pane?: RightPaneId }>).detail?.pane;
+  if (!pane) return;
+
+  if (isOverlayLayout.value) {
+    mobileOutlineOpen.value = false;
+    mobileFindOpen.value = false;
+    mobileAgentOpen.value = false;
+  }
+
+  const vaultDependent: RightPaneId[] = [
+    'backlinks',
+    'relationships',
+    'tags',
+    'tasks',
+    'neighborhood',
+    'types',
+  ];
+
+  switch (pane) {
+    case 'search':
+      searchOpen.value = true;
+      break;
+    case 'outline':
+      if (tabs.activeTab && !tabs.activeTab.showOutline) {
+        tabs.toggleOutline(tabs.activeTab.id);
+      }
+      break;
+    case 'backlinks':
+      settings.showBacklinks = true;
+      break;
+    case 'relationships':
+      settings.showRelationships = true;
+      break;
+    case 'tags':
+      settings.showTagsPanel = true;
+      break;
+    case 'tasks':
+      settings.showTasksPanel = true;
+      break;
+    case 'neighborhood':
+      settings.showNeighborhood = true;
+      break;
+    case 'types':
+      settings.showTypesPanel = true;
+      break;
+    case 'history':
+      settings.autoGitEnabled = true;
+      settings.showHistoryPanel = true;
+      break;
+    case 'inspector':
+      settings.showInspector = true;
+      break;
+    case 'agent':
+      if (!IS_APP_STORE_BUILD) {
+        settings.showAgentPanel = true;
+      }
+      break;
+  }
+
+  if (collapsedPanes.value[pane]) {
+    collapsedPanes.value = { ...collapsedPanes.value, [pane]: false };
+  }
+  settings.rightSidebarHidden = false;
+  settings.persist();
+
+  if (isOverlayLayout.value) {
+    mobileDrawerSide.value = 'right';
+  }
+
+  if (vaultDependent.includes(pane) && !workspace.currentFolder) {
+    toasts.info(t('toast.openFolderFirst'));
   }
 }
 
@@ -2285,24 +2522,64 @@ function onFocusOut(e: FocusEvent) {
 const isOverlayLayout = computed(() => isNarrow.value || (isMobile() && (isTablet.value || isCompactTablet.value)));
 
 /**
- * #168 — which side pane, if any, is floating over the editor on a phone or compact tablet.
- * Only one at a time: side panes float over the editor as slide-over drawers so
- * the editor maintains ample width.
+ * #168 — local overlay drawer state for phones and compact tablets.
+ *
+ * Decoupled from persisted desktop `localStorage` flags (`showFileTree`,
+ * `showViewsPanel`, `rightSidebarHidden`) so narrow viewports always start
+ * with the editor unobstructed, multi-iframe previews never fight over shared
+ * storage, and closing a drawer closes it in one click without ever popping
+ * open the opposite side.
  */
-const narrowDrawer = computed<'left' | 'right' | null>(() => {
-  if (isOverlayLayout.value) {
-    if (settings.showFileTree || settings.showViewsPanel) return 'left';
-    if (showRightSidebar.value) return 'right';
-    return null;
-  }
-  return null;
+const mobileDrawerSide = ref<'left' | 'right' | null>(null);
+
+watch(isOverlayLayout, () => {
+  mobileDrawerSide.value = null;
 });
 
-/** Tap outside a drawer to put the editor back. */
+watch(showRightSidebar, (visible) => {
+  if (!visible && mobileDrawerSide.value === 'right') {
+    mobileDrawerSide.value = null;
+  }
+});
+
+const narrowDrawer = computed<'left' | 'right' | null>(() => {
+  return isOverlayLayout.value ? mobileDrawerSide.value : null;
+});
+
+/** Tap outside or close a drawer to put the editor back in one step. */
 function closeNarrowDrawer(): void {
-  if (settings.showFileTree) settings.toggleFileTree();
-  if (settings.showViewsPanel) settings.toggleViewsPanel();
-  if (showRightSidebar.value) settings.toggleRightSidebar();
+  mobileDrawerSide.value = null;
+}
+
+function openOverlayLeftDrawer(tab?: 'files' | 'outline'): void {
+  mobileOutlineOpen.value = false;
+  mobileFindOpen.value = false;
+  mobileAgentOpen.value = false;
+  if (tab) {
+    settings.leftSidebarTab = tab;
+  }
+  mobileDrawerSide.value = 'left';
+}
+
+function onOpenLeftDrawer(e?: Event): void {
+  const tab = (e as CustomEvent<{ tab?: 'files' | 'outline' }> | undefined)?.detail?.tab;
+  if (isOverlayLayout.value) {
+    openOverlayLeftDrawer(tab);
+    return;
+  }
+  if (tab) {
+    settings.setLeftSidebarTab(tab);
+  } else if (!settings.showFileTree) {
+    settings.toggleFileTree();
+  }
+}
+
+function onSelectLeftSidebarTab(tab: 'files' | 'outline'): void {
+  if (isOverlayLayout.value) {
+    settings.leftSidebarTab = tab;
+    return;
+  }
+  settings.setLeftSidebarTab(tab);
 }
 
 function onHandleCloseDrawer(): void {
@@ -2640,6 +2917,7 @@ onBeforeUnmount(() => {
       'app--reading': settings.viewMode === 'reading',
       'app--mobile': isMobile(),
       'app--narrow': isNarrow,
+      'app--overlay': isOverlayLayout,
       'app--drawer-left': narrowDrawer === 'left',
       'app--drawer-right': narrowDrawer === 'right',
       'is-mobile-focused': isNarrow && isMobileEditorFocused,
@@ -2663,6 +2941,8 @@ onBeforeUnmount(() => {
     -->
     <Toolbar
       :mobile-saving="mobileSavePending"
+      :overlay-layout="isOverlayLayout"
+      :drawer-open="narrowDrawer !== null"
       @save="saveActiveFromMobile"
       @open-palette="paletteOpen = true"
       @open-settings="(sec?: string) => openSettingsAt(sec)"
@@ -2703,7 +2983,7 @@ onBeforeUnmount(() => {
           @after-leave="onSidebarTransitionEnd"
         >
           <div
-            v-if="(settings.showFileTree || settings.showViewsPanel) && (!isOverlayLayout || narrowDrawer === 'left')"
+            v-if="isOverlayLayout ? narrowDrawer === 'left' : (settings.showFileTree || settings.showViewsPanel)"
             id="typora-sidebar"
             :class="[
               'left-stack typora-sidebar pane-sm sidebar no-collapse-outline',
@@ -2735,7 +3015,7 @@ onBeforeUnmount(() => {
                   id="info-panel-tab-file"
                   class="typora-sidebar__tab typora-sidebar__tab--files info-panel-tab"
                   :class="{ active: settings.leftSidebarTab === 'files' || settings.leftSidebarTab === 'search' }"
-                  @click="settings.setLeftSidebarTab('files')"
+                  @click="onSelectLeftSidebarTab('files')"
                   :title="t('toolbar.fileTreeTooltip') + ' (Ctrl+Shift+2)'"
                 >
                   <span class="info-panel-tab-title typora-sidebar__tab-title">
@@ -2746,7 +3026,7 @@ onBeforeUnmount(() => {
                   id="info-panel-tab-outline"
                   class="typora-sidebar__tab typora-sidebar__tab--outline info-panel-tab"
                   :class="{ active: settings.leftSidebarTab === 'outline' }"
-                  @click="settings.setLeftSidebarTab('outline')"
+                  @click="onSelectLeftSidebarTab('outline')"
                   :title="t('menubar.toggleOutline') + ' (Ctrl+Shift+1)'"
                 >
                   <span class="info-panel-tab-title typora-sidebar__tab-title">
@@ -2754,6 +3034,19 @@ onBeforeUnmount(() => {
                   </span>
                 </button>
               </div>
+              <button
+                v-if="isOverlayLayout"
+                type="button"
+                class="typora-sidebar__overlay-close"
+                :title="t('mobileUi.closeDrawer')"
+                :aria-label="t('mobileUi.closeDrawer')"
+                @click="closeNarrowDrawer"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
             </div>
 
             <div class="typora-sidebar__body">
@@ -2783,7 +3076,7 @@ onBeforeUnmount(() => {
           @after-leave="onSidebarTransitionEnd"
         >
           <aside
-            v-if="showRightSidebar && settings.outlineSide === 'left' && (!isOverlayLayout || narrowDrawer === 'left')"
+            v-if="showRightSidebar && settings.outlineSide === 'left' && !isOverlayLayout"
             class="side-sidebar side-sidebar--left"
             :class="{ 'is-resizing': isSideSidebarResizing }"
             :style="sideSidebarStyle"
@@ -2907,7 +3200,7 @@ onBeforeUnmount(() => {
           @after-leave="onSidebarTransitionEnd"
         >
           <aside
-            v-if="showRightSidebar && settings.outlineSide !== 'left' && (!isOverlayLayout || narrowDrawer === 'right')"
+            v-if="isOverlayLayout ? (narrowDrawer === 'right' && showRightSidebar) : (showRightSidebar && settings.outlineSide !== 'left')"
             class="side-sidebar side-sidebar--right typora-right-drawer"
             :class="{ 'is-resizing': isSideSidebarResizing }"
             :style="sideSidebarStyle"
@@ -2918,6 +3211,20 @@ onBeforeUnmount(() => {
             :class="{ 'is-resizing': isSideSidebarResizing }"
             @mousedown="onSidebarResize('right', $event)"
           />
+          <div v-if="isOverlayLayout" class="side-sidebar__overlay-bar">
+            <button
+              type="button"
+              class="side-sidebar__overlay-close"
+              @click="closeNarrowDrawer"
+              :aria-label="t('mobileUi.closeDrawer')"
+            >
+              <span>{{ t('mobileUi.closeDrawer') }}</span>
+              <svg class="side-sidebar__overlay-close-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
           <template v-for="(p, idx) in visibleRsPanes" :key="p.id">
             <RsSplitter v-if="idx > 0 && !collapsedPanes[visibleRsPanes[idx-1].id] && !collapsedPanes[p.id]" :above="visibleRsPanes[idx-1].id" :below="p.id" />
             <div
@@ -3010,10 +3317,12 @@ onBeforeUnmount(() => {
         </Transition>
       </div>
 
-      <!-- Mobile Bottom Dock (Floating 3-action bar on mobile < 640px) -->
+      <!-- Mobile Bottom Dock (Floating 5-slot aurora dock on mobile < 640px) -->
       <MobileBottomDock
         v-if="isNarrow && !mobileAgentOpen && !mobileFindOpen && !isMobileEditorFocused && !narrowDrawer"
         :is-ai-active="showAgentPane"
+        @open-files="onOpenMobileFiles"
+        @open-search="onOpenMobileSearch"
         @open-daily="onOpenMobileDaily"
         @open-agent="onOpenMobileAgent"
         @open-settings="openSettingsAt()"
@@ -3184,16 +3493,13 @@ onBeforeUnmount(() => {
     />
     <!-- #148 (follow-up) — all-files access granted but not yet effective on
          this process; a restart re-mounts shared storage. -->
-    <div v-if="androidRestartNeeded" class="arn-backdrop">
+    <div v-if="androidRestartNeeded" class="arn-backdrop" role="dialog" aria-modal="true" :aria-label="t('mobileUi.androidRestartTitle')">
       <div class="arn">
-        <div class="arn__title">重启一次即可读取文件夹</div>
-        <p class="arn__body">
-          文件访问权限已开启 ✅。安卓要求 App 重启后才能真正读取手机存储。<br /><br />
-          点「关闭 猫步 MD」→ 从后台任务里划掉 → 重新打开 App,再点「打开文件夹」就能选你的笔记文件夹了。
-        </p>
+        <div class="arn__title">{{ t('mobileUi.androidRestartTitle') }}</div>
+        <p class="arn__body">{{ t('mobileUi.androidRestartBody') }}</p>
         <div class="arn__foot">
-          <button class="arn__btn" @click="androidRestartNeeded = false">稍后</button>
-          <button class="arn__btn arn__btn--primary" @click="doAndroidRestart">关闭 猫步 MD</button>
+          <button type="button" class="arn__btn" @click="androidRestartNeeded = false">{{ t('mobileUi.androidRestartLater') }}</button>
+          <button type="button" class="arn__btn arn__btn--primary" @click="doAndroidRestart">{{ t('mobileUi.androidRestartNow') }}</button>
         </div>
       </div>
     </div>
@@ -3217,7 +3523,9 @@ onBeforeUnmount(() => {
 .arn-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.5);
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   z-index: var(--z-modal, 2000);
   display: flex;
   align-items: center;
@@ -3225,27 +3533,42 @@ onBeforeUnmount(() => {
   padding: 16px;
 }
 .arn {
-  background: var(--bg, #fff);
+  background:
+    radial-gradient(ellipse 85% 40% at 50% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 72%),
+    color-mix(in srgb, var(--bg-elev, #fff) 90%, var(--bg, #fff));
   color: var(--text, #111);
-  border-radius: var(--r-lg, 12px);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border, #ddd));
+  border-radius: 18px;
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
   width: 100%;
   max-width: 380px;
-  box-shadow: var(--sh-pop, 0 8px 28px rgba(0, 0, 0, 0.12));
-  padding: 18px 18px 14px;
+  box-shadow: var(--glass-shadow-pop, 0 18px 44px rgba(0, 0, 0, 0.28));
+  padding: 20px 20px 16px;
 }
-.arn__title { font-weight: 600; font-size: 16px; margin-bottom: 10px; }
-.arn__body { font-size: 14px; line-height: 1.6; color: var(--text-muted, #555); margin: 0 0 16px; }
+.arn__title { font-weight: 700; font-size: 16px; margin-bottom: 10px; letter-spacing: -0.01em; }
+.arn__body { font-size: 13.5px; line-height: 1.6; color: var(--text-muted, #555); margin: 0 0 18px; }
 .arn__foot { display: flex; gap: 10px; justify-content: flex-end; }
 .arn__btn {
-  border: var(--bd, 1px solid var(--border, #ddd));
-  background: var(--bg-hover, #f5f5f5);
-  border-radius: var(--r-sm, 6px);
-  padding: 8px 16px;
+  border: 1px solid var(--border, #ddd);
+  background: color-mix(in srgb, var(--bg-hover, #f5f5f5) 85%, transparent);
+  border-radius: 10px;
+  padding: 9px 16px;
+  min-height: 40px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13.5px;
+  font-weight: 500;
   color: inherit;
+  transition: transform 0.12s ease, opacity 0.15s ease;
 }
-.arn__btn--primary { background: var(--accent, #ff9f40); color: #000; border-color: transparent; font-weight: 600; }
+.arn__btn:active { transform: scale(0.97); }
+.arn__btn--primary {
+  background: var(--accent, #ff9f40);
+  color: var(--accent-fg, #fff);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  font-weight: 600;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent);
+}
 
 .app {
   display: flex;
@@ -3309,17 +3632,17 @@ onBeforeUnmount(() => {
  * drift apart, and so the same layout is reachable on a desktop by making
  * the window narrow — which is how it gets tested.
  * ============================================================ */
-.app--narrow .workspace {
+.app--overlay .workspace {
   position: relative;
 }
-.app--narrow .left-stack,
-.app--narrow .side-sidebar {
+.app--overlay .left-stack,
+.app--overlay .side-sidebar {
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 50;
-  width: clamp(240px, 72vw, 290px);
-  max-width: 78vw;
+  width: clamp(240px, 72vw, 310px);
+  max-width: 82vw;
   flex: none;
   min-width: 0;
   box-shadow: 6px 0 28px -4px rgba(0, 0, 0, 0.28);
@@ -3328,72 +3651,114 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: var(--bg-elev);
 }
-.app--narrow .left-stack {
+.app--overlay .left-stack {
   left: 0;
-  animation: mobileDrawerSlideInLeft 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-@keyframes mobileDrawerSlideInLeft {
-  from {
-    transform: translateX(-100%);
-    opacity: 0.85;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-.app--narrow .side-sidebar--right {
+.app--overlay .side-sidebar--right {
   right: 0;
   border-right: none;
   border-left: 1px solid var(--border);
   border-radius: 18px 0 0 18px;
   box-shadow: -6px 0 28px -4px rgba(0, 0, 0, 0.28);
-  animation: mobileDrawerSlideInRight 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-@keyframes mobileDrawerSlideInRight {
-  from {
-    transform: translateX(100%);
-    opacity: 0.85;
-  }
-  to {
-    transform: translateX(0);
-    opacity: 1;
-  }
-}
-.app--narrow .side-sidebar--left {
+.app--overlay .side-sidebar--left {
   left: 0;
 }
+.side-sidebar__overlay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.side-sidebar__overlay-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.1s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.side-sidebar__overlay-close:active {
+  background: var(--border);
+  color: var(--text);
+  transform: scale(0.95);
+}
+.side-sidebar__overlay-close-icon {
+  font-size: 11px;
+  line-height: 1;
+}
 /* The drag-to-resize handles are a mouse affordance and a 8px touch trap. */
-.app--narrow .side-sidebar__resize,
-.app--narrow .typora-sidebar__resize {
+.app--overlay .side-sidebar__resize,
+.app--overlay .typora-sidebar__resize {
   display: none;
 }
-/* Touch-friendly tabs in mobile drawer */
-.app--narrow .typora-sidebar__header {
+/* Touch-friendly tabs in mobile/tablet overlay drawer */
+.app--overlay .typora-sidebar__header {
   height: 44px;
   min-height: 44px;
   padding: 0 10px;
+  gap: 8px;
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
 }
-.app--narrow .typora-sidebar__tabs {
+.app--overlay .typora-sidebar__tabs {
+  flex: 1;
+  min-width: 0;
   gap: 6px;
   background: transparent;
   border-bottom: none;
 }
-.app--narrow .typora-sidebar__tab {
+.typora-sidebar__overlay-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.typora-sidebar__overlay-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.typora-sidebar__overlay-close:active {
+  background: var(--border);
+  color: var(--text);
+  transform: scale(0.94);
+}
+.app--overlay .typora-sidebar__tab {
   height: 32px;
   font-size: 13px;
   border-radius: 8px;
   padding: 0 10px;
   color: var(--text-muted);
 }
-.app--narrow .typora-sidebar__tab.active {
+.app--overlay .typora-sidebar__tab.active {
   background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev));
   color: var(--accent);
   font-weight: 600;
 }
-.app--narrow .typora-sidebar__tab-close {
+.app--overlay .typora-sidebar__tab-close {
   width: 32px;
   height: 32px;
   border-radius: 50%;
@@ -3407,7 +3772,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: all 0.12s ease;
 }
-.app--narrow .typora-sidebar__tab-close:active {
+.app--overlay .typora-sidebar__tab-close:active {
   background: var(--border);
   color: var(--text);
   transform: scale(0.92);
@@ -3427,9 +3792,11 @@ onBeforeUnmount(() => {
   to { opacity: 1; }
 }
 /* The editor keeps the full width underneath the drawer. */
-.app--narrow .content {
+.app--overlay .content {
   flex: 1 1 100%;
   min-width: 0;
+}
+.app--narrow .content {
   padding-bottom: 60px;
 }
 .app--narrow .statusbar,
@@ -3683,40 +4050,40 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-/* Mobile overlay drawer slide overrides */
-.app--narrow .sidebar-left-enter-active,
-.app--narrow .sidebar-left-leave-active {
+/* Mobile/tablet overlay drawer slide overrides */
+.app--overlay .sidebar-left-enter-active,
+.app--overlay .sidebar-left-leave-active {
   transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
               opacity 0.2s ease !important;
   animation: none !important;
 }
-.app--narrow .sidebar-left-enter-from,
-.app--narrow .sidebar-left-leave-to {
+.app--overlay .sidebar-left-enter-from,
+.app--overlay .sidebar-left-leave-to {
   transform: translateX(-100%) !important;
   opacity: 0 !important;
   margin-left: 0 !important;
 }
-.app--narrow .sidebar-left-enter-to,
-.app--narrow .sidebar-left-leave-from {
+.app--overlay .sidebar-left-enter-to,
+.app--overlay .sidebar-left-leave-from {
   transform: translateX(0) !important;
   opacity: 1 !important;
   margin-left: 0 !important;
 }
 
-.app--narrow .sidebar-right-enter-active,
-.app--narrow .sidebar-right-leave-active {
+.app--overlay .sidebar-right-enter-active,
+.app--overlay .sidebar-right-leave-active {
   transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
               opacity 0.2s ease !important;
   animation: none !important;
 }
-.app--narrow .sidebar-right-enter-from,
-.app--narrow .sidebar-right-leave-to {
+.app--overlay .sidebar-right-enter-from,
+.app--overlay .sidebar-right-leave-to {
   transform: translateX(100%) !important;
   opacity: 0 !important;
   margin-right: 0 !important;
 }
-.app--narrow .sidebar-right-enter-to,
-.app--narrow .sidebar-right-leave-from {
+.app--overlay .sidebar-right-enter-to,
+.app--overlay .sidebar-right-leave-from {
   transform: translateX(0) !important;
   opacity: 1 !important;
   margin-right: 0 !important;

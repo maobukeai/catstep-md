@@ -18,7 +18,21 @@ import { useWorkspaceIndexStore } from '../stores/workspaceIndex';
 import { useAgentPanelStore, type AgentReference } from '../stores/agentPanel';
 import { extractCleanPolishedText } from '../lib/agent-replies';
 import { matchesTabPath } from '../lib/agent-events';
+import { promptLang } from '../lib/agent-prompts';
+import {
+  AGENT_PERSONAS,
+  AGENT_PERSONA_CHANGE_EVENT,
+  AGENT_STARTERS,
+  applyPersonaPrefix,
+  getAgentPersona,
+  isAgentPersonaId,
+  readStoredPersonaId,
+  writeStoredPersonaId,
+  type AgentPersonaId,
+  type AgentStarter,
+} from '../lib/agent-personas';
 import { renderMarkdown } from '../lib/markdown';
+import { isTauri } from '../lib/platform';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { useFiles } from '../composables/useFiles';
 import { useAgentRun } from '../composables/useAgentRun';
@@ -36,6 +50,7 @@ const emit = defineEmits<{
   (e: 'open-settings', section?: string): void;
   (e: 'close'): void;
   (e: 'toggle-collapse'): void;
+  (e: 'persona-change', id: AgentPersonaId): void;
 }>();
 
 const workspace = useWorkspaceStore();
@@ -50,6 +65,26 @@ const { t } = useI18n();
 
 const draft = ref('');
 const lastPrompt = ref('');
+const activePersonaId = ref<AgentPersonaId>(readStoredPersonaId());
+const activePersona = computed(() => getAgentPersona(activePersonaId.value));
+const activeDocTitle = computed(() => tabs.activeTab?.fileName?.trim() || undefined);
+
+function selectPersona(id: AgentPersonaId) {
+  if (activePersonaId.value === id) return;
+  activePersonaId.value = id;
+  writeStoredPersonaId(id);
+  emit('persona-change', id);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(AGENT_PERSONA_CHANGE_EVENT, { detail: { id } }));
+  }
+}
+
+function onExternalPersonaChange(ev: Event) {
+  const detail = (ev as CustomEvent<{ id?: unknown }>).detail;
+  if (detail && isAgentPersonaId(detail.id) && detail.id !== activePersonaId.value) {
+    activePersonaId.value = detail.id;
+  }
+}
 const showHistoryDropdown = ref(false);
 const stepElapsedMs = ref(0);
 let stepTimer: ReturnType<typeof setInterval> | null = null;
@@ -699,6 +734,10 @@ function checkSelection() {
 
 // Ollama background detector
 async function checkOllama() {
+  if (!isTauri()) {
+    ollamaStatus.value = { online: false, models: [] };
+    return;
+  }
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1200);
@@ -1035,8 +1074,29 @@ function onMessageBodyClick(e: MouseEvent) {
 function applyPromptSuggestion(prompt: string) {
   draft.value = prompt;
   nextTick(() => {
-    inputRef.value?.focus();
+    const el = inputRef.value;
+    if (el) {
+      el.focus();
+      try {
+        el.setSelectionRange(prompt.length, prompt.length);
+      } catch {
+        /* ignore on unsupported elements */
+      }
+    }
   });
+}
+
+function applyStarterCard(starter: AgentStarter) {
+  const plang = promptLang(settings.language);
+  applyPromptSuggestion(starter.buildPrompt(plang, activeDocTitle.value));
+}
+
+function sendWithPersona() {
+  const trimmed = draft.value.trim();
+  if (!trimmed || agent.isStreaming) return;
+  const plang = promptLang(settings.language);
+  draft.value = applyPersonaPrefix(trimmed, activePersonaId.value, plang);
+  void send();
 }
 
 function getSelectionContextForMessage(assistantMsg: any): { targetText: string; path?: string } | null {
@@ -1300,7 +1360,7 @@ function onKeydown(e: KeyboardEvent) {
     const wantsSend = !e.shiftKey || e.metaKey || e.ctrlKey;
     if (wantsSend && canSend.value) {
       e.preventDefault();
-      void send();
+      sendWithPersona();
     }
   }
 }
@@ -1634,6 +1694,7 @@ async function jumpToToolModification(tool?: any, specificSnippet?: string, spec
 onMounted(async () => {
   if (typeof window !== 'undefined') {
     window.addEventListener('click', onWindowClick);
+    window.addEventListener(AGENT_PERSONA_CHANGE_EVENT, onExternalPersonaChange);
     document.addEventListener('selectionchange', checkSelection);
   }
   void checkOllama();
@@ -1647,6 +1708,7 @@ onBeforeUnmount(() => {
   cleanupAgentRun();
   if (typeof window !== 'undefined') {
     window.removeEventListener('click', onWindowClick);
+    window.removeEventListener(AGENT_PERSONA_CHANGE_EVENT, onExternalPersonaChange);
     document.removeEventListener('selectionchange', checkSelection);
   }
   stopAgentWatchdog();
@@ -2436,16 +2498,20 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
                       <span>{{ t('agent.msgAcceptReplace') }}</span>
                     </button>
 
-                    <!-- Scene 1.2: No Selection Context -> Primary action is "Insert" -->
+                    <!-- Scene 1.2: No Selection Context -> Primary action is "Insert at cursor" -->
                     <button
                       v-else
-                      class="agent-panel__msg-action-btn"
+                      class="agent-panel__msg-action-btn agent-panel__msg-action-btn--insert"
                       type="button"
                       :disabled="!canInsertIntoEditor || agent.isStreaming"
                       :title="canInsertIntoEditor ? t('agent.msgInsertTitle') : t('agent.msgInsertNoEditor')"
                       @click="insertAssistantMessage(block.content)"
                     >
-                      <span>{{ t('agent.msgInsert') }}</span>
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 5v14" />
+                        <path d="m19 12-7 7-7-7" />
+                      </svg>
+                      <span>{{ t('agentPersona.insertCursor') }}</span>
                     </button>
 
                     <!-- Primary common actions -->
@@ -2456,7 +2522,26 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
                       :title="t('agent.msgCopyTitle')"
                       @click="copyAssistantMessage(block.content, block.primaryMsg.id)"
                     >
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                      </svg>
                       <span>{{ copiedId === block.primaryMsg.id ? t('agent.msgCopied') : t('agent.msgCopy') }}</span>
+                    </button>
+                    <button
+                      class="agent-panel__msg-action-btn agent-panel__msg-action-btn--save"
+                      type="button"
+                      :disabled="agent.isStreaming"
+                      :title="t('agent.msgSaveAsNoteTitle')"
+                      @click="saveAssistantAsNote(block.content)"
+                    >
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                        <line x1="12" y1="18" x2="12" y2="12" />
+                        <line x1="9" y1="15" x2="15" y2="15" />
+                      </svg>
+                      <span>{{ t('agentPersona.saveAsNote') }}</span>
                     </button>
                     <button
                       class="agent-panel__msg-action-btn"
@@ -2492,16 +2577,7 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
                           :title="canInsertIntoEditor ? t('agent.msgInsertAtCursorTitle') : t('agent.msgInsertNoEditor')"
                           @click="closeMoreMenu(); insertAssistantMessage(block.content)"
                         >
-                          <span>{{ t('agent.msgInsertAtCursor') }}</span>
-                        </button>
-                        <button
-                          class="agent-panel__more-item"
-                          type="button"
-                          :disabled="agent.isStreaming"
-                          :title="t('agent.msgSaveAsNoteTitle')"
-                          @click="closeMoreMenu(); saveAssistantAsNote(block.content)"
-                        >
-                          <span>{{ t('agent.msgSaveAsNote') }}</span>
+                          <span>{{ t('agentPersona.insertCursor') }}</span>
                         </button>
                         <button
                           class="agent-panel__more-item"
@@ -2533,7 +2609,39 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
                       :title="t('agent.msgCopyTitle')"
                       @click="copyAssistantMessage(block.content, block.primaryMsg.id)"
                     >
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                      </svg>
                       <span>{{ copiedId === block.primaryMsg.id ? t('agent.msgCopied') : t('agent.msgCopy') }}</span>
+                    </button>
+                    <button
+                      class="agent-panel__msg-action-btn agent-panel__msg-action-btn--insert"
+                      type="button"
+                      :disabled="!canInsertIntoEditor || agent.isStreaming"
+                      :title="canInsertIntoEditor ? t('agent.msgInsertTitle') : t('agent.msgInsertNoEditor')"
+                      @click="insertAssistantMessage(block.content)"
+                    >
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 5v14" />
+                        <path d="m19 12-7 7-7-7" />
+                      </svg>
+                      <span>{{ t('agentPersona.insertCursor') }}</span>
+                    </button>
+                    <button
+                      class="agent-panel__msg-action-btn agent-panel__msg-action-btn--save"
+                      type="button"
+                      :disabled="agent.isStreaming"
+                      :title="t('agent.msgSaveAsNoteTitle')"
+                      @click="saveAssistantAsNote(block.content)"
+                    >
+                      <svg class="agent-panel__msg-action-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                        <line x1="12" y1="18" x2="12" y2="12" />
+                        <line x1="9" y1="15" x2="15" y2="15" />
+                      </svg>
+                      <span>{{ t('agentPersona.saveAsNote') }}</span>
                     </button>
                     <button
                       class="agent-panel__msg-action-btn"
@@ -2591,7 +2699,7 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
         <div class="agent-panel__welcome-avatar-wrap">
           <div class="agent-panel__welcome-avatar-halo" />
           <div class="agent-panel__welcome-avatar">
-            <BrandMark :size="44" class="agent-panel__welcome-brand" :label="t('agent.brandLabel')" />
+            <BrandMark :size="40" class="agent-panel__welcome-brand" :label="t('agent.brandLabel')" />
           </div>
           <span class="agent-panel__welcome-status-badge" :title="settings.aiProvider ? t('agent.connectedTo', { name: settings.aiProvider }) : t('agent.readyStatus')">
             <span class="agent-panel__welcome-status-dot" />
@@ -2599,100 +2707,29 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
         </div>
 
         <div class="agent-panel__welcome-title-row">
-          <h3 class="agent-panel__welcome-title">{{ t('agent.emptyTitle') }}</h3>
-          <span class="agent-panel__welcome-badge">{{ t('agent.welcomeBadge') }}</span>
+          <h3 class="agent-panel__welcome-title">{{ t('agentPersona.welcomeTitle') }}</h3>
+          <span
+            class="agent-panel__welcome-badge"
+            :class="{ 'is-custom': activePersona.id !== 'default' }"
+            :title="t('agentPersona.label')"
+          >
+            <span>{{ t(activePersona.labelKey) }}</span>
+          </span>
         </div>
-        <p class="agent-panel__welcome-desc">{{ t('agent.emptyDesc') }}</p>
+        <p class="agent-panel__welcome-desc">{{ t('agentPersona.welcomeSub') }}</p>
 
-        <div class="agent-panel__suggestions">
+        <div class="agent-panel__starter-grid">
           <button
-            class="agent-panel__suggestion-pill"
+            v-for="starter in AGENT_STARTERS"
+            :key="starter.id"
+            class="agent-panel__starter-card"
+            :data-starter="starter.id"
             type="button"
-            @click="applyPromptSuggestion(t('agent.suggestSummarize'))"
+            @click="applyStarterCard(starter)"
           >
-            <div class="agent-panel__suggestion-icon-box agent-panel__suggestion-icon-box--summarize">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="16" y1="13" x2="8" y2="13" />
-                <line x1="16" y1="17" x2="8" y2="17" />
-                <polyline points="10 9 9 9 8 9" />
-              </svg>
-            </div>
-            <div class="agent-panel__suggestion-content">
-              <span class="agent-panel__suggestion-text">{{ t('agent.suggestSummarize') }}</span>
-              <span class="agent-panel__suggestion-sub">{{ t('agent.suggestSummarizeSub') }}</span>
-            </div>
-            <span class="agent-panel__suggestion-arrow" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 3l5 5-5 5" />
-              </svg>
-            </span>
-          </button>
-
-          <button
-            class="agent-panel__suggestion-pill"
-            type="button"
-            @click="applyPromptSuggestion(t('agent.suggestTodos'))"
-          >
-            <div class="agent-panel__suggestion-icon-box agent-panel__suggestion-icon-box--todos">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="9 11 12 14 22 4" />
-                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-              </svg>
-            </div>
-            <div class="agent-panel__suggestion-content">
-              <span class="agent-panel__suggestion-text">{{ t('agent.suggestTodos') }}</span>
-              <span class="agent-panel__suggestion-sub">{{ t('agent.suggestTodosSub') }}</span>
-            </div>
-            <span class="agent-panel__suggestion-arrow" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 3l5 5-5 5" />
-              </svg>
-            </span>
-          </button>
-
-          <button
-            class="agent-panel__suggestion-pill"
-            type="button"
-            @click="applyPromptSuggestion(t('agent.suggestPolish'))"
-          >
-            <div class="agent-panel__suggestion-icon-box agent-panel__suggestion-icon-box--polish">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z" />
-              </svg>
-            </div>
-            <div class="agent-panel__suggestion-content">
-              <span class="agent-panel__suggestion-text">{{ t('agent.suggestPolish') }}</span>
-              <span class="agent-panel__suggestion-sub">{{ t('agent.suggestPolishSub') }}</span>
-            </div>
-            <span class="agent-panel__suggestion-arrow" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M6 3l5 5-5 5" />
-              </svg>
-            </span>
-          </button>
-
-          <button
-            class="agent-panel__suggestion-pill"
-            type="button"
-            @click="applyPromptSuggestion(t('agent.suggestRelated'))"
-          >
-            <div class="agent-panel__suggestion-icon-box agent-panel__suggestion-icon-box--related">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="18" cy="5" r="3" />
-                <circle cx="6" cy="12" r="3" />
-                <circle cx="18" cy="19" r="3" />
-                <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-                <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
-              </svg>
-            </div>
-            <div class="agent-panel__suggestion-content">
-              <span class="agent-panel__suggestion-text">{{ t('agent.suggestRelated') }}</span>
-              <span class="agent-panel__suggestion-sub">{{ t('agent.suggestRelatedSub') }}</span>
-            </div>
-            <span class="agent-panel__suggestion-arrow" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <span class="agent-panel__starter-title">{{ t(starter.titleKey) }}</span>
+            <span class="agent-panel__starter-arrow" aria-hidden="true">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M6 3l5 5-5 5" />
               </svg>
             </span>
@@ -2755,8 +2792,14 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
               @mouseenter="mentionIndex = idx"
               @click="selectMention(item)"
             >
-              <div class="agent-panel__mention-icon">
-                {{ item.source === 'tab' ? '📄' : '📁' }}
+              <div class="agent-panel__mention-icon" aria-hidden="true">
+                <svg v-if="item.source === 'tab'" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                </svg>
+                <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                </svg>
               </div>
               <div class="agent-panel__mention-info">
                 <div class="agent-panel__mention-name-row">
@@ -2780,6 +2823,27 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
           </div>
           </div>
         </Transition>
+
+        <!-- Quiet Compact Text-Only Persona Micro-Selector (above input area) -->
+        <div
+          class="agent-panel__persona-bar"
+          role="radiogroup"
+          :aria-label="t('agentPersona.label')"
+        >
+          <button
+            v-for="persona in AGENT_PERSONAS"
+            :key="persona.id"
+            type="button"
+            role="radio"
+            :aria-checked="activePersonaId === persona.id"
+            class="agent-panel__persona-pill"
+            :class="{ 'is-active': activePersonaId === persona.id }"
+            :data-persona="persona.id"
+            @click="selectPersona(persona.id)"
+          >
+            <span class="agent-panel__persona-label">{{ t(persona.labelKey) }}</span>
+          </button>
+        </div>
 
         <!-- Active Context References Bar (Badges) -->
         <div
@@ -2953,7 +3017,7 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
               class="agent-panel__send"
               type="button"
               :disabled="!canSend"
-              @click="send"
+              @click="sendWithPersona"
             >
               {{ t('agent.send') }}
             </button>
@@ -3799,46 +3863,73 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 .agent-panel__msg-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
 }
 .agent-panel__msg-action-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  justify-content: center;
+  gap: 5px;
+  min-height: 27px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 12%, var(--border));
   border-radius: 999px;
-  padding: 2.5px 9px;
+  padding: 3px 10px;
   font: inherit;
   font-size: 11px;
+  font-weight: 500;
   color: var(--text-muted);
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease, transform 0.16s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow 0.16s ease;
   white-space: nowrap;
   flex-shrink: 0;
   user-select: none;
 }
+.agent-panel__msg-action-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
 .agent-panel__msg-action-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: var(--accent, #ff9f40);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 9%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 48%, var(--border));
   color: var(--text);
+  transform: translateY(-0.5px);
+}
+.agent-panel__msg-action-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
 .agent-panel__msg-action-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.42;
   cursor: not-allowed;
+}
+.agent-panel__msg-action-btn--insert {
+  color: var(--accent, #ff9f40);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent, #ff9f40) 7%, var(--bg));
+}
+.agent-panel__msg-action-btn--insert:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 15%, var(--bg));
+  border-color: var(--accent, #ff9f40);
+  color: var(--accent, #ff9f40);
 }
 .agent-panel__msg-action-btn--copied {
   color: #10b981;
   border-color: #10b981;
-  background: rgba(16, 185, 129, 0.08);
+  background: rgba(16, 185, 129, 0.1);
 }
 .agent-panel__msg-action-btn--save:hover:not(:disabled) {
   border-color: #10b981;
   color: #10b981;
-  background: rgba(16, 185, 129, 0.08);
+  background: rgba(16, 185, 129, 0.1);
+}
+.agent-panel--mobile .agent-panel__msg-action-btn {
+  min-height: 32px;
+  padding: 5px 11px;
+  font-size: 11.5px;
 }
 .agent-panel__msg-action-btn--replace {
   color: #10b981;
@@ -4092,155 +4183,194 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 7px;
   margin-bottom: 6px;
 }
 
 .agent-panel__welcome-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 700;
   color: var(--text);
   letter-spacing: -0.01em;
 }
 
 .agent-panel__welcome-badge {
-  font-size: 11px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 500;
   padding: 1px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
-  color: var(--accent, #ff9f40);
-  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-muted);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   line-height: 1.4;
 }
 
-.agent-panel__welcome-desc {
-  margin: 0 0 20px 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-muted);
-  max-width: 320px;
+.agent-panel__welcome-badge.is-custom {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
 }
 
-.agent-panel__suggestions {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  width: 100%;
+.agent-panel__welcome-desc {
+  margin: 0 0 16px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
   max-width: 340px;
+}
+
+.agent-panel__starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 380px;
   box-sizing: border-box;
 }
 
-.agent-panel__suggestion-pill {
+.agent-panel__starter-card {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
-  border-radius: 13px;
-  padding: 10px 13px;
   font: inherit;
   color: var(--text);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.2s ease, background 0.2s ease, transform 0.22s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow 0.22s ease;
-  width: 100%;
   box-sizing: border-box;
-  min-width: 0;
-  box-shadow: 0 2px 8px -4px rgba(0, 0, 0, 0.04);
-  animation: agentCardIn 0.38s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
-}
-.agent-panel__suggestion-pill:nth-child(1) { animation-delay: 0.03s; }
-.agent-panel__suggestion-pill:nth-child(2) { animation-delay: 0.08s; }
-.agent-panel__suggestion-pill:nth-child(3) { animation-delay: 0.13s; }
-.agent-panel__suggestion-pill:nth-child(4) { animation-delay: 0.18s; }
-
-.agent-panel__suggestion-pill:hover {
-  background: color-mix(in srgb, var(--accent, #ff9f40) 7%, var(--bg-elev));
-  border-color: color-mix(in srgb, var(--accent, #ff9f40) 48%, var(--border));
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px -5px rgba(0, 0, 0, 0.1), 0 0 0 1px color-mix(in srgb, var(--accent, #ff9f40) 20%, transparent);
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.18s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+  animation: agentCardIn 0.32s var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
-.agent-panel__suggestion-pill:active {
-  transform: scale(0.985) translateY(0);
+.agent-panel__starter-card:nth-child(1) { animation-delay: 0.02s; }
+.agent-panel__starter-card:nth-child(2) { animation-delay: 0.05s; }
+.agent-panel__starter-card:nth-child(3) { animation-delay: 0.08s; }
+.agent-panel__starter-card:nth-child(4) { animation-delay: 0.11s; }
+.agent-panel__starter-card:nth-child(5) { animation-delay: 0.14s; }
+.agent-panel__starter-card:nth-child(6) { animation-delay: 0.17s; }
+
+.agent-panel__starter-card:hover {
+  background: color-mix(in srgb, var(--accent, #ff9f40) 6%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 42%, var(--border));
+  transform: translateY(-1px);
 }
 
-.agent-panel__suggestion-icon-box {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: transform 0.2s ease;
+.agent-panel__starter-card:active {
+  transform: scale(0.98);
 }
 
-.agent-panel__suggestion-pill:hover .agent-panel__suggestion-icon-box {
-  transform: scale(1.06);
-}
-
-.agent-panel__suggestion-icon-box--summarize {
-  background: color-mix(in srgb, #3b82f6 14%, transparent);
-  color: #3b82f6;
-}
-
-.agent-panel__suggestion-icon-box--todos {
-  background: color-mix(in srgb, #10b981 14%, transparent);
-  color: #10b981;
-}
-
-.agent-panel__suggestion-icon-box--polish {
-  background: color-mix(in srgb, var(--accent, #ff9f40) 16%, transparent);
-  color: var(--accent, #ff9f40);
-}
-
-.agent-panel__suggestion-icon-box--related {
-  background: color-mix(in srgb, #8b5cf6 14%, transparent);
-  color: #8b5cf6;
-}
-
-.agent-panel__suggestion-content {
+.agent-panel__starter-title {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.agent-panel__suggestion-text {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.3;
   color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.agent-panel__suggestion-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-panel__suggestion-arrow {
-  display: flex;
+.agent-panel__starter-arrow {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
   opacity: 0.35;
   flex-shrink: 0;
-  transition: all 0.2s ease;
+  transition: opacity 0.18s ease, transform 0.18s ease, color 0.18s ease;
 }
 
-.agent-panel__suggestion-pill:hover .agent-panel__suggestion-arrow {
+.agent-panel__starter-card:hover .agent-panel__starter-arrow {
   opacity: 1;
   color: var(--accent, #ff9f40);
   transform: translateX(2px);
+}
+
+.agent-panel--mobile .agent-panel__welcome {
+  padding: 20px 14px 16px;
+  justify-content: flex-start;
+}
+
+.agent-panel--mobile .agent-panel__starter-grid {
+  max-width: 100%;
+  gap: 8px;
+}
+
+.agent-panel--mobile .agent-panel__starter-card {
+  min-height: 42px;
+  padding: 9px 11px;
+}
+
+/* --- Quiet Compact Text-Only Persona Micro-Selector -------------------- */
+.agent-panel__persona-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 3px;
+  margin-bottom: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.agent-panel__persona-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.agent-panel__persona-pill:hover {
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.agent-panel__persona-pill:active {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.agent-panel__persona-pill.is-active {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.agent-panel__persona-label {
+  line-height: 1.25;
+}
+
+.agent-panel--mobile .agent-panel__persona-bar {
+  gap: 3px 4px;
+}
+
+.agent-panel--mobile .agent-panel__persona-pill {
+  padding: 3px 7px;
+  font-size: 11px;
 }
 
 .agent-panel__welcome-footer {
@@ -4341,7 +4471,10 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
   background: var(--bg-hover);
 }
 .agent-panel__mention-icon {
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
   flex-shrink: 0;
 }
 .agent-panel__mention-info {
@@ -5767,13 +5900,15 @@ function fmtTurnUsage(u: { tokensIn: number; tokensOut: number; costUsd: number 
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-panel__suggestion-pill,
+  .agent-panel__starter-card,
   .agent-panel__user-bubble:not(.agent-panel__user-bubble--editing),
   .agent-panel__assistant-msg,
   .catstep-cascade-menu {
     animation: none !important;
   }
-  .agent-panel__suggestion-pill,
+  .agent-panel__starter-card,
+  .agent-panel__persona-pill,
+  .agent-panel__msg-action-btn,
   .agent-panel__user-bubble,
   .agent-panel__user-actions,
   .agent-panel__mode-opt,

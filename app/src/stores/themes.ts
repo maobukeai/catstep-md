@@ -78,7 +78,7 @@ export function resolveThemeTone(theme: { id: string; name?: string; tone?: 'lig
   const path = (theme.path || '').toLowerCase();
   if (
     id.includes('dark') || id.includes('night') || id.includes('black') || id.includes('dracula') ||
-    name.includes('dark') || name.includes('night') || name.includes('暗') || name.includes('黑') ||
+    name.includes('dark') || name.includes('night') || name.includes('\u6697') || name.includes('\u9ed1') ||
     path.includes('dark') || path.includes('night') || path.includes('black')
   ) {
     return 'dark';
@@ -121,6 +121,55 @@ export interface DiscoveredCssFile {
 const MANIFEST_URL = '/themes/index.json';
 const TYPORA_MANIFEST_URL = '/themes/typora-manifest.json';
 const MANIFEST_TTL_MS = 5 * 60 * 1000; // 5 min
+const FAVORITE_THEMES_LS_KEY = 'catstep.favoriteThemes.v1';
+const PAIRED_THEMES_LS_KEY = 'catstep.pairedThemes.v1';
+
+function loadFavoriteThemeIds(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVORITE_THEMES_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)));
+  } catch {
+    return [];
+  }
+}
+
+function saveFavoriteThemeIds(ids: string[]) {
+  try {
+    localStorage.setItem(FAVORITE_THEMES_LS_KEY, JSON.stringify(ids));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+interface PairedThemes {
+  day: string;
+  night: string;
+}
+
+function loadPairedThemes(): PairedThemes {
+  try {
+    const raw = localStorage.getItem(PAIRED_THEMES_LS_KEY);
+    if (!raw) return { day: '', night: '' };
+    const parsed = JSON.parse(raw);
+    return {
+      day: typeof parsed?.day === 'string' ? parsed.day : '',
+      night: typeof parsed?.night === 'string' ? parsed.night : '',
+    };
+  } catch {
+    return { day: '', night: '' };
+  }
+}
+
+function savePairedThemes(pair: PairedThemes) {
+  try {
+    localStorage.setItem(PAIRED_THEMES_LS_KEY, JSON.stringify(pair));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface State {
   manifest: ThemeManifest | null;
@@ -135,6 +184,11 @@ interface State {
   installingId: string;
   // Filter chip state — empty array means "all".
   activeTags: string[];
+  // Starred/favorite theme IDs persisted in localStorage
+  favoriteThemeIds: string[];
+  // Paired default day/night theme IDs
+  pairedDayThemeId: string;
+  pairedNightThemeId: string;
   // GitHub Live Search state
   githubRepos: GitHubRepoSummary[];
   githubTotal: number;
@@ -146,26 +200,32 @@ interface State {
 }
 
 export const useThemesStore = defineStore('themes', {
-  state: (): State => ({
-    manifest: null,
-    manifestFetchedAt: 0,
-    loading: false,
-    error: '',
-    typoraManifest: null,
-    typoraFetchedAt: 0,
-    typoraLoading: false,
-    typoraError: '',
-    installed: [],
-    installingId: '',
-    activeTags: [],
-    githubRepos: [],
-    githubTotal: 0,
-    githubLoading: false,
-    githubError: '',
-    githubRateLimited: false,
-    githubSearchQuery: '',
-    githubSort: 'stars',
-  }),
+  state: (): State => {
+    const paired = loadPairedThemes();
+    return {
+      manifest: null,
+      manifestFetchedAt: 0,
+      loading: false,
+      error: '',
+      typoraManifest: null,
+      typoraFetchedAt: 0,
+      typoraLoading: false,
+      typoraError: '',
+      installed: [],
+      installingId: '',
+      activeTags: [],
+      favoriteThemeIds: loadFavoriteThemeIds(),
+      pairedDayThemeId: paired.day,
+      pairedNightThemeId: paired.night,
+      githubRepos: [],
+      githubTotal: 0,
+      githubLoading: false,
+      githubError: '',
+      githubRateLimited: false,
+      githubSearchQuery: '',
+      githubSort: 'stars',
+    };
+  },
   getters: {
     /** Manifest entries, optionally narrowed by `activeTags`. */
     visibleThemes(state): ThemeManifestEntry[] {
@@ -278,6 +338,33 @@ export const useThemesStore = defineStore('themes', {
       if (!isTauri()) return;
       await safeInvoke('theme_uninstall', { id });
       await this.refreshInstalled();
+    },
+
+    isFavorite(id: string): boolean {
+      return this.favoriteThemeIds.includes(id);
+    },
+
+    toggleFavorite(id: string): boolean {
+      const idx = this.favoriteThemeIds.indexOf(id);
+      let starred: boolean;
+      if (idx === -1) {
+        this.favoriteThemeIds = [id, ...this.favoriteThemeIds];
+        starred = true;
+      } else {
+        this.favoriteThemeIds = this.favoriteThemeIds.filter((item) => item !== id);
+        starred = false;
+      }
+      saveFavoriteThemeIds(this.favoriteThemeIds);
+      return starred;
+    },
+
+    setPairedTheme(mode: 'day' | 'night', id: string) {
+      if (mode === 'day') {
+        this.pairedDayThemeId = id;
+      } else {
+        this.pairedNightThemeId = id;
+      }
+      savePairedThemes({ day: this.pairedDayThemeId, night: this.pairedNightThemeId });
     },
 
     toggleTag(tag: string) {
@@ -469,12 +556,12 @@ export const useThemesStore = defineStore('themes', {
      */
     async installFromCustomUrl(inputUrl: string): Promise<{ id: string; name: string; path: string }> {
       const trimmed = inputUrl.trim();
-      if (!trimmed) throw new Error('URL 不能为空');
+      if (!trimmed) throw new Error('URL cannot be empty');
 
       // 1. Sniff CSS files from the given URL or repo
       const files = await this.sniffGitHubRepo(trimmed);
       if (!files || files.length === 0) {
-        throw new Error('未能在该链接中探查到可用的 CSS 主题文件');
+        throw new Error('No CSS theme files found at this URL');
       }
 
       // 2. Pick the primary file

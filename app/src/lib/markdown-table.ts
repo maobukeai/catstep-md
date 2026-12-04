@@ -299,6 +299,228 @@ export function emptyTable(cols = 3, bodyRows = 2): TableModel {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Data tools — sorting, transposition, and delimited (CSV / TSV) import/export.
+// ---------------------------------------------------------------------------
+
+const NUMERIC_CELL_RE = /^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)%?$/;
+
+function parseNumericCell(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !NUMERIC_CELL_RE.test(trimmed)) return null;
+  const isPercent = trimmed.endsWith('%');
+  const normalized = (isPercent ? trimmed.slice(0, -1) : trimmed).replace(/,/g, '');
+  const value = Number(normalized);
+  if (!Number.isFinite(value)) return null;
+  return isPercent ? value / 100 : value;
+}
+
+/**
+ * Sort body rows by column `col` in ascending or descending order.
+ *
+ * Uses numeric sorting when all non-empty cells in the column parse as numbers
+ * (including thousands separators and percentages); otherwise falls back to
+ * natural `localeCompare`. Empty cells always sort to the bottom. Never mutates
+ * the original model.
+ */
+export function sortTableByColumn(
+  model: TableModel,
+  col: number,
+  dir: 'asc' | 'desc',
+): TableModel {
+  const header = [...model.header];
+  const aligns = [...model.aligns];
+  const rows = model.rows.map((r) => [...r]);
+  if (col < 0 || col >= header.length || rows.length <= 1) {
+    return { ...model, header, aligns, rows };
+  }
+
+  let hasNonEmpty = false;
+  let allNumeric = true;
+  const parsedNumbers = rows.map((row) => {
+    const cell = (row[col] ?? '').trim();
+    if (!cell) return null;
+    hasNonEmpty = true;
+    const num = parseNumericCell(cell);
+    if (num === null) allNumeric = false;
+    return num;
+  });
+
+  const useNumeric = hasNonEmpty && allNumeric;
+  const factor = dir === 'asc' ? 1 : -1;
+
+  const indexed = rows.map((row, idx) => ({
+    row,
+    idx,
+    raw: (row[col] ?? '').trim(),
+    num: parsedNumbers[idx],
+  }));
+
+  indexed.sort((a, b) => {
+    const aEmpty = a.raw === '';
+    const bEmpty = b.raw === '';
+    if (aEmpty && bEmpty) return a.idx - b.idx;
+    if (aEmpty) return 1;
+    if (bEmpty) return -1;
+
+    let cmp: number;
+    if (useNumeric) {
+      cmp = (a.num as number) - (b.num as number);
+    } else {
+      cmp = a.raw.localeCompare(b.raw, undefined, { numeric: true, sensitivity: 'base' });
+    }
+    if (cmp !== 0) return cmp * factor;
+    return a.idx - b.idx;
+  });
+
+  return {
+    ...model,
+    header,
+    aligns,
+    rows: indexed.map((item) => item.row),
+  };
+}
+
+/**
+ * Transpose rows and columns: the original header becomes the first column and
+ * each original body row becomes a subsequent column. Alignments are resized to
+ * match the new column count. Never mutates the original model.
+ */
+export function transposeTable(model: TableModel): TableModel {
+  const allRows = [model.header, ...model.rows];
+  const oldColCount = Math.max(0, ...allRows.map((r) => r.length));
+  if (oldColCount === 0) {
+    return {
+      ...model,
+      header: [],
+      aligns: [],
+      rows: [],
+    };
+  }
+
+  const newColCount = allRows.length;
+  const transposed: string[][] = Array.from({ length: oldColCount }, (_, c) =>
+    Array.from({ length: newColCount }, (_, r) => allRows[r]?.[c] ?? ''),
+  );
+
+  return {
+    ...model,
+    header: transposed[0],
+    aligns: new Array<TableAlign>(newColCount).fill(null),
+    rows: transposed.slice(1),
+  };
+}
+
+/** RFC-4180 delimited row parser supporting quotes, escaped quotes, and embedded newlines. */
+function parseDelimitedRows(input: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && cell.length === 0) {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+      continue;
+    }
+    if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      continue;
+    }
+    cell += ch;
+  }
+
+  // Push trailing cell/row if there is pending content or an unfinished delimiter.
+  if (inQuotes || cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+/**
+ * Parse TSV (Excel / Google Sheets / Feishu clipboard) or standard RFC-4180 CSV
+ * into a rectangular `TableModel`. Returns `null` when fewer than 1 valid
+ * tabular row can be recognized.
+ */
+export function parseDelimitedTable(text: string): TableModel | null {
+  if (!text) return null;
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) return null;
+
+  let delimiter: ',' | '\t' = ',';
+  if (normalized.includes('\t')) {
+    const tsvTrial = parseDelimitedRows(normalized, '\t');
+    if (tsvTrial.some((r) => r.length >= 2)) {
+      delimiter = '\t';
+    }
+  }
+
+  const rawRows = parseDelimitedRows(normalized, delimiter);
+  const cleanedRows = rawRows
+    .map((r) => r.map((cell) => cell.replace(/\r?\n/g, ' ').trim()))
+    .filter((r) => r.some((cell) => cell !== ''));
+
+  if (cleanedRows.length === 0) return null;
+
+  const maxCols = Math.max(...cleanedRows.map((r) => r.length));
+  if (maxCols === 0) return null;
+  if (cleanedRows.length === 1 && maxCols === 1) return null;
+
+  const padded = cleanedRows.map((r) => {
+    if (r.length === maxCols) return r;
+    return [...r, ...new Array<string>(maxCols - r.length).fill('')];
+  });
+
+  return {
+    header: padded[0],
+    aligns: new Array<TableAlign>(maxCols).fill(null),
+    rows: padded.slice(1),
+  };
+}
+
+function escapeCsvField(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+/** Serialize a `TableModel` to RFC-4180 CSV text. */
+export function serializeTableCsv(model: TableModel): string {
+  const cols = model.header.length;
+  const allRows = [model.header, ...model.rows];
+  return allRows
+    .map((row) =>
+      Array.from({ length: cols }, (_, i) => escapeCsvField(row[i] ?? '')).join(','),
+    )
+    .join('\n');
+}
+
 export interface CellOffsetInfo {
   start: number;
   end: number;

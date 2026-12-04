@@ -1,8 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useTabsStore } from '../stores/tabs';
 import { useSettingsStore } from '../stores/settings';
 import { useAgentPanelStore } from '../stores/agentPanel';
+import {
+  AGENT_PERSONA_CHANGE_EVENT,
+  getAgentPersona,
+  isAgentPersonaId,
+  readStoredPersonaId,
+  type AgentPersonaId,
+} from '../lib/agent-personas';
+import { useI18n } from '../i18n';
 import AgentPanel from './AgentPanel.vue';
 
 const emit = defineEmits<{
@@ -13,12 +21,40 @@ const emit = defineEmits<{
 const tabs = useTabsStore();
 const settings = useSettingsStore();
 const agent = useAgentPanelStore();
+const { t } = useI18n();
+
+const activePersonaId = ref<AgentPersonaId>(readStoredPersonaId());
+const activePersona = computed(() => getAgentPersona(activePersonaId.value));
+
+function onPersonaChange(id: AgentPersonaId) {
+  activePersonaId.value = id;
+}
+
+function onExternalPersonaChange(ev: Event) {
+  const detail = (ev as CustomEvent<{ id?: unknown }>).detail;
+  if (detail && isAgentPersonaId(detail.id)) {
+    activePersonaId.value = detail.id;
+  }
+}
+
+onMounted(() => {
+  activePersonaId.value = readStoredPersonaId();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(AGENT_PERSONA_CHANGE_EVENT, onExternalPersonaChange);
+  }
+});
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener(AGENT_PERSONA_CHANGE_EVENT, onExternalPersonaChange);
+  }
+});
 
 const docTitle = computed(() => {
   if (tabs.activeTab) {
-    return tabs.activeTab.fileName || '未命名文档';
+    return tabs.activeTab.fileName || t('tabs.untitled');
   }
-  return '自由对话模式';
+  return t('mobileUi.freeChatMode');
 });
 
 const selectionCount = computed(() => {
@@ -32,25 +68,25 @@ function toggleMode() {
 </script>
 
 <template>
-  <div class="mobile-agent-view" role="dialog" aria-modal="true" aria-label="猫步智能体">
-    <!-- 1. 移动端独立全屏顶栏 -->
+  <div class="mobile-agent-view" role="dialog" aria-modal="true" :aria-label="t('mobileUi.agentTitle')">
+    <!-- 1. Standalone fullscreen mobile header -->
     <header class="mobile-agent-view__header">
       <button
         class="mobile-agent-view__back-btn"
         type="button"
         @click="emit('close')"
-        title="返回正文"
+        :title="t('mobileUi.backToNote')"
       >
-        <span class="mobile-agent-view__back-arrow">‹</span>
-        <span class="mobile-agent-view__back-text">返回正文</span>
+        <span class="mobile-agent-view__back-arrow" aria-hidden="true">‹</span>
+        <span class="mobile-agent-view__back-text">{{ t('mobileUi.backToNote') }}</span>
       </button>
 
       <div class="mobile-agent-view__title">
-        <span class="mobile-agent-view__brand-text">猫步智能体</span>
+        <span class="mobile-agent-view__brand-text">{{ t('mobileUi.agentTitle') }}</span>
         <span
           class="mobile-agent-view__status-dot"
           :class="{ 'is-streaming': agent.isStreaming }"
-          :title="agent.isStreaming ? '正在思考与生成...' : '在线就绪'"
+          :title="agent.isStreaming ? t('mobileUi.statusStreaming') : t('mobileUi.statusReady')"
         />
       </div>
 
@@ -60,27 +96,38 @@ function toggleMode() {
           :class="{ 'is-write': settings.agentAllowWrite }"
           type="button"
           @click="toggleMode"
-          :title="settings.agentAllowWrite ? '智能体模式：允许自动修改文档' : '建议模式：仅输出修改建议'"
+          :title="settings.agentAllowWrite ? t('mobileUi.modeWriteTip') : t('mobileUi.modeSuggestTip')"
         >
-          <span>{{ settings.agentAllowWrite ? '智能体模式' : '建议模式' }}</span>
+          <span>{{ settings.agentAllowWrite ? t('mobileUi.modeWrite') : t('mobileUi.modeSuggest') }}</span>
         </button>
       </div>
     </header>
 
-    <!-- 2. 文档上下文提示条 -->
+    <!-- 2. Document context bar -->
     <div class="mobile-agent-view__context-bar">
       <div class="mobile-agent-view__context-doc">
         <span class="mobile-agent-view__context-name" :title="docTitle">{{ docTitle }}</span>
       </div>
-      <span v-if="selectionCount > 0" class="mobile-agent-view__selection-badge">
-        选区 ({{ selectionCount }}字)
-      </span>
+      <div class="mobile-agent-view__context-badges">
+        <span
+          class="mobile-agent-view__persona-badge"
+          :class="{ 'is-custom': activePersona.id !== 'default' }"
+          :data-persona="activePersona.id"
+          :title="t('agentPersona.label')"
+        >
+          <span class="mobile-agent-view__persona-name">{{ t(activePersona.labelKey) }}</span>
+        </span>
+        <span v-if="selectionCount > 0" class="mobile-agent-view__selection-badge">
+          {{ t('mobileUi.selectionBadge', { n: selectionCount }) }}
+        </span>
+      </div>
     </div>
 
-    <!-- 3. 智能体全屏主内容区 (100% 满屏宽度与深度) -->
+    <!-- 3. Fullscreen agent panel body -->
     <main class="mobile-agent-view__body">
       <AgentPanel
         :mobile-mode="true"
+        @persona-change="onPersonaChange"
         @open-settings="(sec?: string) => emit('open-settings', sec)"
         @close="emit('close')"
       />
@@ -98,8 +145,8 @@ function toggleMode() {
   flex-direction: column;
   overflow: hidden;
   user-select: none;
-  padding-top: env(safe-area-inset-top, 0);
-  padding-bottom: env(safe-area-inset-bottom, 0);
+  padding-top: max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px));
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px));
   animation: mobile-agent-fade-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -114,7 +161,7 @@ function toggleMode() {
   }
 }
 
-/* 顶栏 */
+/* Header */
 .mobile-agent-view__header {
   height: 46px;
   background:
@@ -226,14 +273,15 @@ function toggleMode() {
   transform: scale(0.96);
 }
 
-/* 上下文提示条 */
+/* Context bar */
 .mobile-agent-view__context-bar {
-  height: 30px;
+  min-height: 32px;
   background: color-mix(in srgb, var(--bg-elev) 75%, var(--bg));
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 12px;
   font-size: 11px;
   color: var(--text-muted);
@@ -245,6 +293,7 @@ function toggleMode() {
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1;
   overflow: hidden;
 }
 
@@ -258,7 +307,43 @@ function toggleMode() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 180px;
+  max-width: 100%;
+}
+
+.mobile-agent-view__context-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mobile-agent-view__persona-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  white-space: nowrap;
+  line-height: 1.3;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.mobile-agent-view__persona-badge.is-custom {
+  color: var(--text);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-color: color-mix(in srgb, var(--border) 90%, transparent);
+}
+
+.mobile-agent-view__persona-name {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mobile-agent-view__selection-badge {
@@ -272,7 +357,7 @@ function toggleMode() {
   white-space: nowrap;
 }
 
-/* 主内容容器 */
+/* Body */
 .mobile-agent-view__body {
   flex: 1;
   min-height: 0;

@@ -303,6 +303,9 @@ interface Settings {
   // Persisted so Esc / the close-button restores their previous workspace
   // even across reloads. Never set to 'reading' — sentinel only.
   lastNonReadingViewMode: ViewMode;
+  // Pairs with `lastNonReadingViewMode` so exiting reading mode restores
+  // whether the user was in Live Preview (`liveEdit`) vs raw Source (`edit`).
+  lastNonReadingLivePreview: boolean;
   // v2.5 F2: writing stats — show the per-doc word/char goal pill in the
   // status bar. Off-by-default-ish: the pill stays inert unless the doc's
   // YAML front matter sets a `goal:` key, so this toggle is a hard kill
@@ -714,6 +717,7 @@ function defaults(): Settings {
       }
     })(),
     lastNonReadingViewMode: 'edit',
+    lastNonReadingLivePreview: true,
     showWritingStats: true,
     showWorkspaceDailyTotal: false,
     pdfDefaults: defaultPdfDefaults(),
@@ -1054,10 +1058,14 @@ export const useSettingsStore = defineStore('settings', {
     setViewMode(mode: ViewMode) {
       // Remember whatever non-reading mode we were in before — the
       // reading-mode close button / Esc handler restores it.
-      if (mode !== 'reading' && this.viewMode !== 'reading') {
+      if (mode === 'reading') {
+        if (this.viewMode !== 'reading') {
+          this.lastNonReadingViewMode = this.viewMode;
+          this.lastNonReadingLivePreview = this.livePreview;
+        }
+      } else {
         this.lastNonReadingViewMode = mode;
-      } else if (mode !== 'reading') {
-        this.lastNonReadingViewMode = mode;
+        this.lastNonReadingLivePreview = mode === 'liveEdit' ? true : this.livePreview;
       }
       this.viewMode = mode;
       this.persist();
@@ -1082,6 +1090,7 @@ export const useSettingsStore = defineStore('settings', {
         this.exitReadingMode();
       } else {
         this.lastNonReadingViewMode = this.viewMode;
+        this.lastNonReadingLivePreview = this.livePreview;
         this.viewMode = 'reading';
         this.persist();
       }
@@ -1089,8 +1098,17 @@ export const useSettingsStore = defineStore('settings', {
     /** Restore the last non-reading view mode (used by Esc / close button). */
     exitReadingMode() {
       // Defensive: never exit *into* reading mode (would loop). Default
-      // back to 'edit' if the saved sentinel is somehow 'reading'.
-      const next = this.lastNonReadingViewMode === 'reading' ? 'edit' : this.lastNonReadingViewMode;
+      // back to 'liveEdit' / 'edit' if the saved sentinel is somehow 'reading'.
+      const prevMode = this.lastNonReadingViewMode;
+      const next: ViewMode =
+        prevMode === 'reading'
+          ? (this.lastNonReadingLivePreview ? 'liveEdit' : 'edit')
+          : prevMode;
+      if (next === 'liveEdit') {
+        this.livePreview = true;
+      } else {
+        this.livePreview = this.lastNonReadingLivePreview;
+      }
       this.viewMode = next;
       this.persist();
     },
@@ -1287,41 +1305,61 @@ export const useSettingsStore = defineStore('settings', {
     },
     setTripleMode(mode: 'edit' | 'reading' | 'source') {
       if (mode === 'reading') {
-        this.setViewMode('reading');
+        if (this.viewMode !== 'reading') {
+          this.lastNonReadingViewMode = this.viewMode;
+          this.lastNonReadingLivePreview = this.livePreview;
+        }
+        this.viewMode = 'reading';
+        this.persist();
       } else if (mode === 'source') {
-        this.viewMode = 'edit';
         this.livePreview = false;
+        this.lastNonReadingViewMode = 'edit';
+        this.lastNonReadingLivePreview = false;
+        this.viewMode = 'edit';
         this.persist();
       } else {
-        this.viewMode = 'liveEdit';
         this.livePreview = true;
+        this.lastNonReadingViewMode = 'liveEdit';
+        this.lastNonReadingLivePreview = true;
+        this.viewMode = 'liveEdit';
         this.persist();
       }
     },
     cycleTripleMode() {
       if (this.viewMode === 'reading') {
-        this.viewMode = 'edit';
-        this.livePreview = false;
+        this.setTripleMode('source');
       } else if (this.viewMode === 'edit' && !this.livePreview) {
-        this.viewMode = 'liveEdit';
-        this.livePreview = true;
+        this.setTripleMode('edit');
       } else {
-        this.setViewMode('reading');
+        this.setTripleMode('reading');
       }
-      this.persist();
+    },
+    toggleSplitView() {
+      if (this.viewMode === 'split') {
+        const next: ViewMode = this.livePreview ? 'liveEdit' : 'edit';
+        this.lastNonReadingViewMode = next;
+        this.lastNonReadingLivePreview = this.livePreview;
+        this.viewMode = next;
+        this.persist();
+      } else {
+        if (this.viewMode !== 'reading') {
+          this.lastNonReadingViewMode = this.viewMode;
+          this.lastNonReadingLivePreview = this.livePreview;
+        }
+        this.viewMode = 'split';
+        this.lastNonReadingViewMode = 'split';
+        this.lastNonReadingLivePreview = this.livePreview;
+        this.persist();
+      }
     },
     toggleLivePreview() {
       if (this.viewMode === 'reading') {
-        this.viewMode = 'liveEdit';
-        this.livePreview = true;
+        this.setTripleMode('edit');
       } else if (this.viewMode === 'liveEdit' || this.livePreview) {
-        this.viewMode = 'edit';
-        this.livePreview = false;
+        this.setTripleMode('source');
       } else {
-        this.viewMode = 'liveEdit';
-        this.livePreview = true;
+        this.setTripleMode('edit');
       }
-      this.persist();
     },
     toggleSpellCheck() {
       this.spellCheck = !this.spellCheck;

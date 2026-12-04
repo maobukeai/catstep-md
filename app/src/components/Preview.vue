@@ -439,13 +439,35 @@ function attachImageOverlayHandlers() {
     });
   }
 
+  const zoomBtnSvg =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<circle cx="11" cy="11" r="7" />' +
+    '<line x1="21" y1="21" x2="16.65" y2="16.65" />' +
+    '<line x1="11" y1="8" x2="11" y2="14" />' +
+    '<line x1="8" y1="11" x2="14" y2="11" />' +
+    '</svg>';
+
+  const createDiagramZoomBtn = (onOpen: () => void): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'diagram-zoom-btn';
+    btn.title = t('overlay.zoomIn');
+    btn.setAttribute('aria-label', t('overlay.zoomIn'));
+    btn.innerHTML = zoomBtnSvg;
+    btn.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onOpen();
+    });
+    return btn;
+  };
+
   const blocks = host.value.querySelectorAll('.mermaid-block');
   for (const block of Array.from(blocks)) {
     if ((block as HTMLElement).dataset.overlayBound === '1') continue;
     (block as HTMLElement).dataset.overlayBound = '1';
-    block.addEventListener('click', ((e: MouseEvent) => {
-      e.stopPropagation();
-      e.preventDefault();
+    const openMermaidOverlay = () => {
       const svg = block.querySelector('svg');
       if (!svg) return;
       openImageOverlay({
@@ -458,7 +480,33 @@ function attachImageOverlayHandlers() {
           { label: t('overlay.copyImage'), onClick: () => copyDiagramPng(svg) },
         ],
       });
+    };
+    block.addEventListener('click', ((e: MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      openMermaidOverlay();
     }) as EventListener);
+    if (!block.querySelector('.diagram-zoom-btn')) {
+      block.appendChild(createDiagramZoomBtn(openMermaidOverlay));
+    }
+  }
+
+  const plantumlBlocks = host.value.querySelectorAll('.plantuml-block');
+  for (const block of Array.from(plantumlBlocks)) {
+    if ((block as HTMLElement).dataset.zoomBound === '1') continue;
+    (block as HTMLElement).dataset.zoomBound = '1';
+    const img = block.querySelector('img');
+    if (img && !block.querySelector('.diagram-zoom-btn')) {
+      block.appendChild(
+        createDiagramZoomBtn(() => {
+          openImageOverlay({
+            source: img,
+            title: img.alt || img.getAttribute('src') || undefined,
+            strings: overlayStrings(),
+          });
+        }),
+      );
+    }
   }
 }
 
@@ -469,7 +517,7 @@ function attachCodeCopyButtons() {
   if (!host.value) return;
   attachSharedCodeCopyButtons(host.value, {
     label: t('toolbar.copy'),
-    onError: (err) => useToastsStore().error(`Copy failed: ${err}`),
+    onError: (err) => useToastsStore().error(t('toast.copyFailed', { error: String(err) })),
   });
 }
 
@@ -563,6 +611,16 @@ function onPreviewTaskClick(e: MouseEvent) {
   const next = toggleTaskLine(props.source || '', line);
   if (next === null) return;
   tabs.setContent(props.tabId, next);
+  // Flush preview render immediately on nextTick so task checkbox toggles
+  // feel instantaneous in both Reading mode and Split Preview.
+  void nextTick(() => {
+    if (isUnmounted) return;
+    if (renderTimer) {
+      clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+    renderPreviewNow(true);
+  });
 }
 
 /**
@@ -845,6 +903,7 @@ onBeforeUnmount(() => {
     clearTimeout(renderTimer);
     renderTimer = null;
   }
+  clearLinePulse();
 });
 
 function openSearch() {
@@ -852,7 +911,36 @@ function openSearch() {
   nextTick(() => searchRef.value?.focusInput());
 }
 
-function scrollToLine(line: number, smooth = true) {
+let activePulseEl: HTMLElement | null = null;
+let pulseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearLinePulse() {
+  if (pulseTimer) {
+    clearTimeout(pulseTimer);
+    pulseTimer = null;
+  }
+  if (activePulseEl) {
+    activePulseEl.classList.remove('preview-line-pulse');
+    activePulseEl = null;
+  }
+}
+
+function triggerLinePulse(target: HTMLElement) {
+  clearLinePulse();
+  activePulseEl = target;
+  // Force reflow when re-pulsing the same element so animation restarts cleanly.
+  void target.offsetWidth;
+  target.classList.add('preview-line-pulse');
+  pulseTimer = setTimeout(() => {
+    if (activePulseEl) {
+      activePulseEl.classList.remove('preview-line-pulse');
+      activePulseEl = null;
+    }
+    pulseTimer = null;
+  }, 900);
+}
+
+function scrollToLine(line: number, smooth = true, pulse = true) {
   const article = host.value;
   if (!article) return;
   const container = article.parentElement as HTMLElement | null;
@@ -883,6 +971,9 @@ function scrollToLine(line: number, smooth = true) {
   const containerTop = container.getBoundingClientRect().top;
   const offset = Math.max(0, container.scrollTop + (targetTop - containerTop) - 32);
   container.scrollTo({ top: offset, behavior: smooth ? 'smooth' : 'auto' });
+  if (pulse) {
+    triggerLinePulse(target);
+  }
 }
 
 // #189 — copying rendered content into mail clients / rich editors dropped
@@ -1182,6 +1273,7 @@ defineExpose({ scrollToLine, openSearch });
   opacity: 0.85;
 }
 :where(.preview-content) .mermaid-block {
+  position: relative;
   display: flex;
   justify-content: center;
   margin: 1.5em 0;
@@ -1190,9 +1282,45 @@ defineExpose({ scrollToLine, openSearch });
 }
 /* v4.10 #163 — PlantUML server-rendered diagrams. */
 :where(.preview-content) .plantuml-block {
+  position: relative;
   display: flex;
   justify-content: center;
   margin: 1.5em 0;
+}
+.preview-content .diagram-zoom-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border, var(--border));
+  background: var(--glass-popover, color-mix(in srgb, var(--bg-elev, var(--bg)) 84%, transparent));
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  color: var(--text-muted);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.16s ease, color 0.16s ease, background 0.16s ease, border-color 0.16s ease, transform 0.14s var(--ease-spring, ease);
+}
+.preview-content .mermaid-block:hover .diagram-zoom-btn,
+.preview-content .plantuml-block:hover .diagram-zoom-btn,
+.preview-content .diagram-zoom-btn:hover,
+.preview-content .diagram-zoom-btn:focus-visible {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent-ring);
+  background: var(--accent-soft, var(--bg-elev));
+  outline: none;
+}
+.preview-content .diagram-zoom-btn:active {
+  transform: scale(0.92);
 }
 :where(.preview-content) .plantuml-block img {
   max-width: 100%;
@@ -1368,8 +1496,117 @@ defineExpose({ scrollToLine, openSearch });
 @media (max-width: 540px) {
   .preview-content--reading {
     padding: 32px 18px 64px;
-    font-size: 17px;
+    font-size: calc(var(--content-font-size, 15px) * 1.13);
   }
+}
+
+/* ── Line-jump gentle pulse highlight (outline / edit↔reading sync) ─────── */
+@keyframes previewLinePulse {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+    box-shadow: -3px 0 0 0 var(--accent), 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  30% {
+    background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: -3px 0 0 0 var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.preview-content .preview-line-pulse {
+  border-radius: 6px;
+  animation: previewLinePulse 0.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* ── Interactive task checkboxes & touch affordances ──────────────────── */
+.preview-content .task-list-item-checkbox:not(:disabled) {
+  cursor: pointer;
+  touch-action: manipulation;
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+  transform: translateY(-1px);
+  transition: transform 0.12s ease;
+}
+.preview-content .task-list-item-checkbox:not(:disabled):active {
+  transform: translateY(-1px) scale(0.92);
+}
+
+/* Always-visible translucent glass code-copy & diagram zoom controls on touch / narrow viewports */
+@media (hover: none), (pointer: coarse) {
+  .preview-content .code-copy-button,
+  .preview-content .code-copy-btn {
+    opacity: 0.94 !important;
+    min-height: 26px;
+    padding: 0 10px;
+    background: var(--glass-popover, color-mix(in srgb, var(--bg-elev, var(--bg)) 86%, transparent));
+    backdrop-filter: blur(12px) saturate(160%);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    border-color: var(--glass-border, var(--border));
+    color: var(--text);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08);
+    touch-action: manipulation;
+  }
+  .preview-content .code-copy-button:active,
+  .preview-content .code-copy-btn:active {
+    transform: scale(0.92);
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent-ring);
+  }
+  .preview-content .diagram-zoom-btn {
+    opacity: 0.94;
+    width: 32px;
+    height: 32px;
+    color: var(--text);
+    touch-action: manipulation;
+  }
+  .preview-content .task-list-item-checkbox:not(:disabled) {
+    width: 19px;
+    height: 19px;
+    min-width: 19px;
+    min-height: 19px;
+    margin-right: 0.6rem;
+    transform: translateY(-1px);
+  }
+}
+
+:root.narrow-viewport .preview-content .code-copy-button,
+:root.narrow-viewport .preview-content .code-copy-btn {
+  opacity: 0.94 !important;
+  min-height: 26px;
+  padding: 0 10px;
+  background: var(--glass-popover, color-mix(in srgb, var(--bg-elev, var(--bg)) 86%, transparent));
+  backdrop-filter: blur(12px) saturate(160%);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  border-color: var(--glass-border, var(--border));
+  color: var(--text);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08);
+  touch-action: manipulation;
+}
+:root.narrow-viewport .preview-content .code-copy-button:active,
+:root.narrow-viewport .preview-content .code-copy-btn:active {
+  transform: scale(0.92);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-ring);
+}
+:root.narrow-viewport .preview-content .diagram-zoom-btn {
+  opacity: 0.94;
+  width: 32px;
+  height: 32px;
+  color: var(--text);
+  touch-action: manipulation;
+}
+:root.narrow-viewport .preview-content .task-list-item-checkbox:not(:disabled) {
+  width: 19px;
+  height: 19px;
+  min-width: 19px;
+  min-height: 19px;
+  margin-right: 0.6rem;
+  transform: translateY(-1px);
 }
 
 /* ── Editable display math (v4.6) ───────────────────────────────────── */

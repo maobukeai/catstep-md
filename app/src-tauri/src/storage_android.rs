@@ -18,13 +18,19 @@
 //! `@TauriPlugin` wouldn't survive a fresh checkout; committed Rust does.
 
 /// Returns true when the app holds MANAGE_EXTERNAL_STORAGE (all-files access).
-/// Always false off-Android (desktop uses ordinary filesystem access; the UI
+/// Always true off-Android (desktop uses ordinary filesystem access; the UI
 /// only calls this on Android).
 #[tauri::command]
 pub fn android_has_all_files_access() -> bool {
     #[cfg(target_os = "android")]
     {
-        imp::has_all_files_access().unwrap_or(false)
+        match imp::has_all_files_access() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[storage_android] has_all_files_access failed: {e}");
+                false
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -70,7 +76,13 @@ pub struct SystemInsets {
 pub fn android_system_insets() -> SystemInsets {
     #[cfg(target_os = "android")]
     {
-        imp::system_insets().unwrap_or_default()
+        match imp::system_insets() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[storage_android] system_insets failed: {e}");
+                SystemInsets::default()
+            }
+        }
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -107,16 +119,34 @@ mod imp {
     use jni::JavaVM;
 
     /// Run `f` with an attached JNIEnv and the Activity object Tauri created.
+    /// Clears any pending Java exception on error so ART never sees a dangling
+    /// exception on the thread.
     fn with_activity<T>(
-        f: impl FnOnce(&mut jni::JNIEnv, &JObject) -> Result<T, jni::errors::Error>,
+        f: impl FnOnce(&mut jni::JNIEnv, &JObject) -> Result<T, String>,
     ) -> Result<T, String> {
-        // SAFETY: ndk-context hands back the VM + Activity pointers that the
-        // Android runtime (and Tauri) already own for this process.
         let ctx = ndk_context::android_context();
+        if ctx.vm().is_null() || ctx.context().is_null() {
+            return Err("android context not initialized".to_string());
+        }
+        // SAFETY: ndk-context hands back the VM + Activity pointers that the
+        // Android runtime (and Tauri) already own for this process (non-null checked above).
         let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
         let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
         let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
-        f(&mut env, &activity).map_err(|e| e.to_string())
+        let res = f(&mut env, &activity);
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+            if res.is_ok() {
+                return Err("java exception in storage_android".to_string());
+            }
+        }
+        res
+    }
+
+    fn sdk_int(env: &mut jni::JNIEnv) -> Result<i32, String> {
+        env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")
+            .and_then(|v| v.i())
+            .map_err(|e| e.to_string())
     }
 
     /// Read a `dimen` from the framework's `android` resource package (e.g.
@@ -126,10 +156,10 @@ mod imp {
         env: &mut jni::JNIEnv,
         res: &JObject,
         name: &str,
-    ) -> Result<i32, jni::errors::Error> {
-        let jname = env.new_string(name)?;
-        let jtype = env.new_string("dimen")?;
-        let jpkg = env.new_string("android")?;
+    ) -> Result<i32, String> {
+        let jname = env.new_string(name).map_err(|e| e.to_string())?;
+        let jtype = env.new_string("dimen").map_err(|e| e.to_string())?;
+        let jpkg = env.new_string("android").map_err(|e| e.to_string())?;
         let id = env
             .call_method(
                 res,
@@ -140,20 +170,26 @@ mod imp {
                     JValue::Object(&jtype),
                     JValue::Object(&jpkg),
                 ],
-            )?
-            .i()?;
+            )
+            .and_then(|v| v.i())
+            .map_err(|e| e.to_string())?;
         if id <= 0 {
             return Ok(0);
         }
-        env.call_method(res, "getDimensionPixelSize", "(I)I", &[JValue::Int(id)])?
-            .i()
+        env.call_method(res, "getDimensionPixelSize", "(I)I", &[JValue::Int(id)])
+            .and_then(|v| v.i())
+            .map_err(|e| e.to_string())
     }
 
     pub fn system_insets() -> Result<super::SystemInsets, String> {
         with_activity(|env, activity| {
             let res = env
-                .call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])?
-                .l()?;
+                .call_method(activity, "getResources", "()Landroid/content/res/Resources;", &[])
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            if res.is_null() {
+                return Err("getResources returned null".to_string());
+            }
             let top = framework_dimen(env, &res, "status_bar_height")?;
             let bottom = framework_dimen(env, &res, "navigation_bar_height")?;
             Ok(super::SystemInsets { top, bottom })
@@ -179,27 +215,40 @@ mod imp {
                     "getPackageManager",
                     "()Landroid/content/pm/PackageManager;",
                     &[],
-                )?
-                .l()?;
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            if pm.is_null() {
+                return Err("getPackageManager returned null".to_string());
+            }
             let pkg = env
-                .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?
-                .l()?;
+                .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
             let intent = env
                 .call_method(
                     &pm,
                     "getLaunchIntentForPackage",
                     "(Ljava/lang/String;)Landroid/content/Intent;",
                     &[JValue::Object(&pkg)],
-                )?
-                .l()?;
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            if intent.is_null() {
+                return Err("getLaunchIntentForPackage returned null".to_string());
+            }
             let comp = env
                 .call_method(
                     &intent,
                     "getComponent",
                     "()Landroid/content/ComponentName;",
                     &[],
-                )?
-                .l()?;
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            if comp.is_null() {
+                return Err("launch intent has no component".to_string());
+            }
             // Intent.makeRestartActivityTask(component) → NEW_TASK|CLEAR_TASK
             let restart_intent = env
                 .call_static_method(
@@ -207,14 +256,19 @@ mod imp {
                     "makeRestartActivityTask",
                     "(Landroid/content/ComponentName;)Landroid/content/Intent;",
                     &[JValue::Object(&comp)],
-                )?
-                .l()?;
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            if restart_intent.is_null() {
+                return Err("makeRestartActivityTask returned null".to_string());
+            }
             env.call_method(
                 activity,
                 "startActivity",
                 "(Landroid/content/Intent;)V",
                 &[JValue::Object(&restart_intent)],
-            )?;
+            )
+            .map_err(|e| e.to_string())?;
             Ok(())
         })?;
         // Let the activity-start transition register before we tear the process
@@ -225,59 +279,101 @@ mod imp {
 
     pub fn has_all_files_access() -> Result<bool, String> {
         with_activity(|env, _activity| {
-            // Environment.isExternalStorageManager() — static, added in API 30.
+            // Environment.isExternalStorageManager() was added in API 30 (Android 11).
+            // On Android 10 and below, MANAGE_EXTERNAL_STORAGE does not exist.
+            if sdk_int(env)? < 30 {
+                return Ok(true);
+            }
             let result = env
                 .call_static_method(
                     "android/os/Environment",
                     "isExternalStorageManager",
                     "()Z",
                     &[],
-                )?
-                .z()?;
+                )
+                .and_then(|v| v.z())
+                .map_err(|e| e.to_string())?;
             Ok(result)
         })
     }
 
     pub fn request_all_files_access() -> Result<(), String> {
         with_activity(|env, activity| {
-            // Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-            let action = env.new_string(
-                "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
-            )?;
-            let intent = env.new_object(
-                "android/content/Intent",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&action)],
-            )?;
+            if sdk_int(env)? < 30 {
+                return Ok(());
+            }
+            // Primary: Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:<pkg>")
+            let action = env
+                .new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")
+                .map_err(|e| e.to_string())?;
+            let intent = env
+                .new_object(
+                    "android/content/Intent",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&action)],
+                )
+                .map_err(|e| e.to_string())?;
 
-            // uri = Uri.parse("package:" + activity.getPackageName())
             let pkg = env
-                .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])?
-                .l()?;
-            let pkg_str: String = env.get_string((&pkg).into())?.into();
-            let uri_string = env.new_string(format!("package:{pkg_str}"))?;
+                .call_method(activity, "getPackageName", "()Ljava/lang/String;", &[])
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
+            let pkg_str: String = env
+                .get_string((&pkg).into())
+                .map_err(|e| e.to_string())?
+                .into();
+            let uri_string = env
+                .new_string(format!("package:{pkg_str}"))
+                .map_err(|e| e.to_string())?;
             let uri = env
                 .call_static_method(
                     "android/net/Uri",
                     "parse",
                     "(Ljava/lang/String;)Landroid/net/Uri;",
                     &[JValue::Object(&uri_string)],
-                )?
-                .l()?;
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| e.to_string())?;
             env.call_method(
                 &intent,
                 "setData",
                 "(Landroid/net/Uri;)Landroid/content/Intent;",
                 &[JValue::Object(&uri)],
-            )?;
+            )
+            .map_err(|e| e.to_string())?;
 
-            // activity.startActivity(intent)
-            env.call_method(
-                activity,
-                "startActivity",
-                "(Landroid/content/Intent;)V",
-                &[JValue::Object(&intent)],
-            )?;
+            // Some OEM ROMs reject the per-app action with ActivityNotFoundException;
+            // fall back to the generic all-files-access Settings screen.
+            if env
+                .call_method(
+                    activity,
+                    "startActivity",
+                    "(Landroid/content/Intent;)V",
+                    &[JValue::Object(&intent)],
+                )
+                .is_err()
+            {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                let fallback_action = env
+                    .new_string("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION")
+                    .map_err(|e| e.to_string())?;
+                let fallback_intent = env
+                    .new_object(
+                        "android/content/Intent",
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(&fallback_action)],
+                    )
+                    .map_err(|e| e.to_string())?;
+                env.call_method(
+                    activity,
+                    "startActivity",
+                    "(Landroid/content/Intent;)V",
+                    &[JValue::Object(&fallback_intent)],
+                )
+                .map_err(|e| e.to_string())?;
+            }
             Ok(())
         })
     }

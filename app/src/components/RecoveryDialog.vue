@@ -129,46 +129,125 @@ onBeforeUnmount(() => {
   <DsModal
     :model-value="visible"
     :title="t('recovery.title')"
-    width="480px"
+    width="460px"
+    head-padding="12px 16px 10px"
+    body-padding="12px 16px"
+    panel-class="rrc-panel"
     :close-on-backdrop="!restoring"
     @update:model-value="dismiss"
   >
-    <p class="rrc__lead">
-      {{ t('recovery.lead', { n: String(items.length) }) }}
-      <span class="rrc__warn">{{ t('recovery.restoreWarn') }}</span>
-    </p>
+    <div class="rrc__hero">
+      <div class="rrc__badge" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      </div>
+      <div class="rrc__lead-wrap">
+        <p class="rrc__lead">
+          {{ t('recovery.lead', { n: String(items.length) }) }}
+        </p>
+        <p class="rrc__warn">{{ t('recovery.restoreWarn') }}</p>
+      </div>
+    </div>
+
     <ul class="rrc__list">
       <li v-for="item in items" :key="item.snapshotPath" class="rrc__item">
-        <div class="rrc__path">{{ item.snapshot.notePath }}</div>
-        <div class="rrc__meta">
-          {{ t('recovery.savedAgo', { ago: agoLabel(item.snapshot.savedAt) }) }}
-          <span v-if="item.noteMissing" class="rrc__missing">{{ t('recovery.noteMissing') }}</span>
+        <span class="rrc__item-icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
+            <polyline points="14 2 14 8 20 8" />
+          </svg>
+        </span>
+        <div class="rrc__item-body">
+          <div class="rrc__path">{{ item.snapshot.notePath }}</div>
+          <div class="rrc__meta">
+            <span class="rrc__ago">
+              {{ t('recovery.savedAgo', { ago: agoLabel(item.snapshot.savedAt) }) }}
+            </span>
+            <span v-if="item.noteMissing" class="rrc__missing">
+              {{ t('recovery.noteMissing') }}
+            </span>
+          </div>
         </div>
       </li>
     </ul>
+
     <template #footer>
-      <DsButton variant="ghost" :disabled="restoring" @click="discard">
-        {{ t('recovery.discardBtn') }}
-      </DsButton>
-      <DsButton variant="primary" :disabled="restoring" @click="restore">
-        {{ restoring ? t('recovery.restoring') : t('recovery.restoreBtn') }}
-      </DsButton>
+      <div class="rrc__footer">
+        <DsButton
+          variant="ghost"
+          size="sm"
+          class="rrc__foot-btn"
+          :disabled="restoring"
+          @click="discard"
+        >
+          {{ t('recovery.discardBtn') }}
+        </DsButton>
+        <DsButton
+          variant="primary"
+          size="sm"
+          class="rrc__foot-btn"
+          :disabled="restoring"
+          @click="restore"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>{{ restoring ? t('recovery.restoring') : t('recovery.restoreBtn') }}</span>
+        </DsButton>
+      </div>
     </template>
   </DsModal>
 </template>
 
 <style scoped>
-.rrc__lead {
-  margin: 0 0 10px;
-  font-size: 12px;
+.rrc__hero {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.rrc__badge {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
   color: var(--text-muted);
-  line-height: 1.6;
 }
+
+.rrc__lead-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.rrc__lead {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1.45;
+}
+
 .rrc__warn {
-  display: block;
-  margin-top: 4px;
-  color: var(--text-secondary, var(--text-muted));
+  margin: 5px 0 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: color-mix(in srgb, #f59e0b 8%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, #f59e0b 22%, var(--border));
 }
+
 .rrc__list {
   list-style: none;
   margin: 0;
@@ -177,27 +256,133 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
+
 .rrc__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   padding: 8px 10px;
-  border: 1px solid var(--border-color, var(--border, rgba(128, 128, 128, 0.25)));
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  transition: border-color var(--dur-fast, 120ms) var(--ease, ease);
 }
+
+.rrc__item:hover {
+  border-color: color-mix(in srgb, var(--text) 18%, var(--border));
+}
+
+.rrc__item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.rrc__item-body {
+  flex: 1;
+  min-width: 0;
+}
+
 .rrc__path {
   font-size: 12px;
+  font-weight: 500;
   font-family: var(--font-mono, monospace);
+  color: var(--text);
   word-break: break-all;
 }
+
 .rrc__meta {
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: 11px;
   color: var(--text-muted);
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   align-items: center;
 }
+
+.rrc__ago {
+  font-variant-numeric: tabular-nums;
+}
+
 .rrc__missing {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 28%, transparent);
   color: var(--warning, #b45309);
+}
+
+.rrc__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.rrc__foot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+</style>
+
+<style>
+/* Unscoped flat modal surface, dark theme & narrow-viewport overrides for RecoveryDialog */
+.rrc-panel {
+  background: var(--bg) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16) !important;
+}
+
+.rrc-panel::before {
+  display: none !important;
+}
+
+.rrc-panel .ds-modal__foot {
+  padding: 10px 16px !important;
+}
+
+:root[data-theme="dark"] .rrc-panel {
+  border-color: var(--border) !important;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5) !important;
+}
+
+:root[data-theme="dark"] .rrc-panel .rrc__missing {
+  color: #fbbf24;
+}
+
+:root.narrow-viewport .rrc-panel {
+  width: calc(100vw - 24px) !important;
+  max-width: calc(100vw - 24px) !important;
+}
+
+:root.narrow-viewport .rrc-panel .rrc__footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+:root.narrow-viewport .rrc-panel .rrc__foot-btn {
+  min-height: 36px;
+  justify-content: center;
 }
 </style>

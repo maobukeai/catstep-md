@@ -813,3 +813,115 @@ export function defaultViews(): SavedView[] {
     // },
   ];
 }
+
+// ---------- global fuzzy query & export serialization ----------
+
+function collectSearchableStrings(value: unknown, out: string[]): void {
+  if (value == null) return;
+  if (typeof value === 'string') {
+    if (value) out.push(value);
+    return;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    out.push(String(value));
+    return;
+  }
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    out.push(value.toISOString());
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectSearchableStrings(item, out);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const val of Object.values(value as Record<string, unknown>)) {
+      collectSearchableStrings(val, out);
+    }
+  }
+}
+
+/**
+ * Case-insensitive cross-column fuzzy search across file name, path, tags,
+ * all visible columns, and every frontmatter value. Multiple whitespace-
+ * separated terms are combined with logical AND.
+ */
+export function filterEntriesByQuery(
+  entries: IndexEntry[],
+  columns: ColumnDef[],
+  query: string,
+): IndexEntry[] {
+  const trimmed = (query ?? '').trim().toLowerCase();
+  if (!trimmed) return entries;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return entries;
+
+  return entries.filter((entry) => {
+    const parts: string[] = [];
+    if (entry.name) parts.push(entry.name);
+    if (entry.stem) parts.push(entry.stem);
+    if (entry.path) parts.push(entry.path);
+    if (entry.title) parts.push(entry.title);
+    if (Array.isArray(entry.tags) && entry.tags.length > 0) {
+      parts.push(entry.tags.join(' '));
+    }
+    for (const col of columns) {
+      collectSearchableStrings(getCellValue(entry, col), parts);
+      collectSearchableStrings(getRawValue(entry, col), parts);
+    }
+    if (entry.frontmatter && typeof entry.frontmatter === 'object') {
+      collectSearchableStrings(entry.frontmatter, parts);
+    }
+    const haystack = parts.join('\n').toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
+function escapeMarkdownCell(raw: string): string {
+  return raw
+    .replace(/\r?\n|\r/g, ' ')
+    .replace(/\|/g, '\\|');
+}
+
+/**
+ * Serialize filtered/sorted Bases entries and visible columns into a GFM
+ * Markdown table. Returns an empty string when no columns are provided.
+ */
+export function serializeBasesToMarkdown(
+  entries: IndexEntry[],
+  columns: ColumnDef[],
+): string {
+  if (!columns || columns.length === 0) return '';
+  const header = `| ${columns.map((c) => escapeMarkdownCell(c.label)).join(' | ')} |`;
+  const separator = `| ${columns.map((c) => (c.kind === 'number' ? '---:' : '---')).join(' | ')} |`;
+  const rows = entries.map((entry) => {
+    const cells = columns.map((col) => escapeMarkdownCell(String(getCellValue(entry, col) ?? '')));
+    return `| ${cells.join(' | ')} |`;
+  });
+  return [header, separator, ...rows].join('\n');
+}
+
+function escapeCsvCell(raw: string): string {
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+/**
+ * Serialize filtered/sorted Bases entries and visible columns into an
+ * RFC-4180 compliant CSV string (CRLF record endings, double-quote escaping).
+ */
+export function serializeBasesToCsv(
+  entries: IndexEntry[],
+  columns: ColumnDef[],
+): string {
+  if (!columns || columns.length === 0) return '';
+  const header = columns.map((c) => escapeCsvCell(c.label)).join(',');
+  const rows = entries.map((entry) =>
+    columns
+      .map((col) => escapeCsvCell(String(getCellValue(entry, col) ?? '')))
+      .join(','),
+  );
+  return [header, ...rows].join('\r\n');
+}

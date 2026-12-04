@@ -119,7 +119,13 @@ onBeforeUnmount(() => {
           :title="pomodoro.isPaused ? (isZh ? '继续' : 'Resume') : (isZh ? '暂停' : 'Pause')"
           @click.stop="pomodoro.togglePause()"
         >
-          {{ pomodoro.isPaused ? '▶' : '⏸' }}
+          <svg v-if="pomodoro.isPaused" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="6 4 20 12 6 20 6 4" />
+          </svg>
+          <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1" />
+            <rect x="14" y="4" width="4" height="16" rx="1" />
+          </svg>
         </button>
         <button
           v-else
@@ -128,7 +134,9 @@ onBeforeUnmount(() => {
           :title="isZh ? '开始专注' : 'Start Focus'"
           @click.stop="startSession()"
         >
-          ▶
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <polygon points="6 4 20 12 6 20 6 4" />
+          </svg>
         </button>
 
         <!-- Expand Back to Normal Card -->
@@ -242,7 +250,13 @@ onBeforeUnmount(() => {
             type="button"
             @click="pomodoro.togglePause()"
           >
-            <span class="pip-widget__action-icon">{{ pomodoro.isPaused ? '▶' : '⏸' }}</span>
+            <svg v-if="pomodoro.isPaused" class="pip-widget__action-icon" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <svg v-else class="pip-widget__action-icon" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="4" width="4" height="16" rx="1" />
+              <rect x="14" y="4" width="4" height="16" rx="1" />
+            </svg>
             <span>{{ pomodoro.isPaused ? (isZh ? '继续' : 'Resume') : (isZh ? '暂停' : 'Pause') }}</span>
           </button>
 
@@ -261,7 +275,9 @@ onBeforeUnmount(() => {
             :title="isZh ? '结束当前专注' : 'Stop Session'"
             @click="pomodoro.stop()"
           >
-            <span class="pip-widget__action-icon">⏹</span>
+            <svg class="pip-widget__action-icon" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+            </svg>
             <span>{{ isZh ? '结束' : 'Stop' }}</span>
           </button>
         </div>
@@ -317,49 +333,50 @@ html.is-pip-timer #app {
 .pip-stage {
   width: 100vw;
   height: 100vh;
+  margin: 0;
+  padding: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: stretch;
+  justify-content: stretch;
   background: transparent !important;
   overflow: hidden;
   box-sizing: border-box;
 }
 
 .pip-widget {
-  width: 270px;
-  height: 140px;
+  width: 100%;
+  height: 100%;
   box-sizing: border-box;
-  padding: 8px 12px;
+  padding: 8px 11px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid rgba(0, 0, 0, 0.12);
-  border-radius: 14px;
+  border-radius: 12px;
   color: #1e293b;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   user-select: none;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-  box-shadow: 0 10px 25px -4px rgba(0, 0, 0, 0.2), 0 3px 8px -2px rgba(0, 0, 0, 0.1);
-  transition: width 0.2s cubic-bezier(0.16, 1, 0.3, 1), height 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-radius 0.2s ease;
+  box-shadow: none;
 }
 
 .pip-widget--dark {
   background: rgba(22, 27, 34, 0.96);
   border-color: rgba(255, 255, 255, 0.14);
   color: #f1f5f9;
-  box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.5), 0 4px 10px -2px rgba(0, 0, 0, 0.35);
+  box-shadow: none;
 }
 
 /* ══════════ Mini Mode Styling ══════════ */
 .pip-widget--mini {
-  width: 220px;
-  height: 44px;
-  padding: 0 12px;
-  border-radius: 999px;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: 12px;
   justify-content: center;
-  box-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.22), 0 2px 6px -1px rgba(0, 0, 0, 0.1);
+  box-shadow: none;
 }
 .pip-widget__mini-row {
   display: flex;
@@ -503,8 +520,8 @@ html.is-pip-timer #app {
 .pip-widget__active-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 4px 0;
+  gap: 6px;
+  margin: 2px 0;
 }
 .pip-widget__time-row {
   display: flex;
@@ -514,7 +531,7 @@ html.is-pip-timer #app {
 }
 .pip-widget__countdown {
   font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 800;
   line-height: 1;
   letter-spacing: -0.04em;

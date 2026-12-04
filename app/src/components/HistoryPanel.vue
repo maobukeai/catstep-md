@@ -92,7 +92,7 @@ onMounted(async () => {
 async function onInit() {
   if (!folder.value) return;
   try {
-    await gh.init(folder.value, 'init: 猫步 MD workspace');
+    await gh.init(folder.value, 'init: Catstep MD workspace');
     toasts.success(t('history.initialized'));
     reload();
   } catch (e) {
@@ -155,7 +155,10 @@ function timeAgo(unix: number): string {
 <template>
   <div class="history">
     <header class="history__head">
-      <div class="rs-pane-title-group" :title="collapsed ? '展开面板' : '折叠面板'">
+      <div
+        class="rs-pane-title-group"
+        :title="collapsed ? t('knowledge.expandPane') : t('knowledge.collapsePane')"
+      >
         <span class="rs-pane-chevron" :class="{ 'is-collapsed': collapsed }">
           <svg width="8" height="8" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
             <polyline points="4 6 8 10 12 6" />
@@ -186,7 +189,10 @@ function timeAgo(unix: number): string {
       <div v-if="!folder" class="history__empty">
         <p class="history__msg">{{ t('history.openFolder') }}</p>
         <button class="history__init-btn" type="button" @click="files.openFolder">
-          📁 {{ t('menubar.openFolder') }}
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z" />
+          </svg>
+          <span>{{ t('menubar.openFolder') }}</span>
         </button>
       </div>
 
@@ -216,37 +222,66 @@ function timeAgo(unix: number): string {
 
       <!-- 4. Commit list -->
       <ul v-else class="history__list">
-        <li v-for="c in commits" :key="c.sha" class="history__item">
-          <button
-            class="history__row"
-            :class="{ 'history__row--open': expandedSha === c.sha }"
-            @click="toggleRow(c.sha)"
-          >
-            <span class="history__sha">{{ c.short_sha }}</span>
-            <span class="history__time">{{ timeAgo(c.time) }}</span>
-            <span class="history__msg-line">{{ c.message }}</span>
-          </button>
+        <li
+          v-for="(c, ci) in commits"
+          :key="c.sha"
+          class="history__item"
+          :class="{
+            'history__item--latest': ci === 0,
+            'history__item--open': expandedSha === c.sha,
+          }"
+        >
+          <span class="history__node" aria-hidden="true"></span>
+          <div class="history__card-col">
+            <button
+              type="button"
+              class="history__row"
+              :class="{ 'history__row--open': expandedSha === c.sha }"
+              :aria-expanded="expandedSha === c.sha"
+              @click="toggleRow(c.sha)"
+            >
+              <div class="history__meta-row">
+                <span class="history__sha">{{ c.short_sha }}</span>
+                <span class="history__time">{{ timeAgo(c.time) }}</span>
+                <svg
+                  class="history__row-chev"
+                  :class="{ 'is-open': expandedSha === c.sha }"
+                  width="9"
+                  height="9"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 4 10 8 6 12" />
+                </svg>
+              </div>
+              <span class="history__msg-line" :title="c.message">{{ c.message }}</span>
+            </button>
 
-          <Transition name="hist-diff">
-            <div v-if="expandedSha === c.sha" class="history__diff-wrap">
-              <div class="history__diff-toolbar">
-                <button class="history__restore" @click="onRestore(c.sha, c.short_sha)">
-                  {{ t('history.restore') }}
-                </button>
-                <span class="history__author">{{ c.author }}</span>
-              </div>
-              <div v-if="diffCache[c.sha] === undefined" class="history__diff-loading">
-                {{ t('history.loading') }}
-              </div>
-              <div v-else-if="!diffCache[c.sha]" class="history__diff-empty">
-                {{ t('history.diffUnavailable') }}
-              </div>
-              <pre v-else class="history__diff">
+            <Transition name="hist-diff">
+              <div v-if="expandedSha === c.sha" class="history__diff-wrap">
+                <div class="history__diff-toolbar">
+                  <button type="button" class="history__restore" @click="onRestore(c.sha, c.short_sha)">
+                    {{ t('history.restore') }}
+                  </button>
+                  <span class="history__author" :title="c.author">{{ c.author }}</span>
+                </div>
+                <div v-if="diffCache[c.sha] === undefined" class="history__diff-loading">
+                  {{ t('history.loading') }}
+                </div>
+                <div v-else-if="!diffCache[c.sha]" class="history__diff-empty">
+                  {{ t('history.diffUnavailable') }}
+                </div>
+                <pre v-else class="history__diff">
 <template v-for="(hunk, hi) in diffCache[c.sha]!.hunks" :key="hi"><span class="history__hunk-hdr">@@ -{{ hunk.old_start }},{{ hunk.old_lines }} +{{ hunk.new_start }},{{ hunk.new_lines }} @@</span>
 <template v-for="(line, li) in hunk.lines" :key="`${hi}-${li}`"><span :class="['history__line', `history__line--${line.kind}`]">{{ line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' ' }}{{ line.text }}</span>
 </template></template></pre>
-            </div>
-          </Transition>
+              </div>
+            </Transition>
+          </div>
         </li>
       </ul>
     </div>
@@ -313,6 +348,10 @@ function timeAgo(unix: number): string {
   margin: 0 0 12px;
 }
 .history__init-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: linear-gradient(
     135deg,
     var(--accent, #ff9f40),
@@ -339,35 +378,94 @@ function timeAgo(unix: number): string {
 .history__list {
   list-style: none;
   margin: 0;
-  padding: 8px;
+  padding: 10px 10px 12px 10px;
   overflow-x: hidden;
   overflow-y: auto;
   flex: 1;
 }
+.history__item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  padding-left: 2px;
+}
 .history__item + .history__item {
-  margin-top: 3px;
+  margin-top: 7px;
+}
+.history__item::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 16px;
+  bottom: -12px;
+  width: 2px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 34%, var(--border)),
+    color-mix(in srgb, #8b5cf6 20%, var(--border))
+  );
+  border-radius: 999px;
+}
+.history__item:last-child::before {
+  display: none;
+}
+.history__node {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  margin-top: 12px;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  border: 2px solid color-mix(in srgb, var(--accent, #ff9f40) 58%, var(--border));
+  box-sizing: border-box;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+.history__item--latest .history__node,
+.history__item--open .history__node {
+  background: var(--accent, #ff9f40);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 75%, #ffffff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #ff9f40) 20%, transparent);
+}
+.history__card-col {
+  flex: 1;
+  min-width: 0;
 }
 .history__row {
-  display: grid;
-  grid-template-columns: auto auto 1fr;
-  gap: 8px;
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   width: 100%;
-  background: transparent;
-  border: 1px solid transparent;
-  padding: 7px 10px;
-  border-radius: 10px;
+  min-width: 0;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--bg-soft) 74%, var(--bg-elev)),
+    color-mix(in srgb, var(--accent, #ff9f40) 3%, var(--bg-elev))
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 14%, var(--border));
+  padding: 6px 9px;
+  border-radius: 9px;
   cursor: pointer;
   text-align: left;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.16s ease, border-color 0.16s ease;
 }
 .history__row:hover {
-  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
-  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 9%, var(--bg-soft));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 34%, var(--border));
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px -8px color-mix(in srgb, var(--accent, #ff9f40) 32%, transparent);
 }
 .history__row--open {
-  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
-  border-color: color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 10%, var(--bg-soft));
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 38%, var(--border));
+}
+.history__meta-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
 }
 .history__sha {
   font-family: var(--font-mono);
@@ -375,7 +473,7 @@ function timeAgo(unix: number): string {
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent, #ff9f40) 12%, transparent);
+  background: color-mix(in srgb, var(--accent, #ff9f40) 14%, transparent);
   color: var(--accent, #ff9f40);
 }
 .history__time {
@@ -383,27 +481,42 @@ function timeAgo(unix: number): string {
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
+.history__row-chev {
+  margin-left: auto;
+  color: var(--text-faint);
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+.history__row-chev.is-open {
+  transform: rotate(90deg);
+  color: var(--accent, #ff9f40);
+}
 .history__msg-line {
+  display: block;
+  min-width: 0;
   font-size: 12px;
   color: var(--text);
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .history__diff-wrap {
-  margin: 4px 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 20%, var(--border));
+  margin: 5px 0 4px;
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 24%, var(--border));
   border-radius: 12px;
   background: var(--bg-soft);
   overflow: hidden;
+  box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--accent, #ff9f40) 28%, transparent);
 }
 .history__diff-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 5px 9px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
+  min-width: 0;
 }
 .history__restore {
   background: color-mix(in srgb, var(--accent, #ff9f40) 10%, transparent);
@@ -428,6 +541,10 @@ function timeAgo(unix: number): string {
 .history__author {
   font-size: 10px;
   color: var(--text-faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .history__diff-loading,
 .history__diff-empty {
@@ -488,8 +605,33 @@ function timeAgo(unix: number): string {
   .hist-diff-leave-active,
   .history__init-btn,
   .history__row,
+  .history__row-chev,
+  .history__node,
   .history__restore {
     transition-duration: 0.01ms !important;
   }
+}
+</style>
+
+<style>
+:root.narrow-viewport .history .history__init-btn {
+  min-height: 38px;
+  padding: 8px 18px;
+  font-size: 13px;
+}
+:root.narrow-viewport .history .history__row {
+  padding: 10px 12px;
+}
+:root.narrow-viewport .history .history__msg-line {
+  font-size: 13px;
+}
+:root.narrow-viewport .history .history__restore {
+  min-height: 30px;
+  padding: 4px 14px;
+  font-size: 12px;
+}
+:root.narrow-viewport .history .history__diff {
+  max-height: 280px;
+  font-size: 11.5px;
 }
 </style>

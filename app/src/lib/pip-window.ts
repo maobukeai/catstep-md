@@ -7,14 +7,21 @@ import { invoke } from '@tauri-apps/api/core';
 
 export const PIP_WINDOW_LABEL = 'solomd-pip-timer';
 
-export async function openPipFocusTimer(): Promise<void> {
-  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const PIP_NORMAL_WIDTH = 268;
+export const PIP_NORMAL_HEIGHT = 132;
+export const PIP_MINI_WIDTH = 224;
+export const PIP_MINI_HEIGHT = 48;
 
-  if (isTauri) {
+export function isNativePipAvailable(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export async function openPipFocusTimer(): Promise<'native' | 'inline'> {
+  if (isNativePipAvailable()) {
     // 1. Try Rust command first
     try {
       await invoke('pip_timer_open');
-      return;
+      return 'native';
     } catch (e) {
       console.warn('[pip] Rust command pip_timer_open failed (dev hot-reload):', e);
     }
@@ -25,15 +32,15 @@ export async function openPipFocusTimer(): Promise<void> {
       if (existing) {
         await existing.show();
         await existing.setFocus();
-        return;
+        return 'native';
       }
       const win = new WebviewWindow(PIP_WINDOW_LABEL, {
         url: '/?pipTimer=1',
         title: '猫步 MD — 猫步专注',
-        width: 294,
-        height: 164,
+        width: PIP_NORMAL_WIDTH,
+        height: PIP_NORMAL_HEIGHT,
         minWidth: 200,
-        minHeight: 50,
+        minHeight: PIP_MINI_HEIGHT,
         alwaysOnTop: true,
         decorations: false,
         resizable: false,
@@ -43,17 +50,19 @@ export async function openPipFocusTimer(): Promise<void> {
       });
 
       win.once('tauri://error', (err) => {
-        console.warn('[pip] WebviewWindow creation error, falling back to browser window:', err);
-        openBrowserFallback();
+        console.warn('[pip] WebviewWindow creation error, falling back to inline floating capsule:', err);
+        openInlineFloatingFallback();
       });
-      return;
+      return 'native';
     } catch (e) {
       console.warn('[pip] WebviewWindow fallback failed:', e);
     }
   }
 
-  // 3. Browser / pure dev fallback
-  openBrowserFallback();
+  // 3. Browser / pure dev fallback: switch to draggable in-page floating capsule
+  //    instead of spawning a browser popup window with OS title/address bars.
+  openInlineFloatingFallback();
+  return 'inline';
 }
 
 export async function closePipFocusTimer(): Promise<void> {
@@ -109,9 +118,9 @@ export async function closePipFocusTimer(): Promise<void> {
 }
 
 export async function resizePipFocusTimer(mini: boolean): Promise<void> {
-  const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-  const width = mini ? 244 : 294;
-  const height = mini ? 68 : 164;
+  const isTauri = isNativePipAvailable();
+  const width = mini ? PIP_MINI_WIDTH : PIP_NORMAL_WIDTH;
+  const height = mini ? PIP_MINI_HEIGHT : PIP_NORMAL_HEIGHT;
 
   if (isTauri) {
     // 1. Try Rust command
@@ -167,16 +176,7 @@ export async function focusMainWindow(): Promise<void> {
   }
 }
 
-function openBrowserFallback() {
-  try {
-    const left = Math.max(10, window.screen.availWidth - 290);
-    const top = 60;
-    window.open(
-      '/?pipTimer=1',
-      'solomd-pip-timer',
-      'width=270,height=140,left=' + left + ',top=' + top + ',menubar=no,toolbar=no,location=no,status=no,resizable=no'
-    );
-  } catch (e) {
-    console.error('[pip] browser window open failed:', e);
-  }
+function openInlineFloatingFallback() {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('solomd:open-pomodoro', { detail: { mini: true } }));
 }

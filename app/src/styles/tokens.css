@@ -111,7 +111,21 @@
 :root[data-theme="catppuccin-mocha"],
 :root[data-theme="forest"],
 :root[data-theme="dracula"],
-:root[data-theme="night"] {
+:root[data-theme="night"],
+:root[data-theme="nord"],
+:root[data-theme="solarized-dark"],
+:root[data-theme="monokai"],
+:root[data-theme="one-dark"],
+:root[data-theme="tokyo-night"],
+:root[data-theme="gruvbox-dark"],
+:root[data-theme="rose-pine"],
+:root[data-theme="everforest-dark"],
+:root[data-theme="kanagawa"],
+:root[data-theme="frost-blue"],
+:root[data-theme="pure-black-oled"] {
+  --glass-chrome: color-mix(in srgb, var(--bg-elev) 84%, transparent);
+  --glass-popover: color-mix(in srgb, var(--bg-elev) 92%, #000000);
+  --glass-border: color-mix(in srgb, var(--border) 88%, rgba(255, 255, 255, 0.08));
   --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --glass-shadow-pop: 0 16px 38px -4px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --glass-shadow-dock: 0 10px 28px -4px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.08);
@@ -190,7 +204,18 @@
 :root[data-theme="catppuccin-mocha"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
 :root[data-theme="forest"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
 :root[data-theme="dracula"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
-:root[data-theme="night"] [data-jelly-host="pill"] .catstep-jelly-glider__inner {
+:root[data-theme="night"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="nord"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="solarized-dark"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="monokai"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="one-dark"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="tokyo-night"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="gruvbox-dark"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="rose-pine"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="everforest-dark"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="kanagawa"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="frost-blue"] [data-jelly-host="pill"] .catstep-jelly-glider__inner,
+:root[data-theme="pure-black-oled"] [data-jelly-host="pill"] .catstep-jelly-glider__inner {
   background: var(--jelly-bg, var(--bg-elev));
   box-shadow: var(--jelly-shadow, 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08));
 }
@@ -341,11 +366,22 @@ select[data-catstep-select-open="true"]:not(.ds-select__native) {
 :root[data-theme="catppuccin-mocha"] .catstep-select-menu,
 :root[data-theme="forest"] .catstep-select-menu,
 :root[data-theme="dracula"] .catstep-select-menu,
-:root[data-theme="night"] .catstep-select-menu {
-  background: color-mix(in srgb, var(--bg-elev) 92%, #000000);
+:root[data-theme="night"] .catstep-select-menu,
+:root[data-theme="nord"] .catstep-select-menu,
+:root[data-theme="solarized-dark"] .catstep-select-menu,
+:root[data-theme="monokai"] .catstep-select-menu,
+:root[data-theme="one-dark"] .catstep-select-menu,
+:root[data-theme="tokyo-night"] .catstep-select-menu,
+:root[data-theme="gruvbox-dark"] .catstep-select-menu,
+:root[data-theme="rose-pine"] .catstep-select-menu,
+:root[data-theme="everforest-dark"] .catstep-select-menu,
+:root[data-theme="kanagawa"] .catstep-select-menu,
+:root[data-theme="frost-blue"] .catstep-select-menu,
+:root[data-theme="pure-black-oled"] .catstep-select-menu {
+  background: var(--glass-popover, color-mix(in srgb, var(--bg-elev) 92%, #000000));
   box-shadow:
-    0 20px 44px -8px rgba(0, 0, 0, 0.56),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    var(--glass-shadow-pop, 0 20px 44px -8px rgba(0, 0, 0, 0.56)),
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.08));
 }
 
 .catstep-select-menu__list {

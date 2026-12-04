@@ -127,7 +127,8 @@ pub mod path_guard {
     /// Resolve `path` as far as the filesystem allows, then append the part
     /// that does not exist yet (lexically reduced). This is what lets a *new*
     /// file inside an authorized root pass the check while a `../` escape
-    /// still fails.
+    /// (including `../` following a symlink and a non-existent segment) still
+    /// resolves the symlink first and fails.
     fn canonicalize_best_effort(path: &Path) -> PathBuf {
         if let Ok(c) = std::fs::canonicalize(path) {
             return strip_verbatim(c);
@@ -135,9 +136,11 @@ pub mod path_guard {
         let mut missing: Vec<OsString> = Vec::new();
         let mut cur = path.to_path_buf();
         while let Some(parent) = cur.parent().map(Path::to_path_buf) {
-            match cur.file_name() {
-                Some(name) => missing.push(name.to_os_string()),
-                None => break,
+            match cur.components().next_back() {
+                Some(Component::Normal(name)) => missing.push(name.to_os_string()),
+                Some(Component::ParentDir) => missing.push(OsString::from("..")),
+                Some(Component::CurDir) => {}
+                _ => break,
             }
             if let Ok(c) = std::fs::canonicalize(&parent) {
                 let mut out = strip_verbatim(c);
@@ -279,19 +282,37 @@ pub mod path_guard {
         let roots = read_roots(&APPROVED_ROOTS);
         let list: Vec<String> = roots.iter().map(|r| r.to_string_lossy().to_string()).collect();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("[path_guard] failed to create store dir {}: {e}", parent.display());
+            }
         }
-        if let Ok(json) = serde_json::to_vec_pretty(&list) {
-            let _ = std::fs::write(&path, json);
+        match serde_json::to_vec_pretty(&list) {
+            Ok(json) => {
+                if let Err(e) = std::fs::write(&path, json) {
+                    eprintln!("[path_guard] failed to write approved roots {}: {e}", path.display());
+                }
+            }
+            Err(e) => eprintln!("[path_guard] failed to serialize approved roots: {e}"),
         }
     }
 
     /// Load the persisted approvals. Called once from `prime_app_roots`.
     pub fn load_approved_roots() {
         let Some(path) = store_path() else { return };
-        let Ok(bytes) = std::fs::read(&path) else { return };
-        let Ok(list) = serde_json::from_slice::<Vec<String>>(&bytes) else {
-            return;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                eprintln!("[path_guard] failed to read approved roots {}: {e}", path.display());
+                return;
+            }
+        };
+        let list = match serde_json::from_slice::<Vec<String>>(&bytes) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[path_guard] failed to parse approved roots {}: {e}", path.display());
+                return;
+            }
         };
         {
             let mut roots = APPROVED_ROOTS.write().unwrap_or_else(|e| e.into_inner());
@@ -1205,9 +1226,14 @@ pub fn fs_delete(path: String) -> Result<bool, String> {
     let _paths = note_path_changes().write().map_err(|_| "note path lock poisoned".to_string())?;
     authorize(&path)?;
     let p = Path::new(&path);
-    if !p.exists() {
-        return Ok(true); // idempotent — already gone is fine
-    }
+    // Use symlink_metadata (not exists/is_dir) so dangling symlinks are still
+    // detected and directory symlinks / Windows junctions are unlinked directly
+    // without risking recursive traversal into a symlink target.
+    let meta = match fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(format!("inspect delete target failed: {e}")),
+    };
     // #112 — on desktop, deleting moves to the OS trash (Finder 废纸篓 /
     // Windows recycle bin / XDG trash) so a mis-click is recoverable; a user
     // permanently lost a file to the old unlink behavior. Fall back to the
@@ -1216,11 +1242,33 @@ pub fn fs_delete(path: String) -> Result<bool, String> {
     // the downgrade (Ok(false)) instead of hiding it (C15).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        if trash::delete(p).is_ok() {
-            return Ok(true);
+        match trash::delete(p) {
+            Ok(()) => return Ok(true),
+            Err(e) => {
+                eprintln!(
+                    "[fs_delete] trash::delete failed for {}: {e}; falling back to permanent delete",
+                    p.display()
+                );
+            }
         }
     }
-    let permanent = if p.is_dir() {
+    let permanent = if meta.file_type().is_symlink() {
+        // On Windows, a directory symlink / junction must be unlinked via
+        // `remove_dir` (which removes only the link itself, never its target);
+        // on Unix, `remove_file` unlinks any symlink directly.
+        #[cfg(windows)]
+        {
+            if p.is_dir() {
+                fs::remove_dir(p).map_err(|e| format!("delete dir symlink failed: {e}"))
+            } else {
+                fs::remove_file(p).map_err(|e| format!("delete symlink failed: {e}"))
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            fs::remove_file(p).map_err(|e| format!("delete symlink failed: {e}"))
+        }
+    } else if meta.is_dir() {
         fs::remove_dir_all(p).map_err(|e| format!("delete dir failed: {e}"))
     } else {
         fs::remove_file(p).map_err(|e| format!("delete file failed: {e}"))

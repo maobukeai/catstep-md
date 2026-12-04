@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import { useSettingsStore } from '../../stores/settings';
+import { useToastsStore } from '../../stores/toasts';
 import { useI18n } from '../../i18n';
 import { useViewport } from '../../composables/useViewport';
 import { isMobile } from '../../lib/platform';
@@ -9,10 +10,126 @@ import SettingSlider from './SettingSlider.vue';
 
 const { t } = useI18n();
 const settings = useSettingsStore();
+const toasts = useToastsStore();
 const { isNarrow } = useViewport();
 const isMobilePlatform = isMobile();
-const isZh = computed(() => (settings.language || 'zh').startsWith('zh'));
 const pdfFontSizeSliderRef = ref<InstanceType<typeof SettingSlider>>();
+
+interface ExportLayoutPreset {
+  id: 'a4' | 'wechat' | 'academic' | 'slides';
+  titleKey: string;
+  descKey: string;
+  spec: string;
+  shape: 'portrait' | 'mobile' | 'academic' | 'landscape';
+  apply: () => void;
+}
+
+const exportPresets: ExportLayoutPreset[] = [
+  {
+    id: 'a4',
+    titleKey: 'settingsPreview.presetA4',
+    descKey: 'settingsPreview.presetA4Desc',
+    spec: 'A4 · 15mm · 11pt',
+    shape: 'portrait',
+    apply: () => {
+      settings.setPdfDefaults({
+        pageSize: 'A4',
+        margin: 'Normal',
+        fontSize: 11,
+        footer: true,
+        codeTheme: 'light',
+        compression: 'medium',
+      });
+      settings.setPrintTheme('light');
+      settings.setDocxPreset('report');
+      settings.setPreviewMaxWidth(760);
+    },
+  },
+  {
+    id: 'wechat',
+    titleKey: 'settingsPreview.presetWechat',
+    descKey: 'settingsPreview.presetWechatDesc',
+    spec: 'A5 · 10mm · 14pt',
+    shape: 'mobile',
+    apply: () => {
+      settings.setPdfDefaults({
+        pageSize: 'A5',
+        margin: 'Narrow',
+        fontSize: 14,
+        footer: false,
+        codeTheme: 'preview',
+        compression: 'medium',
+      });
+      settings.setPrintTheme('follow');
+      settings.setDocxPreset('plain');
+      settings.setPreviewMaxWidth(540);
+    },
+  },
+  {
+    id: 'academic',
+    titleKey: 'settingsPreview.presetAcademic',
+    descKey: 'settingsPreview.presetAcademicDesc',
+    spec: 'A4 · 25mm · 10pt',
+    shape: 'academic',
+    apply: () => {
+      settings.setPdfDefaults({
+        pageSize: 'A4',
+        margin: 'Wide',
+        fontSize: 10,
+        footer: true,
+        codeTheme: 'light',
+        compression: 'low',
+      });
+      settings.setPrintTheme('light');
+      settings.setDocxPreset('academic');
+      settings.setPreviewMaxWidth(720);
+    },
+  },
+  {
+    id: 'slides',
+    titleKey: 'settingsPreview.presetSlides',
+    descKey: 'settingsPreview.presetSlidesDesc',
+    spec: '297×210mm · 10mm · 12pt',
+    shape: 'landscape',
+    apply: () => {
+      settings.setPdfDefaults({
+        pageSize: 'Custom',
+        customWidthMm: 297,
+        customHeightMm: 210,
+        margin: 'Narrow',
+        fontSize: 12,
+        footer: true,
+        codeTheme: 'preview',
+        compression: 'medium',
+      });
+      settings.setPrintTheme('follow');
+      settings.setDocxPreset('report');
+      settings.setPreviewMaxWidth(1080);
+    },
+  },
+];
+
+const activeExportPresetId = computed<ExportLayoutPreset['id'] | null>(() => {
+  const p = settings.pdfDefaults;
+  if (p.pageSize === 'A4' && p.margin === 'Normal' && p.fontSize === 11) return 'a4';
+  if (p.pageSize === 'A5' && p.margin === 'Narrow' && p.fontSize === 14) return 'wechat';
+  if (p.pageSize === 'A4' && p.margin === 'Wide' && p.fontSize === 10) return 'academic';
+  if (
+    p.pageSize === 'Custom' &&
+    p.customWidthMm === 297 &&
+    p.customHeightMm === 210 &&
+    p.margin === 'Narrow' &&
+    p.fontSize === 12
+  ) {
+    return 'slides';
+  }
+  return null;
+});
+
+function applyExportPreset(preset: ExportLayoutPreset) {
+  preset.apply();
+  toasts.success(t('settingsPreview.presetApplied', { name: t(preset.titleKey) }));
+}
 
 const fontFamilies = [
   // Monospace — for code-heavy editing
@@ -77,21 +194,52 @@ function onSelectPdfFont(v: string) {
 
 <template>
   <div class="settings-tab-pane">
-    <!-- Group 1: PDF 与打印排版 -->
+    <!-- Visual One-Click Export Layout Presets (2x2 Aurora Grid) -->
+    <div class="settings-group" data-testid="export-layout-presets">
+      <div class="settings-group__title">{{ t('settingsPreview.exportPresetsTitle') }}</div>
+      <div class="export-preset-grid">
+        <button
+          v-for="preset in exportPresets"
+          :key="preset.id"
+          type="button"
+          class="export-preset-card"
+          :class="{ 'export-preset-card--active': activeExportPresetId === preset.id }"
+          :data-preset-id="preset.id"
+          @click="applyExportPreset(preset)"
+        >
+          <div class="export-preset-card__top">
+            <div class="export-preset-wireframe" :class="`export-preset-wireframe--${preset.shape}`" aria-hidden="true">
+              <span class="wire-bar wire-bar--title"></span>
+              <span class="wire-bar"></span>
+              <span class="wire-bar wire-bar--short"></span>
+            </div>
+            <div class="export-preset-card__head">
+              <span class="export-preset-card__title">
+                {{ t(preset.titleKey) }}
+              </span>
+              <span class="export-preset-card__spec">{{ preset.spec }}</span>
+            </div>
+          </div>
+          <p class="export-preset-card__desc">{{ t(preset.descKey) }}</p>
+        </button>
+      </div>
+    </div>
+
+    <!-- Group 1: PDF & Print Layout -->
     <div class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? 'PDF 与打印排版' : (t('settings.pdfDefaults.heading') || 'PDF & Print Layout') }}
+        {{ t('settings.pdfDefaults.heading') }}
       </div>
       <div class="settings-group__card">
-        <!-- 默认页面大小 -->
+        <!-- Page Size -->
         <div class="setting-row" data-setting-anchor="exportPdf">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.pageSize') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? '支持 A4、A5、Letter、Legal 及自定义纸张规格' : 'Paper size for print and PDF export' }}
+              {{ t('settingsPreview.pdfPageSizeHint') }}
             </span>
             <div v-if="settings.pdfDefaults.pageSize === 'Custom'" class="setting-custom-dimensions">
-              <span class="dim-label">{{ isZh ? '宽:' : 'W:' }}</span>
+              <span class="dim-label">{{ t('settingsPreview.dimWidth') }}</span>
               <input
                 type="number"
                 min="50"
@@ -103,7 +251,7 @@ function onSelectPdfFont(v: string) {
                 :aria-label="t('settings.pdfDefaults.widthMm')"
               />
               <span class="dim-sep">×</span>
-              <span class="dim-label">{{ isZh ? '高:' : 'H:' }}</span>
+              <span class="dim-label">{{ t('settingsPreview.dimHeight') }}</span>
               <input
                 type="number"
                 min="50"
@@ -132,12 +280,12 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- 默认页边距 -->
+        <!-- Margins -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.margin') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? '四周边距尺寸，建议普通 (15mm) 以获得平衡版面' : 'Page margins for print and PDF export' }}
+              {{ t('settingsPreview.pdfMarginHint') }}
             </span>
             <div v-if="settings.pdfDefaults.margin === 'Custom'" class="setting-custom-margins">
               <label class="dim-field">
@@ -218,12 +366,12 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- 默认正文字体 -->
+        <!-- Default Body Font -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.fontFamily') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? 'PDF 与打印正文字体，留空则继承当前预览样式表' : 'Base font family for PDF and print' }}
+              {{ t('settingsPreview.pdfFontHint') }}
             </span>
           </div>
           <div class="setting-row__control">
@@ -238,7 +386,7 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- 默认字号 -->
+        <!-- Default Font Size -->
         <div
           class="setting-row"
           tabindex="0"
@@ -248,7 +396,7 @@ function onSelectPdfFont(v: string) {
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.fontSize') }}</label>
             <span class="setting-row__desc">
-              {{ isZh ? 'PDF 导出的正文字号，基准值为 11pt' : 'Base font size in points' }}
+              {{ t('settingsPreview.pdfFontSizeHint') }}
             </span>
           </div>
           <div class="setting-row__control">
@@ -266,7 +414,7 @@ function onSelectPdfFont(v: string) {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.pdfDefaults.fontSize !== 11 }"
-                :title="isZh ? '点击恢复默认 (11pt)' : 'Click to reset (11pt)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '11pt' })"
                 @click="pdfFontSizeSliderRef?.resetToDefault(); settings.setPdfDefaults({ fontSize: 11 })"
               >
                 {{ settings.pdfDefaults.fontSize }}pt
@@ -275,7 +423,7 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- PDF 中代码块主题 -->
+        <!-- PDF Code Block Theme -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.codeTheme') }}</label>
@@ -294,7 +442,7 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- PDF 压缩与画质级别 -->
+        <!-- PDF Compression -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.pdfDefaults.compression') }}</label>
@@ -313,12 +461,12 @@ function onSelectPdfFont(v: string) {
           </div>
         </div>
 
-        <!-- 显示页码页脚 -->
+        <!-- Show Page Footer -->
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.pdfDefaults.footer') }}</span>
             <span class="setting-row__desc">
-              {{ isZh ? '在每页底部居中显示当前页码与总页数' : 'Print page numbers centered at page footer' }}
+              {{ t('settingsPreview.pdfFooterHint') }}
             </span>
           </div>
           <div class="setting-row__control">
@@ -333,10 +481,10 @@ function onSelectPdfFont(v: string) {
       </div>
     </div>
 
-    <!-- Group 2: Word (DOCX) 与长图分享 -->
+    <!-- Group 2: Word (DOCX) & Long Image Export -->
     <div class="settings-group">
       <div class="settings-group__title">
-        {{ isZh ? 'Word 与长图导出' : 'Word & Long Image Export' }}
+        {{ t('settingsPreview.groupWordImage') }}
       </div>
       <div class="settings-group__card">
         <!-- Word (DOCX) 模板 -->
@@ -386,78 +534,143 @@ function onSelectPdfFont(v: string) {
 <style scoped>
 @import './settings-common.css';
 
-.settings-tab-pane {
+/* 2x2 Compact Export Preset Grid */
+.export-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.export-preset-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.settings-group {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 0;
-}
-
-.settings-group__title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin: 0 0 6px 2px;
-}
-
-.settings-group__card {
+  gap: 5px;
+  padding: 8px 10px;
+  text-align: left;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
   background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+  box-sizing: border-box;
+  min-width: 0;
 }
 
-.setting-row {
+.export-preset-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--border));
+  background: color-mix(in srgb, var(--accent) 3%, var(--bg-elev));
+}
+
+.export-preset-card--active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elev));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.export-preset-card__top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  transition: background-color 0.12s ease;
-  margin: 0;
-}
-
-.setting-row:last-child {
-  border-bottom: none;
-}
-
-.setting-row--clickable {
-  cursor: pointer;
-  user-select: none;
-}
-
-.setting-row:hover {
-  background: color-mix(in srgb, var(--bg-hover) 40%, transparent);
-}
-
-.setting-row__info {
-  flex: 1;
+  gap: 8px;
   min-width: 0;
+}
+
+.export-preset-wireframe {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2.5px;
+  padding: 4px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background: var(--bg);
+  box-sizing: border-box;
+}
+
+.export-preset-wireframe--portrait {
+  width: 23px;
+  height: 30px;
+}
+
+.export-preset-wireframe--mobile {
+  width: 19px;
+  height: 30px;
+  border-radius: 6px;
+  padding: 3px;
+}
+
+.export-preset-wireframe--academic {
+  width: 23px;
+  height: 30px;
+  padding: 5px;
+}
+
+.export-preset-wireframe--landscape {
+  width: 32px;
+  height: 23px;
+  padding: 3px 4px;
+}
+
+.wire-bar {
+  display: block;
+  height: 2px;
+  width: 100%;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--text-muted) 38%, transparent);
+}
+
+.wire-bar--title {
+  height: 3px;
+  width: 72%;
+  background: var(--accent);
+}
+
+.wire-bar--short {
+  width: 60%;
+}
+
+.export-preset-card__head {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
-.setting-row__title {
-  font-size: 12.5px;
-  font-weight: 500;
+.export-preset-card__title {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text);
-  line-height: 1.35;
+  line-height: 1.25;
 }
 
-.setting-row__desc {
+.export-preset-card__spec {
+  display: inline-flex;
+  align-self: flex-start;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 999px;
+  padding: 0 5px;
+  line-height: 1.5;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-preset-card__desc {
+  margin: 0;
   font-size: 10.5px;
-  color: var(--text-faint);
   line-height: 1.35;
+  color: var(--text-muted);
 }
 
 .setting-row__err {
@@ -466,15 +679,8 @@ function onSelectPdfFont(v: string) {
   margin: 4px 0 0;
 }
 
-.setting-row__control {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
 .setting-compact-select {
-  width: 140px;
+  width: 148px;
   height: 30px;
   padding: 2px 28px 2px 10px;
   border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
@@ -489,34 +695,40 @@ function onSelectPdfFont(v: string) {
 }
 
 .setting-compact-select--wide {
-  width: 175px;
+  width: 180px;
 }
 
 .setting-compact-select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 /* Custom Dimensions & Margins */
 .setting-custom-dimensions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  margin-top: 4px;
-  padding: 3px 6px;
-  background: color-mix(in srgb, var(--bg-hover) 40%, var(--bg));
-  border-radius: 4px;
+  margin-top: 5px;
+  padding: 4px 8px;
+  background: color-mix(in srgb, var(--bg-hover) 45%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 7px;
   width: fit-content;
+  max-width: 100%;
 }
 
 .setting-custom-margins {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 4px 8px;
-  margin-top: 5px;
-  padding: 4px 8px;
-  background: color-mix(in srgb, var(--bg-hover) 40%, var(--bg));
-  border-radius: 4px;
+  gap: 5px 8px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: color-mix(in srgb, var(--bg-hover) 45%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 7px;
   width: fit-content;
+  max-width: 100%;
 }
 
 .dim-field {
@@ -543,13 +755,13 @@ function onSelectPdfFont(v: string) {
 }
 
 .setting-dim-input {
-  width: 54px;
-  height: 22px;
-  padding: 1px 4px;
+  width: 56px;
+  height: 24px;
+  padding: 1px 5px;
   font-size: 11px;
   font-family: var(--font-mono, monospace);
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 5px;
   background: var(--bg);
   color: var(--text);
   box-sizing: border-box;
@@ -572,8 +784,8 @@ function onSelectPdfFont(v: string) {
   font-size: 11px;
   color: var(--text-muted);
   background: var(--bg-hover);
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -587,9 +799,9 @@ function onSelectPdfFont(v: string) {
 .micro-toggle {
   appearance: none;
   -webkit-appearance: none;
-  width: 30px !important;
-  height: 17px !important;
-  border-radius: 17px !important;
+  width: 32px !important;
+  height: 18px !important;
+  border-radius: 18px !important;
   background: color-mix(in srgb, var(--text-faint) 45%, transparent) !important;
   cursor: pointer;
   position: relative;
@@ -605,8 +817,8 @@ function onSelectPdfFont(v: string) {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 11px !important;
-  height: 11px !important;
+  width: 12px !important;
+  height: 12px !important;
   border-radius: 50% !important;
   background: #ffffff !important;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25) !important;
@@ -618,6 +830,24 @@ function onSelectPdfFont(v: string) {
 }
 
 .micro-toggle:checked::after {
-  transform: translateX(13px) !important;
+  transform: translateX(14px) !important;
+}
+</style>
+
+<style>
+:root.narrow-viewport .export-preset-grid {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+:root.narrow-viewport .export-preset-card {
+  padding: 11px 12px;
+}
+
+:root.narrow-viewport .setting-compact-select,
+:root.narrow-viewport .setting-compact-select--wide {
+  width: 100%;
+  max-width: 100%;
+  min-height: 36px;
 }
 </style>

@@ -43,6 +43,7 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
 }
 /* A long table's bottom scrollbar can be several screens away. Keep the
    synchronized native scrollbar available while the table is being read. */
@@ -139,7 +140,7 @@
   overflow-x: auto;
   white-space: pre;
   font-family: var(--font-mono);
-  background: var(--bg-hover);
+  background: var(--md-code-bg, var(--bg-hover));
 }
 .cm-live-block--code pre code {
   font-family: inherit;
@@ -188,6 +189,394 @@
   min-height: 1em;
   min-height: 1lh;
 }
+
+/* ── Empty-document writing placeholder (CM6 + Windows plain editors) ───── */
+.cm-editor .cm-placeholder {
+  color: var(--text-faint, var(--text-muted));
+  opacity: 0.72;
+  font-style: normal;
+  pointer-events: none;
+  user-select: none;
+}
+.plain-block__textarea::placeholder,
+.plain-editor::placeholder {
+  color: var(--text-faint, var(--text-muted));
+  opacity: 0.72;
+}
+
+/* ── Unified code-block copy affordance (Live Edit + Preview + Reading) ─── */
+.code-copy-button,
+.cm-editor .cm-md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  border-radius: 6px;
+  touch-action: manipulation;
+  transition: opacity 0.16s ease, color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+.code-copy-button.is-copied,
+.cm-editor .cm-md-code-copy.is-copied {
+  opacity: 1 !important;
+  color: var(--success, #16a34a) !important;
+  border-color: color-mix(in srgb, var(--success, #16a34a) 55%, var(--border)) !important;
+  background: color-mix(in srgb, var(--success, #16a34a) 10%, var(--bg)) !important;
+}
+
+/* Desktop precise pointers: gentle resting presence, crisp on hover/focus. */
+@media (hover: hover) and (pointer: fine) {
+  .code-block-shell .code-copy-button,
+  .cm-editor .cm-md-code-copy {
+    opacity: 0.62;
+  }
+  .code-block-shell:hover .code-copy-button,
+  .code-block-shell:focus-within .code-copy-button,
+  .code-copy-button:hover,
+  .code-copy-button:focus-visible,
+  .cm-editor .cm-md-fenced-start:hover .cm-md-code-copy,
+  .cm-editor .cm-md-code-copy:hover,
+  .cm-editor .cm-md-code-copy:focus-visible {
+    opacity: 1;
+  }
+}
+
+/* Touch devices & narrow viewports: always gently visible without hover,
+   with generous tap hit area while staying anchored inside the header bar. */
+@media (hover: none), (pointer: coarse) {
+  .code-block-shell .code-copy-button,
+  .cm-editor .cm-md-code-copy {
+    opacity: 0.92 !important;
+    min-width: 52px;
+    height: 24px;
+    top: 2px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+  .code-block-shell .code-copy-button::after,
+  .cm-editor .cm-md-code-copy::after {
+    content: '';
+    position: absolute;
+    inset: -6px -4px;
+  }
+}
+
+:root.narrow-viewport .code-block-shell .code-copy-button,
+:root.narrow-viewport .cm-editor .cm-md-code-copy {
+  opacity: 0.92 !important;
+  min-width: 52px;
+  height: 24px;
+  top: 2px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+:root.narrow-viewport .code-block-shell .code-copy-button::after,
+:root.narrow-viewport .cm-editor .cm-md-code-copy::after {
+  content: '';
+  position: absolute;
+  inset: -6px -4px;
+}
+:root.narrow-viewport .code-block-shell > pre {
+  padding: 12px 14px;
+}
+
+/* ── Live-edit & preview task checkboxes: touch-friendly hit target ─────── */
+.cm-editor .cm-task-checkbox {
+  position: relative;
+  accent-color: var(--accent);
+  touch-action: manipulation;
+  vertical-align: middle;
+}
+@media (hover: none), (pointer: coarse) {
+  .cm-editor .cm-task-checkbox,
+  .preview-content .task-list-item-checkbox,
+  .plain-block__render .task-list-item-checkbox {
+    width: 20px !important;
+    height: 20px !important;
+    margin: 0 8px 0 2px !important;
+    padding: 2px;
+    vertical-align: middle;
+    touch-action: manipulation;
+  }
+}
+:root.narrow-viewport .cm-editor .cm-task-checkbox,
+:root.narrow-viewport .preview-content .task-list-item-checkbox,
+:root.narrow-viewport .plain-block__render .task-list-item-checkbox {
+  width: 20px !important;
+  height: 20px !important;
+  margin: 0 8px 0 2px !important;
+  padding: 2px;
+  vertical-align: middle;
+  touch-action: manipulation;
+}
+
+/* ── Mobile / touch editor bottom clearance against floating bars ───────── */
+@media (pointer: coarse) {
+  .cm-host .cm-editor .cm-content {
+    padding-bottom: max(150px, calc(130px + env(safe-area-inset-bottom, 0px))) !important;
+  }
+  .cm-host .cm-editor .cm-scroller {
+    scroll-padding-bottom: max(120px, calc(100px + env(safe-area-inset-bottom, 0px)));
+  }
+  .plain-block-editor,
+  .plain-editor {
+    padding-bottom: max(150px, calc(130px + env(safe-area-inset-bottom, 0px))) !important;
+  }
+}
+:root.narrow-viewport .cm-host .cm-editor .cm-content,
+:root.narrow-viewport .cm-host.cm-host--limit-width .cm-editor .cm-content,
+:root.narrow-viewport .cm-host.cm-host--source-mode .cm-editor .cm-content {
+  padding-left: 16px !important;
+  padding-right: 16px !important;
+  padding-bottom: max(150px, calc(130px + env(safe-area-inset-bottom, 0px))) !important;
+}
+:root.narrow-viewport .cm-host .cm-editor .cm-scroller {
+  scroll-padding-bottom: max(120px, calc(100px + env(safe-area-inset-bottom, 0px)));
+}
+:root.narrow-viewport .plain-block-editor,
+:root.narrow-viewport .plain-editor {
+  padding-bottom: max(150px, calc(130px + env(safe-area-inset-bottom, 0px))) !important;
+}
+:root.narrow-viewport .cm-live-block--table th,
+:root.narrow-viewport .cm-live-block--table td,
+:root.narrow-viewport .cm-interactive-table th,
+:root.narrow-viewport .cm-interactive-table td,
+:root.narrow-viewport .preview-content .md-table-scroll th,
+:root.narrow-viewport .preview-content .md-table-scroll td {
+  padding: 6px 10px;
+}
+/* ── Live Edit / Live Preview inline ==highlight== & GitHub Callouts ────── */
+:root {
+  --md-highlight-bg: rgba(251, 191, 36, 0.34);
+  --md-highlight-ring: rgba(217, 119, 6, 0.28);
+  --callout-note: #316dca;
+  --callout-tip: #347d39;
+  --callout-important: #8256d0;
+  --callout-warning: #a8750a;
+  --callout-caution: #c93c37;
+  --callout-bg-mix: 8%;
+  --slash-glass-bg: color-mix(in srgb, var(--bg-elev, var(--bg, #ffffff)) 88%, transparent);
+  --slash-glass-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"],
+:root[data-theme="catppuccin-mocha"],
+:root[data-theme="forest"],
+:root[data-theme="dracula"],
+:root[data-theme="night"],
+:root[data-theme="frost-blue"],
+:root[data-theme="pure-black-oled"] {
+  --md-highlight-bg: rgba(251, 191, 36, 0.28);
+  --md-highlight-ring: rgba(251, 191, 36, 0.42);
+  --callout-note: #58a6ff;
+  --callout-tip: #3fb950;
+  --callout-important: #a371f7;
+  --callout-warning: #e3b341;
+  --callout-caution: #f85149;
+  --callout-bg-mix: 13%;
+  --slash-glass-bg: color-mix(in srgb, var(--bg-elev, #1c1e26) 86%, transparent);
+  --slash-glass-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.cm-editor .cm-md-highlight,
+.cm-editor .cm-md-html-mark {
+  background-color: var(--md-highlight-bg);
+  box-shadow: inset 0 -1px 0 var(--md-highlight-ring);
+  color: inherit;
+  padding: 0.04em 0.24em;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.cm-editor .cm-md-callout {
+  border-left: 3.5px solid var(--border);
+  padding-left: 14px;
+  padding-right: 12px;
+  font-style: normal;
+  color: var(--text);
+}
+.cm-editor .cm-md-callout.cm-md-quote-start {
+  border-top-right-radius: 8px;
+  padding-top: 6px;
+}
+.cm-editor .cm-md-callout.cm-md-quote-end {
+  border-bottom-right-radius: 8px;
+  padding-bottom: 6px;
+}
+.cm-editor .cm-md-callout--note {
+  border-left-color: var(--callout-note);
+  background-color: color-mix(in srgb, var(--callout-note) var(--callout-bg-mix), transparent);
+}
+.cm-editor .cm-md-callout--tip {
+  border-left-color: var(--callout-tip);
+  background-color: color-mix(in srgb, var(--callout-tip) var(--callout-bg-mix), transparent);
+}
+.cm-editor .cm-md-callout--important {
+  border-left-color: var(--callout-important);
+  background-color: color-mix(in srgb, var(--callout-important) var(--callout-bg-mix), transparent);
+}
+.cm-editor .cm-md-callout--warning {
+  border-left-color: var(--callout-warning);
+  background-color: color-mix(in srgb, var(--callout-warning) var(--callout-bg-mix), transparent);
+}
+.cm-editor .cm-md-callout--caution {
+  border-left-color: var(--callout-caution);
+  background-color: color-mix(in srgb, var(--callout-caution) var(--callout-bg-mix), transparent);
+}
+
+.cm-editor .cm-md-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-ui, inherit);
+  font-weight: 600;
+  font-size: 0.88em;
+  font-style: normal;
+  line-height: 1.35;
+  padding: 1px 9px 1px 7px;
+  border-radius: 999px;
+  vertical-align: baseline;
+  user-select: none;
+  cursor: text;
+}
+.cm-editor .cm-md-callout-badge__icon {
+  font-size: 0.95em;
+  line-height: 1;
+}
+.cm-editor .cm-md-callout-badge--note {
+  color: var(--callout-note);
+  background: color-mix(in srgb, var(--callout-note) 14%, transparent);
+}
+.cm-editor .cm-md-callout-badge--tip {
+  color: var(--callout-tip);
+  background: color-mix(in srgb, var(--callout-tip) 14%, transparent);
+}
+.cm-editor .cm-md-callout-badge--important {
+  color: var(--callout-important);
+  background: color-mix(in srgb, var(--callout-important) 14%, transparent);
+}
+.cm-editor .cm-md-callout-badge--warning {
+  color: var(--callout-warning);
+  background: color-mix(in srgb, var(--callout-warning) 16%, transparent);
+}
+.cm-editor .cm-md-callout-badge--caution {
+  color: var(--callout-caution);
+  background: color-mix(in srgb, var(--callout-caution) 14%, transparent);
+}
+
+/* ── Compact Native "/" Slash Command Popup ─────────────────────────────── */
+.cm-editor .cm-tooltip.cm-slash-popup,
+.cm-slash-popup {
+  width: min(224px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(264px, calc(100vh - 24px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background: color-mix(in srgb, var(--bg-elev, #ffffff) 95%, transparent);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08);
+  padding: 4px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.cm-slash-popup .cm-slash-category {
+  padding: 4px 8px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-faint, var(--text-muted));
+  line-height: 1.2;
+}
+.cm-slash-popup .cm-slash-category:not(:first-child) {
+  margin-top: 3px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--border, rgba(148, 163, 184, 0.2)) 65%, transparent);
+}
+
+.cm-slash-popup .cm-slash-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.25;
+  box-sizing: border-box;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+.cm-slash-popup .cm-slash-row--active {
+  background: color-mix(in srgb, var(--accent, #2563eb) 12%, var(--bg-hover, rgba(148, 163, 184, 0.1)));
+}
+
+.cm-slash-popup .cm-slash-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono, "JetBrains Mono", Menlo, monospace);
+  font-size: 11px;
+  font-weight: 600;
+}
+.cm-slash-popup .cm-slash-row[data-callout="note"] .cm-slash-icon {
+  color: var(--callout-note);
+  background: transparent;
+}
+.cm-slash-popup .cm-slash-row[data-callout="tip"] .cm-slash-icon {
+  color: var(--callout-tip);
+  background: transparent;
+}
+.cm-slash-popup .cm-slash-row[data-callout="important"] .cm-slash-icon {
+  color: var(--callout-important);
+  background: transparent;
+}
+.cm-slash-popup .cm-slash-row[data-callout="warning"] .cm-slash-icon {
+  color: var(--callout-warning);
+  background: transparent;
+}
+.cm-slash-popup .cm-slash-row[data-callout="caution"] .cm-slash-icon {
+  color: var(--callout-caution);
+  background: transparent;
+}
+
+.cm-slash-popup .cm-slash-hint {
+  font-size: 11px;
+  color: var(--text-faint, var(--text-muted));
+  opacity: 0.82;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .cm-slash-popup .cm-slash-row {
+    height: auto;
+    min-height: 34px;
+    padding: 6px 8px;
+  }
+}
+:root.narrow-viewport .cm-editor .cm-tooltip.cm-slash-popup,
+:root.narrow-viewport .cm-slash-popup {
+  width: min(236px, calc(100vw - 16px));
+}
+:root.narrow-viewport .cm-slash-popup .cm-slash-row {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 8px;
+}
+
 @media print {
   :root #write.preview-content:has(.md-table-frame--wide):not(.preview-content--fit) > :not(.md-table-frame):not(:has(.md-table-frame--wide)),
   :root #write.preview-content--reading:has(.md-table-frame--wide):not(.preview-content--fit) > :not(.md-table-frame):not(:has(.md-table-frame--wide)) {

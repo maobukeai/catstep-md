@@ -1,5 +1,6 @@
 pub mod app_build;
 pub mod commands;
+pub mod convert;
 // Native file / folder pickers. They live in Rust because `commands::path_guard`
 // only trusts roots the user picked in a dialog it drove itself — see the module
 // header for why the WebView must not be the one naming a workspace root.
@@ -139,8 +140,7 @@ pub fn run() {
             .with_state_flags(
                 tauri_plugin_window_state::StateFlags::all()
                     - tauri_plugin_window_state::StateFlags::DECORATIONS
-                    - tauri_plugin_window_state::StateFlags::FULLSCREEN
-                    - tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                    - tauri_plugin_window_state::StateFlags::FULLSCREEN,
             )
             // The quick-capture box and focus-pip timer are undecorated, fixed-size and always on
             // top by design. Restoring a remembered geometry (decorations
@@ -202,6 +202,7 @@ pub fn run() {
             commands::write_binary_file,
             commands::print_webview,
             commands::copy_file,
+            convert::convert_file_to_markdown,
             storage_android::android_has_all_files_access,
             storage_android::android_request_all_files_access,
             storage_android::android_system_insets,

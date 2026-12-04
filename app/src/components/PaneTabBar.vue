@@ -4,6 +4,8 @@ import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { useTabsStore } from '../stores/tabs';
 import { useTilesStore } from '../stores/tiles';
 import { useSettingsStore } from '../stores/settings';
+import { useWorkspaceStore } from '../stores/workspace';
+import { useToastsStore } from '../stores/toasts';
 import { useFiles } from '../composables/useFiles';
 import { useI18n } from '../i18n';
 import type { SplitDirection } from '../types';
@@ -16,8 +18,11 @@ const props = defineProps<{
 const tabs = useTabsStore();
 const tiles = useTilesStore();
 const settings = useSettingsStore();
+const workspace = useWorkspaceStore();
+const toasts = useToastsStore();
 const files = useFiles();
-const { t: tr } = useI18n();
+const { t } = useI18n();
+const tr = t;
 
 function formatTabName(name: string): string {
   if (!name) return '';
@@ -119,7 +124,7 @@ watch(
 );
 
 watch(
-  () => tabs.tabs.map((t) => `${t.id}:${t.fileName}`).join('|'),
+  () => tabs.tabs.map((t) => `${t.id}:${t.fileName}:${t.pinned ? 1 : 0}`).join('|'),
   async () => {
     await nextTick();
     updateScrollIndicators();
@@ -130,13 +135,17 @@ watch(
 // ---- Context menu ----
 const ctxMenu = ref<{ x: number; y: number; tabId: string } | null>(null);
 
+function openContextMenuAt(clientX: number, clientY: number, tabId: string) {
+  const menuWidth = 196;
+  const menuHeight = 396;
+  const x = Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8));
+  const y = Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8));
+  ctxMenu.value = { x, y, tabId };
+}
+
 function onContextMenu(e: MouseEvent, tabId: string) {
   e.preventDefault();
-  const menuWidth = 180;
-  const menuHeight = 340;
-  const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
-  const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
-  ctxMenu.value = { x, y, tabId };
+  openContextMenuAt(e.clientX, e.clientY, tabId);
 }
 
 function closeCtxMenu() {
@@ -153,7 +162,7 @@ function closePane() {
   closeCtxMenu();
 }
 
-// Tab-level close operations relative to the tab the menu was opened on.
+// Tab-level operations relative to the tab the menu was opened on.
 const ctxFlags = computed(() => {
   if (!ctxMenu.value) return null;
   const list = tabs.tabs;
@@ -161,25 +170,82 @@ const ctxFlags = computed(() => {
   if (idx < 0) return null;
   const target = list[idx];
   return {
-    hasLeft: idx > 0,
-    hasRight: idx < list.length - 1,
-    hasOthers: list.length > 1,
-    hasSaved: list.some((x) => x.id !== ctxMenu.value!.tabId && x.content === x.savedContent),
-    hasAny: list.length > 0,
+    isPinned: !!target?.pinned,
+    hasLeft: list.slice(0, idx).some((x) => !x.pinned),
+    hasRight: list.slice(idx + 1).some((x) => !x.pinned),
+    hasOthers: list.some((x) => x.id !== ctxMenu.value!.tabId && !x.pinned),
+    hasSaved: list.some((x) => !x.pinned && x.content === x.savedContent),
+    hasAny: list.some((x) => !x.pinned),
+    hasRecentlyClosed: (tabs.recentlyClosedTabs?.length ?? 0) > 0,
     // Issue #64 — "Open Enclosing Folder" only meaningful when the tab
     // is backed by a real on-disk path. Untitled / unsaved buffers have
     // no path, so the menu item is rendered disabled.
     hasFilePath: !!target?.filePath,
+    isStarred: !!target?.filePath && workspace.isStarred(target.filePath),
   };
 });
 
-async function onTabAction(action: 'close' | 'closeLeft' | 'closeRight' | 'closeOthers' | 'closeSaved' | 'closeAll' | 'revealInFolder' | 'revealInFileTree') {
+async function onTabAction(
+  action:
+    | 'togglePin'
+    | 'toggleStar'
+    | 'forceClose'
+    | 'close'
+    | 'closeLeft'
+    | 'closeRight'
+    | 'closeOthers'
+    | 'closeSaved'
+    | 'closeAll'
+    | 'reopenClosed'
+    | 'revealInFolder'
+    | 'revealInFileTree',
+) {
   const m = ctxMenu.value;
   closeCtxMenu();
   if (!m) return;
+  if (action === 'reopenClosed') {
+    const reopened = tabs.reopenLastClosedTab();
+    if (reopened) {
+      tiles.setActiveTab(props.paneId, reopened.id);
+    }
+    return;
+  }
   const list = tabs.tabs;
   const idx = list.findIndex((t) => t.id === m.tabId);
   if (idx < 0) return;
+  if (action === 'togglePin') {
+    tabs.togglePinTab(m.tabId);
+    return;
+  }
+  if (action === 'toggleStar') {
+    const path = list[idx]?.filePath;
+    if (!path) {
+      toasts.info(t('explorer.starNeedSavedFile'));
+      return;
+    }
+    const added = workspace.toggleStar(path);
+    if (added) toasts.success(t('explorer.starredToast'));
+    else toasts.info(t('explorer.unstarredToast'));
+    return;
+  }
+  if (action === 'forceClose') {
+    const target = list[idx];
+    if (!target) return;
+    if (tabs.isDirty(target.id)) {
+      target.pinned = false;
+      const closed = await files.closeTabSafe(target.id);
+      if (!closed) {
+        const stillThere = tabs.tabs.find((x) => x.id === target.id);
+        if (stillThere) {
+          stillThere.pinned = true;
+          tabs.persist();
+        }
+      }
+    } else {
+      tabs.closeTab(target.id, { force: true });
+    }
+    return;
+  }
   if (action === 'revealInFolder') {
     const path = list[idx]?.filePath;
     if (!path) return;
@@ -202,21 +268,36 @@ async function onTabAction(action: 'close' | 'closeLeft' | 'closeRight' | 'close
     window.dispatchEvent(new CustomEvent('solomd:reveal-in-file-tree', { detail: { path } }));
     return;
   }
-  const ids = (() => {
+  if (action === 'closeSaved') {
+    tabs.closeSavedTabs();
+    return;
+  }
+  const targets = (() => {
     switch (action) {
-      case 'close':       return [m.tabId];
-      case 'closeLeft':   return list.slice(0, idx).map((x) => x.id);
-      case 'closeRight':  return list.slice(idx + 1).map((x) => x.id);
-      case 'closeOthers': return list.filter((x) => x.id !== m.tabId).map((x) => x.id);
-      case 'closeSaved':  return list.filter((x) => x.content === x.savedContent).map((x) => x.id);
-      case 'closeAll':    return list.map((x) => x.id);
+      case 'close':       return list[idx]?.pinned ? [] : [list[idx]];
+      case 'closeLeft':   return list.slice(0, idx).filter((x) => !x.pinned);
+      case 'closeRight':  return list.slice(idx + 1).filter((x) => !x.pinned);
+      case 'closeOthers': return list.filter((x) => x.id !== m.tabId && !x.pinned);
+      case 'closeAll':    return list.filter((x) => !x.pinned);
     }
     return [];
   })();
+  if (targets.length === 0) return;
+  const hasDirty = targets.some((x) => x.content !== x.savedContent);
+  if (!hasDirty) {
+    if (action === 'closeOthers') {
+      tabs.closeOtherTabs(m.tabId);
+      return;
+    }
+    if (action === 'closeRight') {
+      tabs.closeTabsToRight(m.tabId);
+      return;
+    }
+  }
   // C06 — batched confirmation (one "N documents unsaved" dialog for every
   // dirty tab) and cancel-stops-the-batch live in closeManySafe; the old
   // local loop prompted once per dirty tab and kept going past a cancel.
-  await files.closeManySafe(ids);
+  await files.closeManySafe(targets.map((x) => x.id));
 }
 
 // ---- Pointer-based drag: reorder within the bar + drag-to-split across panes
@@ -232,9 +313,18 @@ const TAB_REORDER_BUFFER_Y = 84; // px below pane top where dragging is treated 
 
 let pointerStart: { x: number; y: number; tabId: string } | null = null;
 let dragging = false;
-// Set briefly after a real drag so the trailing synthetic `click` doesn't
-// re-activate the tab the user just dropped.
+// Set briefly after a real drag or touch long-press so the trailing synthetic
+// `click` doesn't re-activate the tab or immediately close the context menu.
 let suppressClick = false;
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let ctxOpenedAt = 0;
+
+function clearLongPressTimer() {
+  if (longPressTimer) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
 
 const dragDropOverId = ref<string | null>(null);
 const dragDropAfter = ref<boolean>(false);
@@ -242,8 +332,24 @@ const dragDropAfter = ref<boolean>(false);
 function onTabPointerDown(e: PointerEvent, tabId: string) {
   // Left button only — middle closes the tab, right opens the context menu.
   if (e.button !== 0) return;
+  const targetEl = e.target as HTMLElement | null;
+  if (targetEl?.closest('.tab__close-btn, .tab__pin-btn')) return;
   pointerStart = { x: e.clientX, y: e.clientY, tabId };
   dragging = false;
+  clearLongPressTimer();
+  if (e.pointerType === 'touch') {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      if (!pointerStart || dragging) return;
+      suppressClick = true;
+      ctxOpenedAt = Date.now();
+      teardownPointer();
+      pointerStart = null;
+      openContextMenuAt(startX, startY, tabId);
+    }, 480);
+  }
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
   window.addEventListener('pointercancel', onPointerCancel);
@@ -302,16 +408,21 @@ function onPointerMove(e: PointerEvent) {
   if (!dragging) {
     const moved = Math.abs(e.clientX - pointerStart.x) + Math.abs(e.clientY - pointerStart.y);
     if (moved < DRAG_THRESHOLD) return;
+    clearLongPressTimer();
     dragging = true;
     tiles.beginTabDrag(pointerStart.tabId);
   }
   const splitTarget = paneSplitAt(e.clientX, e.clientY);
   tiles.setDragSplit(splitTarget);
 
-  // Visual drop insertion line for tab reordering (only when not splitting)
+  // Visual drop insertion line for tab reordering (only when not splitting
+  // and target lies in the same pinned/unpinned zone)
   if (dragging) {
     const overId = splitTarget ? null : tabIdAt(e.clientX, e.clientY);
-    if (overId && overId !== pointerStart.tabId) {
+    const dragTab = tabs.tabs.find((t) => t.id === pointerStart?.tabId);
+    const overTab = overId ? tabs.tabs.find((t) => t.id === overId) : null;
+    const sameZone = !!dragTab && !!overTab && Boolean(dragTab.pinned) === Boolean(overTab.pinned);
+    if (overId && overId !== pointerStart.tabId && sameZone) {
       dragDropOverId.value = overId;
       const overEl = tabsEl.value?.querySelector<HTMLElement>(`[data-tab-id="${overId}"]`);
       const rect = overEl?.getBoundingClientRect();
@@ -323,6 +434,7 @@ function onPointerMove(e: PointerEvent) {
 }
 
 function teardownPointer() {
+  clearLongPressTimer();
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
   window.removeEventListener('pointercancel', onPointerCancel);
@@ -383,7 +495,8 @@ function onTabClick(tabId: string, e: MouseEvent) {
 // horizontal scroll; honor native horizontal deltas (deltaX) as-is.
 function onTabsWheel(e: WheelEvent) {
   const el = tabsEl.value;
-  if (!el) return;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  e.preventDefault();
   const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
   el.scrollLeft += delta;
   updateScrollIndicators();
@@ -422,13 +535,18 @@ function onMiddleUp() {
   window.removeEventListener('mouseup', onMiddleUp);
   const start = middleStart;
   middleStart = null;
-  // No real motion → treat as a click and close the tab (#89 behavior).
-  if (!middleDragging && start) files.closeTabSafe(start.tabId);
+  // No real motion → treat as a click and close the tab (#89 behavior),
+  // while respecting pinned tab protection.
+  if (!middleDragging && start) {
+    const target = tabs.tabs.find((t) => t.id === start.tabId);
+    if (target && !target.pinned) files.closeTabSafe(start.tabId);
+  }
   middleDragging = false;
 }
 
 // Close context menu on click outside
 function onDocClick() {
+  if (Date.now() - ctxOpenedAt < 250) return;
   if (ctxMenu.value) closeCtxMenu();
 }
 
@@ -465,6 +583,7 @@ onBeforeUnmount(() => {
       'pane-tabbar--scroll-left': canScrollLeft,
       'pane-tabbar--scroll-right': canScrollRight,
     }"
+    @wheel="onTabsWheel"
     @dblclick.self="files.newFile"
   >
     <div
@@ -472,7 +591,6 @@ onBeforeUnmount(() => {
       :class="{ 'is-pill-ready': pillReady }"
       ref="tabsEl"
       @scroll="updateScrollIndicators"
-      @wheel.prevent="onTabsWheel"
       @dblclick.self="files.newFile"
     >
       <div
@@ -489,6 +607,7 @@ onBeforeUnmount(() => {
         :class="{
           'tab--active': t.id === activeTabId,
           'tab--dirty': tabs.isDirty(t.id),
+          'tab--pinned': !!t.pinned,
           'tab--dragging': tiles.dragTabId === t.id,
           'tab--drop-before': dragDropOverId === t.id && !dragDropAfter,
           'tab--drop-after': dragDropOverId === t.id && dragDropAfter,
@@ -497,18 +616,32 @@ onBeforeUnmount(() => {
         @pointerdown="onTabPointerDown($event, t.id)"
         @mousedown.middle="onMiddlePointerDown($event, t.id)"
         @contextmenu="onContextMenu($event, t.id)"
-        :title="(t.filePath || t.fileName) + (tabs.isDirty(t.id) ? ` (${tr('tabMenu.unsaved')})` : '')"
+        :title="(t.pinned ? `[${tr('tabs.pinnedBadge')}] ` : '') + (t.filePath || t.fileName) + (tabs.isDirty(t.id) ? ` (${tr('tabMenu.unsaved')})` : '')"
       >
         <span class="tab__ripple-layer" aria-hidden="true" />
+        <button
+          v-if="t.pinned"
+          type="button"
+          class="tab__pin-btn"
+          @click.stop="tabs.togglePinTab(t.id)"
+          :title="tr('tabs.unpin')"
+          :aria-label="tr('tabs.unpin')"
+        >
+          <svg class="tab__pin-glyph" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9.8 2.4l3.8 3.8-1.4 1.4-1.3-.3-2.5 2.5.4 2.1-1.1 1.1-2.3-2.3-2.8 2.8-.6-.6 2.8-2.8-2.3-2.3 1.1-1.1 2.1.4 2.5-2.5-.3-1.3z" />
+          </svg>
+        </button>
         <span class="tab__name">{{ formatTabName(t.fileName) }}</span>
-        
-        <div class="tab__action">
+
+        <div v-if="!t.pinned || tabs.isDirty(t.id)" class="tab__action">
           <span v-if="tabs.isDirty(t.id)" class="tab__dirty-dot" aria-hidden="true" />
           <button
+            v-if="!t.pinned"
+            type="button"
             class="tab__close-btn"
             @click.stop="files.closeTabSafe(t.id)"
             :title="tr('tabMenu.closeTab') + ' (Ctrl+W)'"
-            aria-label="Close tab"
+            :aria-label="tr('tabMenu.closeTab')"
           >
             <svg viewBox="0 0 16 16" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
               <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
@@ -520,10 +653,11 @@ onBeforeUnmount(() => {
 
     <!-- New Tab button pinned right next to scrollable tabs -->
     <button
+      type="button"
       class="tabbar__new"
       @click="files.newFile"
-      :title="tr('tabMenu.newTab') + ' (Ctrl+N)'"
-      aria-label="New tab"
+      :title="tr('mobileUi.newNote')"
+      :aria-label="tr('mobileUi.newNote')"
     >
       <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
         <path d="M8 3.5v9M3.5 8h9" />
@@ -553,26 +687,78 @@ onBeforeUnmount(() => {
           :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
           @click.stop
         >
-          <button class="ctx-item" @click="onTabAction('close')">
+          <button class="ctx-item" @click="onTabAction('togglePin')">
+            <span class="ctx-item__label">
+              <svg class="ctx-item__icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.8 2.4l3.8 3.8-1.4 1.4-1.3-.3-2.5 2.5.4 2.1-1.1 1.1-2.3-2.3-2.8 2.8-.6-.6 2.8-2.8-2.3-2.3 1.1-1.1 2.1.4 2.5-2.5-.3-1.3z" />
+              </svg>
+              <span>{{ ctxFlags?.isPinned ? tr('tabs.unpin') : tr('tabs.pin') }}</span>
+            </span>
+          </button>
+          <button
+            v-if="ctxFlags?.hasFilePath"
+            class="ctx-item"
+            @click="onTabAction('toggleStar')"
+          >
+            <span class="ctx-item__label">
+              <svg
+                class="ctx-item__icon"
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                :fill="ctxFlags?.isStarred ? 'currentColor' : 'none'"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M8 2.1l1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.04l-3.5 1.84.67-3.9-2.84-2.76 3.92-.57L8 2.1z" />
+              </svg>
+              <span>{{ ctxFlags?.isStarred ? tr('explorer.unstar') : tr('explorer.star') }}</span>
+            </span>
+          </button>
+          <button
+            v-if="!ctxFlags?.isPinned"
+            class="ctx-item"
+            @click="onTabAction('close')"
+          >
             <span>{{ tr('tabMenu.close') }}</span>
             <span class="ctx-shortcut">Ctrl+W</span>
           </button>
+          <button
+            v-else
+            class="ctx-item ctx-item--danger"
+            @click="onTabAction('forceClose')"
+          >
+            <span>{{ tr('tabs.forceClose') }}</span>
+          </button>
           <div class="ctx-sep" />
+          <button class="ctx-item" :disabled="!ctxFlags?.hasOthers" @click="onTabAction('closeOthers')">
+            <span>{{ tr('tabs.closeOthers') }}</span>
+          </button>
+          <button class="ctx-item" :disabled="!ctxFlags?.hasRight"  @click="onTabAction('closeRight')">
+            <span>{{ tr('tabs.closeRight') }}</span>
+          </button>
           <button class="ctx-item" :disabled="!ctxFlags?.hasLeft"   @click="onTabAction('closeLeft')">
             <span>{{ tr('tabMenu.closeLeft') }}</span>
           </button>
-          <button class="ctx-item" :disabled="!ctxFlags?.hasRight"  @click="onTabAction('closeRight')">
-            <span>{{ tr('tabMenu.closeRight') }}</span>
-          </button>
-          <button class="ctx-item" :disabled="!ctxFlags?.hasOthers" @click="onTabAction('closeOthers')">
-            <span>{{ tr('tabMenu.closeOthers') }}</span>
-          </button>
           <div class="ctx-sep" />
           <button class="ctx-item" :disabled="!ctxFlags?.hasSaved" @click="onTabAction('closeSaved')">
-            <span>{{ tr('tabMenu.closeSaved') }}</span>
+            <span>{{ tr('tabs.closeSaved') }}</span>
           </button>
           <button class="ctx-item" :disabled="!ctxFlags?.hasAny"   @click="onTabAction('closeAll')">
             <span>{{ tr('tabMenu.closeAll') }}</span>
+          </button>
+          <div class="ctx-sep" />
+          <button
+            class="ctx-item"
+            :class="{ 'ctx-item--accent': ctxFlags?.hasRecentlyClosed }"
+            :disabled="!ctxFlags?.hasRecentlyClosed"
+            @click="onTabAction('reopenClosed')"
+          >
+            <span>{{ tr('tabs.reopenClosed') }}</span>
+            <span class="ctx-shortcut">Ctrl+Shift+T</span>
           </button>
           <div class="ctx-sep" />
           <button class="ctx-item" :disabled="!ctxFlags?.hasFilePath" @click="onTabAction('revealInFolder')">
@@ -675,8 +861,19 @@ onBeforeUnmount(() => {
 :root[data-theme='night'] .tab-jelly-pill,
 :root[data-theme='catppuccin-mocha'] .tab-jelly-pill,
 :root[data-theme='forest'] .tab-jelly-pill,
-:root[data-theme='dracula'] .tab-jelly-pill {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 1px rgba(255, 255, 255, 0.08);
+:root[data-theme='dracula'] .tab-jelly-pill,
+:root[data-theme='nord'] .tab-jelly-pill,
+:root[data-theme='solarized-dark'] .tab-jelly-pill,
+:root[data-theme='monokai'] .tab-jelly-pill,
+:root[data-theme='one-dark'] .tab-jelly-pill,
+:root[data-theme='tokyo-night'] .tab-jelly-pill,
+:root[data-theme='gruvbox-dark'] .tab-jelly-pill,
+:root[data-theme='rose-pine'] .tab-jelly-pill,
+:root[data-theme='everforest-dark'] .tab-jelly-pill,
+:root[data-theme='kanagawa'] .tab-jelly-pill,
+:root[data-theme='frost-blue'] .tab-jelly-pill,
+:root[data-theme='pure-black-oled'] .tab-jelly-pill {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.08)), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 .tab-jelly-pill.has-transition {
   transition:
@@ -771,6 +968,51 @@ onBeforeUnmount(() => {
   color: var(--accent);
   font-weight: 600;
   box-shadow: none;
+}
+
+/* Pinned tab: compact capsule pill with subtle accent tint and pin glyph */
+.tab--pinned {
+  min-width: 56px;
+  max-width: 148px;
+  padding: 0 8px 0 6px;
+  gap: 4px;
+}
+.tab--pinned:not(.tab--active) {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text);
+}
+.tab--pinned:not(.tab--active):hover {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.tab__pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+.tab__pin-btn:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  transform: scale(1.1) rotate(-14deg);
+}
+.tab__pin-glyph {
+  font-size: 11px;
+  line-height: 1;
+  display: inline-block;
+}
+/* Keep dirty dot visible even on hover for pinned tabs since there is no close button */
+.tab--pinned.tab--dirty:hover .tab__dirty-dot {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .tab__ripple-layer {
@@ -944,29 +1186,34 @@ onBeforeUnmount(() => {
 .ctx-menu {
   position: fixed;
   z-index: var(--z-pop);
-  background: var(--glass-popover, var(--bg-elev));
-  border: 1px solid var(--glass-border, var(--border));
-  border-radius: 10px;
-  padding: 5px;
-  min-width: 175px;
-  box-shadow: var(--glass-shadow-pop, 0 4px 20px rgba(0, 0, 0, 0.14)), var(--glass-highlight);
-  backdrop-filter: blur(22px) saturate(175%);
-  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  background: color-mix(in srgb, var(--bg-elev) 96%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  min-width: 184px;
+  width: 196px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.06);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
 }
 .ctx-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 6px 10px;
+  height: 26px;
+  min-height: 26px;
+  padding: 3px 8px;
   text-align: left;
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 1.25;
   color: var(--text);
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: 5px;
+  box-sizing: border-box;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background 0.1s ease, color 0.1s ease;
 }
 .ctx-item:hover:not(:disabled) {
   background: var(--accent-soft, var(--bg-hover));
@@ -979,17 +1226,44 @@ onBeforeUnmount(() => {
 .ctx-shortcut {
   font-size: 11px;
   color: var(--text-faint);
-  margin-left: 12px;
+  margin-left: 10px;
+  flex-shrink: 0;
 }
 .ctx-item--danger:hover:not(:disabled) {
   color: #ef4444;
   background: rgba(239, 68, 68, 0.1);
 }
+.ctx-item__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-item__icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+.ctx-item:hover:not(:disabled) .ctx-item__icon {
+  color: currentColor;
+  opacity: 1;
+}
+.ctx-item--accent {
+  color: var(--accent);
+  font-weight: 500;
+}
+.ctx-item--accent .ctx-shortcut {
+  color: var(--accent);
+  opacity: 0.78;
+}
 .ctx-sep {
   height: 1px;
-  margin: 4px 6px;
-  background: var(--glass-border, var(--border));
-  opacity: 0.7;
+  margin: 3px 4px;
+  background: var(--border);
+  opacity: 0.75;
 }
 
 /* Context menu animation */
@@ -1003,36 +1277,203 @@ onBeforeUnmount(() => {
   transform: scale(0.95) translateY(-4px);
 }
 
-/* Mobile touch ergonomics (<640px) */
+/* Mobile & touch ergonomics (<640px, coarse pointer, or narrow-viewport) */
 @media (max-width: 640px) {
   .pane-tabbar {
-    height: 38px;
-    padding: 0 4px;
+    height: 40px;
+    padding: 0 6px;
+  }
+  .tabs {
+    height: 34px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tab-jelly-pill {
+    height: 30px;
   }
   .tab {
-    height: 32px;
+    height: 30px;
     font-size: 13px;
     padding: 0 6px 0 10px;
     gap: 6px;
-    max-width: 160px;
+    max-width: 168px;
   }
-  .tab__action {
+  .tab:not(.tab--active) {
+    padding: 0 10px;
+  }
+  .tab--pinned {
+    min-width: 54px;
+    max-width: 136px;
+    padding: 0 8px 0 6px;
+    gap: 4px;
+  }
+  .tab--pinned:not(.tab--active) {
+    padding: 0 8px 0 6px;
+  }
+  .tab--pinned .tab__pin-btn {
+    width: 20px;
+    height: 20px;
+  }
+  .tab--pinned.tab--active .tab__action {
+    width: 12px;
+    height: 16px;
+  }
+  .tab--pinned.tab--active.tab--dirty .tab__dirty-dot {
+    position: static;
+    width: 6px;
+    height: 6px;
+  }
+  .tab:not(.tab--active) .tab__close-btn {
+    display: none;
+    pointer-events: none;
+  }
+  .tab:not(.tab--active):not(.tab--dirty) .tab__action {
+    display: none;
+  }
+  .tab--dirty:not(.tab--active) .tab__action {
+    width: 10px;
+    height: 16px;
+  }
+  .tab--active .tab__action {
     width: 24px;
     height: 24px;
     margin-left: 2px;
   }
-  .tab__close-btn {
+  .tab--active .tab__close-btn,
+  .tab--active.tab--dirty:not(:hover) .tab__close-btn {
+    display: flex;
     width: 24px;
     height: 24px;
-    opacity: 0.85;
+    opacity: 0.9;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  .tab--active.tab--dirty .tab__dirty-dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 5px;
+    height: 5px;
+    opacity: 0.95;
   }
   .tab__close-btn svg {
     width: 11px;
     height: 11px;
   }
   .tabbar__new {
-    width: 28px;
-    height: 28px;
+    min-width: 30px;
+    min-height: 28px;
+    width: 32px;
+    height: 30px;
+    margin-left: auto;
+    position: relative;
+    z-index: 5;
   }
+}
+
+@media (pointer: coarse) {
+  .tab--active .tab__close-btn,
+  .tab--active.tab--dirty:not(:hover) .tab__close-btn {
+    opacity: 0.9;
+    transform: scale(1);
+    pointer-events: auto;
+  }
+  .tab--active.tab--dirty .tab__dirty-dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 5px;
+    height: 5px;
+    opacity: 0.95;
+  }
+}
+</style>
+
+<style>
+:root.narrow-viewport .pane-tabbar {
+  height: 40px;
+  padding: 0 6px;
+}
+:root.narrow-viewport .pane-tabbar .tabs {
+  height: 34px;
+  -webkit-overflow-scrolling: touch;
+}
+:root.narrow-viewport .pane-tabbar .tab-jelly-pill {
+  height: 30px;
+}
+:root.narrow-viewport .pane-tabbar .tab {
+  height: 30px;
+  font-size: 13px;
+  padding: 0 6px 0 10px;
+  gap: 6px;
+  max-width: 168px;
+}
+:root.narrow-viewport .pane-tabbar .tab:not(.tab--active) {
+  padding: 0 10px;
+}
+:root.narrow-viewport .pane-tabbar .tab--pinned,
+:root.narrow-viewport .pane-tabbar .tab--pinned:not(.tab--active) {
+  min-width: 54px;
+  max-width: 136px;
+  padding: 0 8px 0 6px;
+  gap: 4px;
+}
+:root.narrow-viewport .pane-tabbar .tab--pinned .tab__pin-btn {
+  width: 20px;
+  height: 20px;
+}
+:root.narrow-viewport .pane-tabbar .tab--pinned.tab--active .tab__action {
+  width: 12px;
+  height: 16px;
+}
+:root.narrow-viewport .pane-tabbar .tab--pinned.tab--active.tab--dirty .tab__dirty-dot {
+  position: static;
+  width: 6px;
+  height: 6px;
+}
+:root.narrow-viewport .pane-tabbar .tab:not(.tab--active) .tab__close-btn {
+  display: none;
+  pointer-events: none;
+}
+:root.narrow-viewport .pane-tabbar .tab:not(.tab--active):not(.tab--dirty) .tab__action {
+  display: none;
+}
+:root.narrow-viewport .pane-tabbar .tab--dirty:not(.tab--active) .tab__action {
+  width: 10px;
+  height: 16px;
+}
+:root.narrow-viewport .pane-tabbar .tab--active .tab__action {
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+}
+:root.narrow-viewport .pane-tabbar .tab--active .tab__close-btn,
+:root.narrow-viewport .pane-tabbar .tab--active.tab--dirty:not(:hover) .tab__close-btn {
+  display: flex;
+  width: 24px;
+  height: 24px;
+  opacity: 0.9;
+  transform: scale(1);
+  pointer-events: auto;
+}
+:root.narrow-viewport .pane-tabbar .tab--active.tab--dirty .tab__dirty-dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 5px;
+  height: 5px;
+  opacity: 0.95;
+}
+:root.narrow-viewport .pane-tabbar .tab__close-btn svg {
+  width: 11px;
+  height: 11px;
+}
+:root.narrow-viewport .pane-tabbar .tabbar__new {
+  min-width: 30px;
+  min-height: 28px;
+  width: 32px;
+  height: 30px;
+  margin-left: auto;
+  position: relative;
+  z-index: 5;
 }
 </style>

@@ -321,10 +321,12 @@ export const useTabsStore = defineStore('tabs', {
         ws.markSaved(filePath, ws.sessionForPath(filePath)?.current ?? 0);
       } catch {}
     },
-    closeTab(id: string) {
+    closeTab(id: string, opts?: { force?: boolean }) {
       const idx = this.tabs.findIndex((t) => t.id === id);
       if (idx === -1) return;
       const closed = this.tabs[idx];
+      // Pinned tabs are protected against accidental closure unless force is set.
+      if (closed?.pinned && !opts?.force) return;
       evictTabEditorState(id);
       if (closed) {
         if (!this.recentlyClosedTabs) this.recentlyClosedTabs = [];
@@ -350,6 +352,107 @@ export const useTabsStore = defineStore('tabs', {
       } catch {}
       if (this.tabs.length === 0) this.newTab();
     },
+    togglePinTab(id: string): boolean {
+      const idx = this.tabs.findIndex((t) => t.id === id);
+      if (idx === -1) return false;
+      const [tab] = this.tabs.splice(idx, 1);
+      tab.pinned = !tab.pinned;
+      // Keep all pinned tabs in a contiguous zone at the left of the tab strip.
+      // Pinning moves the tab to the end of the pinned zone; unpinning moves it
+      // right after the last remaining pinned tab.
+      let pinnedEnd = 0;
+      while (pinnedEnd < this.tabs.length && this.tabs[pinnedEnd].pinned) {
+        pinnedEnd++;
+      }
+      this.tabs.splice(pinnedEnd, 0, tab);
+      this.persist();
+      return !!tab.pinned;
+    },
+    closeOtherTabs(keepId: string) {
+      const keepIdx = this.tabs.findIndex((t) => t.id === keepId);
+      if (keepIdx === -1) return;
+      const toClose = this.tabs.filter((t) => t.id !== keepId && !t.pinned);
+      if (toClose.length === 0) return;
+      if (!this.recentlyClosedTabs) this.recentlyClosedTabs = [];
+      const closeIds = new Set(toClose.map((t) => t.id));
+      for (const closed of toClose) {
+        evictTabEditorState(closed.id);
+        this.recentlyClosedTabs.push({ ...closed });
+        if (this.recentlyClosedTabs.length > 20) this.recentlyClosedTabs.shift();
+        try {
+          const tiles = useTilesStore();
+          tiles.removePaneReferences(closed.id);
+        } catch {}
+        try {
+          const ws = useWritingSessionStore();
+          const key = closed.filePath || closed.id;
+          if (key) ws.closePath(key);
+        } catch {}
+      }
+      this.tabs = this.tabs.filter((t) => !closeIds.has(t.id));
+      if (closeIds.has(this.activeId)) {
+        this.activeId = this.tabs.some((t) => t.id === keepId) ? keepId : this.tabs[0]?.id ?? '';
+        this.activeEditorSelection = null;
+      }
+      if (this.tabs.length === 0) this.newTab();
+      this.persist();
+    },
+    closeTabsToRight(id: string) {
+      const idx = this.tabs.findIndex((t) => t.id === id);
+      if (idx === -1) return;
+      const toClose = this.tabs.slice(idx + 1).filter((t) => !t.pinned);
+      if (toClose.length === 0) return;
+      if (!this.recentlyClosedTabs) this.recentlyClosedTabs = [];
+      const closeIds = new Set(toClose.map((t) => t.id));
+      for (const closed of toClose) {
+        evictTabEditorState(closed.id);
+        this.recentlyClosedTabs.push({ ...closed });
+        if (this.recentlyClosedTabs.length > 20) this.recentlyClosedTabs.shift();
+        try {
+          const tiles = useTilesStore();
+          tiles.removePaneReferences(closed.id);
+        } catch {}
+        try {
+          const ws = useWritingSessionStore();
+          const key = closed.filePath || closed.id;
+          if (key) ws.closePath(key);
+        } catch {}
+      }
+      this.tabs = this.tabs.filter((t) => !closeIds.has(t.id));
+      if (closeIds.has(this.activeId)) {
+        this.activeId = this.tabs.some((t) => t.id === id) ? id : this.tabs[this.tabs.length - 1]?.id ?? '';
+        this.activeEditorSelection = null;
+      }
+      if (this.tabs.length === 0) this.newTab();
+      this.persist();
+    },
+    closeSavedTabs() {
+      const toClose = this.tabs.filter((t) => !isDirty(t) && !t.pinned);
+      if (toClose.length === 0) return;
+      if (!this.recentlyClosedTabs) this.recentlyClosedTabs = [];
+      const closeIds = new Set(toClose.map((t) => t.id));
+      for (const closed of toClose) {
+        evictTabEditorState(closed.id);
+        this.recentlyClosedTabs.push({ ...closed });
+        if (this.recentlyClosedTabs.length > 20) this.recentlyClosedTabs.shift();
+        try {
+          const tiles = useTilesStore();
+          tiles.removePaneReferences(closed.id);
+        } catch {}
+        try {
+          const ws = useWritingSessionStore();
+          const key = closed.filePath || closed.id;
+          if (key) ws.closePath(key);
+        } catch {}
+      }
+      this.tabs = this.tabs.filter((t) => !closeIds.has(t.id));
+      if (closeIds.has(this.activeId)) {
+        this.activeId = this.tabs[0]?.id ?? '';
+        this.activeEditorSelection = null;
+      }
+      if (this.tabs.length === 0) this.newTab();
+      this.persist();
+    },
     reopenLastClosedTab(): Tab | null {
       if (!this.recentlyClosedTabs || this.recentlyClosedTabs.length === 0) return null;
       const last = this.recentlyClosedTabs.pop();
@@ -362,9 +465,18 @@ export const useTabsStore = defineStore('tabs', {
         }
         return existing;
       }
-      this.tabs.push(last);
+      if (last.pinned) {
+        let pinnedEnd = 0;
+        while (pinnedEnd < this.tabs.length && this.tabs[pinnedEnd].pinned) {
+          pinnedEnd++;
+        }
+        this.tabs.splice(pinnedEnd, 0, last);
+      } else {
+        this.tabs.push(last);
+      }
       this.activeId = last.id;
       this.activeEditorSelection = null;
+      this.persist();
       return last;
     },
     activate(id: string) {
@@ -382,8 +494,10 @@ export const useTabsStore = defineStore('tabs', {
     /** #86 — move tab `tabId` to `intendedIndex` (the position in the list
      *  where the user wants it dropped). Handles the shift caused by removing
      *  the source: dragging right (fromIdx < intended) decrements the target
-     *  by one after the splice. No-op when the tab is dropped onto itself or
-     *  doesn't exist. */
+     *  by one after the splice. Respects the pinned zone boundary so pinned
+     *  tabs stay within the left pinned zone and unpinned tabs never cross
+     *  to the left of pinned tabs. No-op when the tab is dropped onto itself
+     *  or doesn't exist. */
     reorder(tabId: string, intendedIndex: number) {
       const fromIdx = this.tabs.findIndex((t) => t.id === tabId);
       if (fromIdx < 0) return;
@@ -393,9 +507,16 @@ export const useTabsStore = defineStore('tabs', {
       // intendedIndex - 1.
       const adjusted = fromIdx < intendedIndex ? intendedIndex - 1 : intendedIndex;
       const [moved] = this.tabs.splice(fromIdx, 1);
-      const target = Math.max(0, Math.min(adjusted, this.tabs.length));
+      let pinnedCount = 0;
+      while (pinnedCount < this.tabs.length && this.tabs[pinnedCount].pinned) {
+        pinnedCount++;
+      }
+      const minTarget = moved.pinned ? 0 : pinnedCount;
+      const maxTarget = moved.pinned ? pinnedCount : this.tabs.length;
+      const target = Math.max(minTarget, Math.min(adjusted, maxTarget));
       if (target === fromIdx) { this.tabs.splice(fromIdx, 0, moved); return; }
       this.tabs.splice(target, 0, moved);
+      this.persist();
     },
     toggleOutline(id: string) {
       const t = this.tabs.find((x) => x.id === id);
@@ -481,15 +602,19 @@ export const useTabsStore = defineStore('tabs', {
       // Carried tabs win (they hold the live, possibly-unsaved content).
       carried.forEach(push);
       restored.tabs.forEach(push);
-      const removed = this.tabs.filter((t) => !merged.some((m) => m.id === t.id));
-      this.tabs = merged;
+      const orderedMerged = [
+        ...merged.filter((t) => t.pinned),
+        ...merged.filter((t) => !t.pinned),
+      ];
+      const removed = this.tabs.filter((t) => !orderedMerged.some((m) => m.id === t.id));
+      this.tabs = orderedMerged;
       // Pick an active tab: prefer the restored bucket's active, else keep
       // the current one if it survived, else the first tab.
-      const ids = new Set(merged.map((t) => t.id));
+      const ids = new Set(orderedMerged.map((t) => t.id));
       if (restored.activeId && ids.has(restored.activeId)) {
         this.activeId = restored.activeId;
       } else if (!ids.has(this.activeId)) {
-        this.activeId = merged[0]?.id ?? '';
+        this.activeId = orderedMerged[0]?.id ?? '';
       }
       // Drop split-pane references to tabs that are no longer open, then
       // make sure at least one tab exists.

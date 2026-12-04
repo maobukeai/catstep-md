@@ -416,6 +416,9 @@ pub struct InstalledTheme {
 
 fn parse_hex_luminance(s: &str) -> Option<f32> {
     let s = s.trim().trim_start_matches('#');
+    if !s.is_ascii() {
+        return None;
+    }
     if s.len() >= 6 {
         let r = u8::from_str_radix(&s[0..2], 16).ok()?;
         let g = u8::from_str_radix(&s[2..4], 16).ok()?;
@@ -452,17 +455,24 @@ fn extract_css_var_val(text: &str, names: &[&str]) -> Option<String> {
 }
 
 fn resolve_css_var_recursively(text: &str, raw_val: &str) -> String {
-    let trimmed = raw_val.trim();
-    if let Some(inner) = trimmed.strip_prefix("var(--") {
-        if let Some(close_idx) = inner.find(')') {
-            let var_name_full = &inner[..close_idx];
-            let var_name = var_name_full.split(',').next().unwrap_or("").trim();
-            if let Some(resolved) = extract_css_var_val(text, &[var_name]) {
-                return resolve_css_var_recursively(text, &resolved);
+    const MAX_VAR_DEPTH: usize = 16;
+    fn inner_resolve(text: &str, raw_val: &str, depth: usize) -> String {
+        let trimmed = raw_val.trim();
+        if depth >= MAX_VAR_DEPTH {
+            return trimmed.to_string();
+        }
+        if let Some(inner) = trimmed.strip_prefix("var(--") {
+            if let Some(close_idx) = inner.find(')') {
+                let var_name_full = &inner[..close_idx];
+                let var_name = var_name_full.split(',').next().unwrap_or("").trim();
+                if let Some(resolved) = extract_css_var_val(text, &[var_name]) {
+                    return inner_resolve(text, &resolved, depth + 1);
+                }
             }
         }
+        trimmed.to_string()
     }
-    trimmed.to_string()
+    inner_resolve(text, raw_val, 0)
 }
 
 pub fn prettify_word(w: &str) -> String {
@@ -1262,8 +1272,10 @@ pub async fn theme_sniff_github_repo(repo_or_url: String) -> Result<Vec<Discover
     }
 
     if let Some(html) = releases_html_opt {
-        let tag_prefix = format!("/{}/{}/releases/tag/", owner.to_lowercase(), repo.to_lowercase());
-        let html_lower = html.to_lowercase();
+        let tag_prefix = format!("/{}/{}/releases/tag/", owner.to_ascii_lowercase(), repo.to_ascii_lowercase());
+        // Use to_ascii_lowercase (1:1 byte-length preserving) so byte offsets
+        // found in `html_lower` are guaranteed valid char boundaries in `html`.
+        let html_lower = html.to_ascii_lowercase();
         let mut latest_tag_opt = None;
 
         if let Some(pos) = html_lower.find(&tag_prefix) {
@@ -1293,8 +1305,8 @@ pub async fn theme_sniff_github_repo(repo_or_url: String) -> Result<Vec<Discover
             }
 
             if let Some(exp_html) = exp_html_opt {
-                                let zip_prefix = format!("/{}/{}/releases/download/{tag}/", owner.to_lowercase(), repo.to_lowercase());
-                                let exp_lower = exp_html.to_lowercase();
+                                let zip_prefix = format!("/{}/{}/releases/download/{}/", owner.to_ascii_lowercase(), repo.to_ascii_lowercase(), tag.to_ascii_lowercase());
+                                let exp_lower = exp_html.to_ascii_lowercase();
                                 let mut zip_urls = Vec::new();
                                 let mut cursor = 0;
 
@@ -1499,6 +1511,18 @@ mod tests {
 
         let accent = extract_css_var_val(css, &["drake-accent"]).unwrap();
         assert_eq!(accent, "#3473b0");
+    }
+
+    #[test]
+    fn test_cyclic_css_vars_and_non_ascii_hex_do_not_panic() {
+        use super::{parse_hex_luminance, resolve_css_var_recursively};
+
+        let cyclic = ":root { --a: var(--b); --b: var(--a); --self: var(--self); }";
+        let _ = resolve_css_var_recursively(cyclic, "var(--a)");
+        let _ = resolve_css_var_recursively(cyclic, "var(--self)");
+
+        assert_eq!(parse_hex_luminance("白色背景"), None);
+        assert_eq!(parse_hex_luminance("#透明色"), None);
     }
 }
 

@@ -12,7 +12,7 @@
  * - Delete Table
  * - Close Floating Bar
  */
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from '../i18n';
 import type { TableAlign } from '../lib/markdown-table';
 
@@ -39,15 +39,42 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+const viewportW = ref(typeof window !== 'undefined' ? window.innerWidth : 1024);
+const viewportH = ref(typeof window !== 'undefined' ? window.innerHeight : 768);
+
+function syncViewport() {
+  if (typeof window === 'undefined') return;
+  viewportW.value = window.visualViewport?.width ?? window.innerWidth;
+  viewportH.value = window.visualViewport?.height ?? window.innerHeight;
+}
+
+onMounted(() => {
+  syncViewport();
+  window.addEventListener('resize', syncViewport, { passive: true });
+  window.addEventListener('orientationchange', syncViewport, { passive: true });
+  window.visualViewport?.addEventListener('resize', syncViewport, { passive: true });
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncViewport);
+  window.removeEventListener('orientationchange', syncViewport);
+  window.visualViewport?.removeEventListener('resize', syncViewport);
+});
+
 const style = computed(() => {
-  // Clamp within viewport safely even on narrow mobile screens
-  const toolbarWidth = Math.min(440, window.innerWidth - 24);
-  const maxLeft = Math.max(12, window.innerWidth - toolbarWidth - 12);
+  const vw = Math.max(240, viewportW.value);
+  const vh = Math.max(200, viewportH.value);
+  const maxWidth = Math.max(120, vw - 24);
+  const toolbarWidth = Math.min(440, maxWidth);
+  const maxLeft = Math.max(12, vw - toolbarWidth - 12);
   const clampedLeft = Math.max(12, Math.min(maxLeft, props.left));
-  const clampedTop = Math.max(8, Math.min(window.innerHeight - 52, props.top));
+  const minTop = 52;
+  const maxTop = Math.max(minTop, vh - 56);
+  const clampedTop = Math.max(minTop, Math.min(maxTop, props.top));
   return {
     top: `${clampedTop}px`,
     left: `${clampedLeft}px`,
+    maxWidth: `${maxWidth}px`,
   };
 });
 </script>
@@ -56,12 +83,12 @@ const style = computed(() => {
   <div class="inplace-tbl-toolbar" :style="style" @mousedown.prevent @click.stop>
     <!-- Row Actions Group -->
     <div class="btn-group">
-      <span class="group-label" :title="t('tableEditor.row') || '行'">{{ t('tableEditor.row') || '行' }}</span>
+      <span class="group-label" :title="t('tableEditor.row')">{{ t('tableEditor.row') }}</span>
       <button
         type="button"
         class="tbl-tool-btn"
-        :title="t('tableEditor.rowAbove') || '在上方插入行'"
-        :aria-label="t('tableEditor.rowAbove') || '在上方插入行'"
+        :title="t('tableEditor.rowAbove')"
+        :aria-label="t('tableEditor.rowAbove')"
         @click="emit('action', 'insertRowAbove')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -74,8 +101,8 @@ const style = computed(() => {
       <button
         type="button"
         class="tbl-tool-btn"
-        :title="t('tableEditor.rowBelow') || '在下方插入行'"
-        :aria-label="t('tableEditor.rowBelow') || '在下方插入行'"
+        :title="t('tableEditor.rowBelow')"
+        :aria-label="t('tableEditor.rowBelow')"
         @click="emit('action', 'insertRowBelow')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -89,8 +116,8 @@ const style = computed(() => {
         type="button"
         class="tbl-tool-btn tbl-tool-btn--danger"
         :disabled="!canDeleteRow"
-        :title="t('tableEditor.rowDelete') || '删除当前行'"
-        :aria-label="t('tableEditor.rowDelete') || '删除当前行'"
+        :title="t('tableEditor.rowDelete')"
+        :aria-label="t('tableEditor.rowDelete')"
         @click="emit('action', 'deleteRow')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -105,12 +132,12 @@ const style = computed(() => {
 
     <!-- Column Actions Group -->
     <div class="btn-group">
-      <span class="group-label" :title="t('tableEditor.column') || '列'">{{ t('tableEditor.column') || '列' }}</span>
+      <span class="group-label" :title="t('tableEditor.column')">{{ t('tableEditor.column') }}</span>
       <button
         type="button"
         class="tbl-tool-btn"
-        :title="t('tableEditor.colLeft') || '在左侧插入列'"
-        :aria-label="t('tableEditor.colLeft') || '在左侧插入列'"
+        :title="t('tableEditor.colLeft')"
+        :aria-label="t('tableEditor.colLeft')"
         @click="emit('action', 'insertColLeft')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -123,8 +150,8 @@ const style = computed(() => {
       <button
         type="button"
         class="tbl-tool-btn"
-        :title="t('tableEditor.colRight') || '在右侧插入列'"
-        :aria-label="t('tableEditor.colRight') || '在右侧插入列'"
+        :title="t('tableEditor.colRight')"
+        :aria-label="t('tableEditor.colRight')"
         @click="emit('action', 'insertColRight')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -138,8 +165,8 @@ const style = computed(() => {
         type="button"
         class="tbl-tool-btn tbl-tool-btn--danger"
         :disabled="!canDeleteCol"
-        :title="t('tableEditor.colDelete') || '删除当前列'"
-        :aria-label="t('tableEditor.colDelete') || '删除当前列'"
+        :title="t('tableEditor.colDelete')"
+        :aria-label="t('tableEditor.colDelete')"
         @click="emit('action', 'deleteCol')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -158,8 +185,8 @@ const style = computed(() => {
         type="button"
         class="tbl-tool-btn"
         :class="{ active: align === 'left' }"
-        :title="t('editorCtx.alignLeft') || '左对齐'"
-        :aria-label="t('editorCtx.alignLeft') || '左对齐'"
+        :title="t('editorCtx.alignLeft')"
+        :aria-label="t('editorCtx.alignLeft')"
         @click="emit('action', 'alignLeft')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -172,8 +199,8 @@ const style = computed(() => {
         type="button"
         class="tbl-tool-btn"
         :class="{ active: align === 'center' }"
-        :title="t('editorCtx.alignCenter') || '居中对齐'"
-        :aria-label="t('editorCtx.alignCenter') || '居中对齐'"
+        :title="t('editorCtx.alignCenter')"
+        :aria-label="t('editorCtx.alignCenter')"
         @click="emit('action', 'alignCenter')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -186,8 +213,8 @@ const style = computed(() => {
         type="button"
         class="tbl-tool-btn"
         :class="{ active: align === 'right' }"
-        :title="t('editorCtx.alignRight') || '右对齐'"
-        :aria-label="t('editorCtx.alignRight') || '右对齐'"
+        :title="t('editorCtx.alignRight')"
+        :aria-label="t('editorCtx.alignRight')"
         @click="emit('action', 'alignRight')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -205,8 +232,8 @@ const style = computed(() => {
       <button
         type="button"
         class="tbl-tool-btn"
-        :title="t('tableEditor.heading') || '完整表格编辑器'"
-        :aria-label="t('tableEditor.heading') || '完整表格编辑器'"
+        :title="t('tableEditor.heading')"
+        :aria-label="t('tableEditor.heading')"
         @click="emit('open-full')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -219,8 +246,8 @@ const style = computed(() => {
       <button
         type="button"
         class="tbl-tool-btn tbl-tool-btn--danger"
-        :title="t('editorCtx.deleteTable') || '删除表格'"
-        :aria-label="t('editorCtx.deleteTable') || '删除表格'"
+        :title="t('editorCtx.deleteTable')"
+        :aria-label="t('editorCtx.deleteTable')"
         @click="emit('action', 'deleteTable')"
       >
         <svg viewBox="0 0 16 16" class="btn-svg" aria-hidden="true">
@@ -257,19 +284,17 @@ const style = computed(() => {
   z-index: 1200;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 4px 6px;
-  background: var(--glass-popover, var(--bg-elev, #ffffff));
-  border: 1px solid var(--glass-border, var(--border, #dedad0));
-  border-radius: 11px;
-  box-shadow: var(--glass-shadow-pop, 0 4px 18px rgba(0, 0, 0, 0.12)), var(--glass-highlight);
+  gap: 2px;
+  padding: 3px 6px;
+  background: var(--bg-elev, #f7f6f3);
+  border: 1px solid var(--border, #e9e9e7);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: 12px;
   color: var(--text, #333);
   user-select: none;
-  backdrop-filter: blur(22px) saturate(175%);
-  -webkit-backdrop-filter: blur(22px) saturate(175%);
-  animation: fadeIn 0.22s var(--ease-jelly-soft, cubic-bezier(0.34, 1.48, 0.64, 1));
+  animation: fadeIn 0.16s var(--ease, ease-out);
 }
 
 @media (max-width: 640px) {
@@ -287,25 +312,25 @@ const style = computed(() => {
 @keyframes fadeIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.94);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
 .btn-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
 }
 .btn-group--align {
   padding: 1px;
-  border-radius: 7px;
-  --jelly-bg: var(--accent-soft, color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent));
-  --jelly-radius: 6px;
-  --jelly-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #3b82f6) 28%, transparent);
+  border-radius: 6px;
+  --jelly-bg: var(--bg);
+  --jelly-radius: 5px;
+  --jelly-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 .btn-group--align[data-jelly-ready="true"] .tbl-tool-btn.active {
   background: transparent;
@@ -314,59 +339,56 @@ const style = computed(() => {
 
 .group-label {
   font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted, #888);
-  padding: 0 3px 0 3px;
+  font-weight: 500;
+  color: var(--text-faint, var(--text-muted, #888));
+  padding: 0 3px;
   line-height: 1;
   user-select: none;
-  letter-spacing: 0.2px;
 }
 
 .toolbar-sep {
   width: 1px;
-  height: 15px;
-  background: var(--border, #dedad0);
-  margin: 0 2px;
-  opacity: 0.8;
+  height: 14px;
+  background: var(--border, #e9e9e7);
+  margin: 0 3px;
+  flex-shrink: 0;
 }
 
 .tbl-tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 25px;
-  height: 25px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text, #333);
+  color: var(--text-muted, #666);
   cursor: pointer;
   outline: none;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.14s var(--ease-spring, ease);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
 .tbl-tool-btn:hover:not(:disabled) {
   background: var(--bg-hover, rgba(0, 0, 0, 0.06));
-  border-color: var(--border, #dedad0);
   color: var(--text, #111);
 }
 
 .tbl-tool-btn:active:not(:disabled) {
-  transform: scale(0.92);
   background: var(--bg-active, rgba(0, 0, 0, 0.1));
 }
 
 .tbl-tool-btn.active {
-  background: color-mix(in srgb, var(--accent, #3b82f6) 14%, transparent);
-  color: var(--accent, #3b82f6);
-  border-color: color-mix(in srgb, var(--accent, #3b82f6) 32%, transparent);
+  background: var(--bg);
+  color: var(--accent, #0366d6);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .tbl-tool-btn--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger, #ef4444) 10%, transparent);
-  color: var(--danger, #ef4444);
-  border-color: color-mix(in srgb, var(--danger, #ef4444) 28%, transparent);
+  background: color-mix(in srgb, var(--danger, #e53e3e) 10%, transparent);
+  color: var(--danger, #e53e3e);
 }
 
 .tbl-tool-btn--close {
@@ -383,8 +405,66 @@ const style = computed(() => {
 }
 
 .btn-svg {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
   display: block;
+}
+</style>
+
+<style>
+:root.narrow-viewport .inplace-tbl-toolbar {
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 5px 8px;
+  gap: 4px;
+  box-sizing: border-box;
+}
+
+:root.narrow-viewport .inplace-tbl-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+:root.narrow-viewport .inplace-tbl-toolbar .btn-group,
+:root.narrow-viewport .inplace-tbl-toolbar .toolbar-sep,
+:root.narrow-viewport .inplace-tbl-toolbar .tbl-tool-btn {
+  flex-shrink: 0;
+}
+
+:root.narrow-viewport .inplace-tbl-toolbar .tbl-tool-btn {
+  min-width: 32px;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+}
+
+@media (max-height: 440px) {
+  .inplace-tbl-toolbar {
+    max-width: calc(100vw - 24px);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 3px 6px;
+    box-sizing: border-box;
+  }
+
+  .inplace-tbl-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .inplace-tbl-toolbar .btn-group,
+  .inplace-tbl-toolbar .toolbar-sep,
+  .inplace-tbl-toolbar .tbl-tool-btn {
+    flex-shrink: 0;
+  }
+
+  :root.narrow-viewport .inplace-tbl-toolbar .tbl-tool-btn {
+    min-width: 28px;
+    min-height: 28px;
+    width: 28px;
+    height: 28px;
+  }
 }
 </style>

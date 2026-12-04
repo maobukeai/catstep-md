@@ -1,53 +1,32 @@
 <script setup lang="ts">
 /**
- * v2.5 F6 — CJK Proofread panel.
- *
- * Modal-style overlay (à la GlobalSearch) that lists every flagged
- * issue in the active doc grouped by severity. Click a row to jump
- * the editor to the position; "Apply" replaces in place.
- *
- * Why a modal instead of a permanent right-side panel:
- *   - Right sidebar is already crowded (Outline / Backlinks / Tags /
- *     History) and adding a fifth panel makes the layout fight.
- *   - Proofread is a *task*, not an always-on view — modal opens via
- *     ⌘⇧J, user runs through fixes, dismisses.
- *   - Same component works on small / mobile screens with no extra
- *     responsive code.
- *
- * Apply semantics:
- *   - Issues carry **byte offsets** into the *snapshot* text we
- *     scanned. After any apply, those offsets shift, so we re-scan
- *     after every replacement and re-render. (For batch apply, we
- *     coalesce into one transaction by walking right-to-left so
- *     earlier offsets stay valid.)
- *   - We jump the editor via the existing `solomd:outline-goto`
- *     event (same plumbing Backlinks uses). Highlight isn't
- *     persistent — placing the cursor at the issue is enough cue.
+ * v2.5 F6 — CJK Proofread panel (Wave 4 Aurora Glass + Severity Summary Upgrade).
  */
 
-import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { cjkProofread } from '../lib/commands';
+import type { CjkProofreadIssue } from '../lib/chinese';
 import { useTabsStore } from '../stores/tabs';
 import { useToastsStore } from '../stores/toasts';
 import { useTilesStore } from '../stores/tiles';
 import { useI18n } from '../i18n';
 
-interface Issue {
-  line: number;
-  col_start: number;
-  col_end: number;
-  severity: 'high' | 'medium' | 'low';
-  category:
-    | 'punct_halfwidth'
-    | 'de_misuse'
-    | 'latin_quotes'
-    | 'cjk_latin_space'
-    | 'repeat'
-    | 'digit_unit_space';
-  original: string;
-  suggestion: string;
-  explanation: string;
+type Issue = CjkProofreadIssue;
+
+interface ProofreadItem {
+  issue: Issue;
+  idx: number;
+  key: string;
+  charFrom: number;
+  charTo: number;
+  before: string;
+  hit: string;
+  after: string;
 }
+
+const INITIAL_RENDER_LIMIT = 60;
+const LOAD_MORE_STEP = 80;
+const RESCAN_DEBOUNCE_MS = 450;
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
@@ -57,16 +36,23 @@ const toasts = useToastsStore();
 const tiles = useTilesStore();
 const { t, lang } = useI18n();
 
-const issues = ref<Issue[]>([]);
+const items = shallowRef<ProofreadItem[]>([]);
 const loading = ref(false);
 const selectedIdx = ref(-1);
 const activeFilter = ref<'all' | 'high' | 'medium' | 'low'>('all');
 const activeCategory = ref<string | null>(null);
 const ignoredKeys = ref<Set<string>>(new Set());
+const renderLimit = ref(INITIAL_RENDER_LIMIT);
+const dialogRef = ref<HTMLElement | null>(null);
+const bodyRef = ref<HTMLElement | null>(null);
 
-// User-experience enhancements: Drag, Peek, Minimize
+let scanSeq = 0;
+let rescanTimer: ReturnType<typeof setTimeout> | null = null;
+
+// User-experience enhancements: Viewport-clamped Drag, Peek, Minimize
 const isMinimized = ref(false);
 const isPeeking = ref(false);
+const isDraggingState = ref(false);
 const offsetX = ref(0);
 const offsetY = ref(0);
 let isDragging = false;
@@ -75,9 +61,44 @@ let startPointerY = 0;
 let initialOffsetX = 0;
 let initialOffsetY = 0;
 
+function isNarrowScreen(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.innerWidth <= 640 ||
+    document.documentElement.classList.contains('narrow-viewport')
+  );
+}
+
+function clampOffsets(nextX: number, nextY: number): { x: number; y: number } {
+  if (typeof window === 'undefined' || isNarrowScreen()) {
+    return { x: 0, y: 0 };
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const el = dialogRef.value;
+  const width = el?.offsetWidth || Math.min(780, vw * 0.94);
+  const baseTop = vh * 0.07;
+
+  // Keep at least 140px horizontally accessible and keep header strictly inside viewport
+  const maxX = Math.max(0, (vw - width) / 2 + width - 140);
+  const clampedX = Math.max(-maxX, Math.min(maxX, nextX));
+  const minY = -(baseTop - 8);
+  const maxY = Math.max(0, vh - baseTop - 72);
+  const clampedY = Math.max(minY, Math.min(maxY, nextY));
+  return { x: clampedX, y: clampedY };
+}
+
+function clampCurrentOffset() {
+  const clamped = clampOffsets(offsetX.value, offsetY.value);
+  offsetX.value = clamped.x;
+  offsetY.value = clamped.y;
+}
+
 function onHeaderPointerDown(e: PointerEvent) {
+  if (isNarrowScreen()) return;
   if ((e.target as HTMLElement).closest('button, input, a, .proof__tab')) return;
   isDragging = true;
+  isDraggingState.value = true;
   startPointerX = e.clientX;
   startPointerY = e.clientY;
   initialOffsetX = offsetX.value;
@@ -89,13 +110,17 @@ function onHeaderPointerDown(e: PointerEvent) {
 
 function onHeaderPointerMove(e: PointerEvent) {
   if (!isDragging) return;
-  offsetX.value = initialOffsetX + (e.clientX - startPointerX);
-  offsetY.value = initialOffsetY + (e.clientY - startPointerY);
+  const nextX = initialOffsetX + (e.clientX - startPointerX);
+  const nextY = initialOffsetY + (e.clientY - startPointerY);
+  const clamped = clampOffsets(nextX, nextY);
+  offsetX.value = clamped.x;
+  offsetY.value = clamped.y;
 }
 
 function onHeaderPointerUp(e: PointerEvent) {
   if (!isDragging) return;
   isDragging = false;
+  isDraggingState.value = false;
   try {
     (e.currentTarget as HTMLElement)?.releasePointerCapture?.(e.pointerId);
   } catch {}
@@ -110,14 +135,131 @@ function resetPosition() {
 
 const issueKey = (i: Issue) => `${i.line}:${i.col_start}:${i.col_end}:${i.original}`;
 
+/**
+ * Single-pass O(N + M) precomputation of UTF-16 char ranges and context slices
+ * for all issues, avoiding any per-card TextEncoder calls in the template.
+ */
+function buildProofreadItems(text: string, list: Issue[]): ProofreadItem[] {
+  if (list.length === 0) return [];
+  const len = text.length;
+  const out = new Array<ProofreadItem>(list.length);
+
+  // Advance a (charIdx, byteOff) cursor monotonically to reach targetByte.
+  let charPos = 0;
+  let bytePos = 0;
+
+  const advanceToByte = (targetByte: number): number => {
+    while (charPos < len && bytePos < targetByte) {
+      const c = text.charCodeAt(charPos);
+      if (c < 0x80) {
+        bytePos += 1;
+        charPos += 1;
+      } else if (c < 0x800) {
+        bytePos += 2;
+        charPos += 1;
+      } else if (c >= 0xd800 && c <= 0xdbff && charPos + 1 < len) {
+        const low = text.charCodeAt(charPos + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          bytePos += 4;
+          charPos += 2;
+          continue;
+        }
+        bytePos += 3;
+        charPos += 1;
+      } else {
+        bytePos += 3;
+        charPos += 1;
+      }
+    }
+    return charPos;
+  };
+
+  const scanForwardBytes = (fromChar: number, fromByte: number, targetByte: number): number => {
+    let ci = fromChar;
+    let bi = fromByte;
+    while (ci < len && bi < targetByte) {
+      const c = text.charCodeAt(ci);
+      if (c < 0x80) {
+        bi += 1;
+        ci += 1;
+      } else if (c < 0x800) {
+        bi += 2;
+        ci += 1;
+      } else if (c >= 0xd800 && c <= 0xdbff && ci + 1 < len) {
+        const low = text.charCodeAt(ci + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          bi += 4;
+          ci += 2;
+          continue;
+        }
+        bi += 3;
+        ci += 1;
+      } else {
+        bi += 3;
+        ci += 1;
+      }
+    }
+    return ci;
+  };
+
+  for (let idx = 0; idx < list.length; idx++) {
+    const issue = list[idx];
+    const startByte = Math.max(0, issue.col_start);
+    const endByte = Math.max(startByte, issue.col_end);
+
+    if (startByte < bytePos) {
+      // Defensive reset if backend ever returns unsorted issues.
+      charPos = 0;
+      bytePos = 0;
+    }
+
+    const charFrom = advanceToByte(startByte);
+    const charTo = scanForwardBytes(charFrom, bytePos, endByte);
+
+    const rawBefore = text.slice(Math.max(0, charFrom - 18), charFrom);
+    const hit = text.slice(charFrom, charTo);
+    const rawAfter = text.slice(charTo, Math.min(len, charTo + 18));
+
+    out[idx] = {
+      issue,
+      idx,
+      key: issueKey(issue),
+      charFrom,
+      charTo,
+      before: rawBefore.replace(/[\r\n]+/g, ' ').slice(-16),
+      hit,
+      after: rawAfter.replace(/[\r\n]+/g, ' ').slice(0, 16),
+    };
+  }
+
+  return out;
+}
+
+function clearRescanTimer() {
+  if (rescanTimer !== null) {
+    clearTimeout(rescanTimer);
+    rescanTimer = null;
+  }
+}
+
+function scheduleRescan() {
+  clearRescanTimer();
+  rescanTimer = setTimeout(() => {
+    rescanTimer = null;
+    if (props.open) void rescan();
+  }, RESCAN_DEBOUNCE_MS);
+}
+
 watch(
   () => props.open,
   async (v) => {
+    clearRescanTimer();
     if (v) {
       await nextTick();
       activeFilter.value = 'all';
       activeCategory.value = null;
-      ignoredKeys.value.clear();
+      ignoredKeys.value = new Set();
+      renderLimit.value = INITIAL_RENDER_LIMIT;
       isMinimized.value = false;
       isPeeking.value = false;
       fixedCount.value = 0;
@@ -125,70 +267,115 @@ watch(
       editingKey.value = null;
       resetPosition();
       await rescan();
+    } else {
+      // Invalidate any in-flight scan when panel closes.
+      scanSeq++;
+      loading.value = false;
     }
   },
 );
 
-// Re-scan when the active tab content changes (so the panel
-// stays accurate after the user types or applies a fix).
 watch(
   () => tabs.activeTab?.content,
   () => {
-    if (props.open) rescan();
+    if (props.open) scheduleRescan();
   },
 );
 
+watch(
+  () => tabs.activeTab?.id,
+  () => {
+    if (props.open) {
+      clearRescanTimer();
+      ignoredKeys.value = new Set();
+      void rescan();
+    }
+  },
+);
+
+watch([activeFilter, activeCategory], () => {
+  renderLimit.value = INITIAL_RENDER_LIMIT;
+  bodyRef.value?.scrollTo({ top: 0 });
+});
+
 async function rescan() {
+  clearRescanTimer();
+  const seq = ++scanSeq;
   const tab = tabs.activeTab;
   if (!tab) {
-    issues.value = [];
+    items.value = [];
+    loading.value = false;
     return;
   }
   loading.value = true;
   try {
-    // Crucial: normalize CRLF to LF so Rust byte offsets, JS string char indices,
-    // and CodeMirror document coordinates (which are strictly LF) align 100%.
     const text = (tab.content ?? '').replace(/\r\n/g, '\n');
     const result = await cjkProofread<Issue[]>(text);
-    issues.value = result;
+    if (seq !== scanSeq) return;
+    items.value = buildProofreadItems(text, result);
+    renderLimit.value = INITIAL_RENDER_LIMIT;
     selectedIdx.value = -1;
   } catch (e) {
+    if (seq !== scanSeq) return;
     console.error('cjk_proofread invoke failed', e);
     toasts.warning(t('proofread.failed', { error: String(e) }));
-    issues.value = [];
+    items.value = [];
   } finally {
-    loading.value = false;
+    if (seq === scanSeq) {
+      loading.value = false;
+    }
   }
 }
 
-const visibleIssues = computed(() => {
-  return issues.value.filter((i) => {
-    if (ignoredKeys.value.has(issueKey(i))) return false;
-    if (activeCategory.value && i.category !== activeCategory.value) return false;
+const visibleItems = computed(() => {
+  const ignored = ignoredKeys.value;
+  const cat = activeCategory.value;
+  const all = items.value;
+  if (ignored.size === 0 && !cat) return all;
+  return all.filter((item) => {
+    if (ignored.has(item.key)) return false;
+    if (cat && item.issue.category !== cat) return false;
     return true;
   });
 });
 
 const counts = computed(() => {
-  let high = 0,
-    medium = 0,
-    low = 0;
-  for (const i of visibleIssues.value) {
-    if (i.severity === 'high') high++;
-    else if (i.severity === 'medium') medium++;
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  for (const item of visibleItems.value) {
+    const sev = item.issue.severity;
+    if (sev === 'high') high++;
+    else if (sev === 'medium') medium++;
     else low++;
   }
   return { high, medium, low };
 });
 
+const severityPercents = computed(() => {
+  const total = visibleItems.value.length;
+  if (total === 0) return { high: 0, medium: 0, low: 0 };
+  return {
+    high: (counts.value.high / total) * 100,
+    medium: (counts.value.medium / total) * 100,
+    low: (counts.value.low / total) * 100,
+  };
+});
+
+function toggleSeverityFilter(level: 'high' | 'medium' | 'low') {
+  if (counts.value[level] === 0) return;
+  activeFilter.value = activeFilter.value === level ? 'all' : level;
+}
+
 const grouped = computed(() => {
-  const high: Issue[] = [];
-  const medium: Issue[] = [];
-  const low: Issue[] = [];
-  for (const i of visibleIssues.value) {
-    if (i.severity === 'high') high.push(i);
-    else if (i.severity === 'medium') medium.push(i);
-    else low.push(i);
+  const high: ProofreadItem[] = [];
+  const medium: ProofreadItem[] = [];
+  const low: ProofreadItem[] = [];
+  for (const item of visibleItems.value) {
+    const sev = item.issue.severity;
+    if (sev === 'high') high.push(item);
+    else if (sev === 'medium') medium.push(item);
+    else low.push(item);
   }
   return { high, medium, low };
 });
@@ -201,82 +388,103 @@ const activeBuckets = computed(() => {
   return [activeFilter.value].filter((b) => grouped.value[b].length > 0);
 });
 
-function ignoreOne(issue: Issue) {
-  ignoredKeys.value.add(issueKey(issue));
+const renderedBuckets = computed(() => {
+  let budget = renderLimit.value;
+  const result: Array<{
+    bucket: 'high' | 'medium' | 'low';
+    totalCount: number;
+    items: ProofreadItem[];
+  }> = [];
+  let totalFiltered = 0;
+  let renderedCount = 0;
+
+  for (const bucket of activeBuckets.value) {
+    const bucketList = grouped.value[bucket];
+    totalFiltered += bucketList.length;
+    if (budget <= 0) continue;
+    const slice = bucketList.length <= budget ? bucketList : bucketList.slice(0, budget);
+    budget -= slice.length;
+    renderedCount += slice.length;
+    result.push({
+      bucket,
+      totalCount: bucketList.length,
+      items: slice,
+    });
+  }
+
+  return {
+    sections: result,
+    remainingHidden: Math.max(0, totalFiltered - renderedCount),
+  };
+});
+
+function loadMore() {
+  renderLimit.value += LOAD_MORE_STEP;
+}
+
+function onBodyScroll(e: Event) {
+  if (renderedBuckets.value.remainingHidden <= 0) return;
+  const el = e.target as HTMLElement | null;
+  if (!el) return;
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 160) {
+    loadMore();
+  }
+}
+
+function ignoreOne(item: ProofreadItem) {
+  const next = new Set(ignoredKeys.value);
+  next.add(item.key);
+  ignoredKeys.value = next;
   toasts.info(t('proofread.ignoredOne'));
 }
 
 function restoreIgnored() {
-  ignoredKeys.value.clear();
+  ignoredKeys.value = new Set();
   toasts.info(t('proofread.restoredAll'));
 }
 
 function categoryLabel(cat: Issue['category']): string {
   switch (cat) {
     case 'punct_halfwidth':
-      return t('proofread.categoryPunct') || '半角标点';
+      return t('proofread.categoryPunct');
     case 'de_misuse':
-      return t('proofread.categoryDe') || '的/地/得混淆';
+      return t('proofread.categoryDe');
     case 'latin_quotes':
-      return t('proofread.categoryQuotes') || '英文引号包裹中文';
+      return t('proofread.categoryQuotes');
     case 'repeat':
-      return t('proofread.categoryRepeat') || '重复字词';
+      return t('proofread.categoryRepeat');
     case 'cjk_latin_space':
-      return t('proofread.categorySpace') || '中西文空格';
+      return t('proofread.categorySpace');
     case 'digit_unit_space':
-      return t('proofread.categoryUnit') || '数字单位空格';
+      return t('proofread.categoryUnit');
   }
 }
 
 function bucketTitle(bucket: 'high' | 'medium' | 'low'): string {
   switch (bucket) {
     case 'high':
-      return '高优先级规范';
+      return t('proofread.severityHigh');
     case 'medium':
-      return '中度规范建议';
+      return t('proofread.severityMedium');
     case 'low':
-      return '轻微优化建议';
+      return t('proofread.severityLow');
   }
 }
 
-/** Build a clean context window for snippet preview */
-function contextOf(issue: Issue): { before: string; hit: string; after: string } {
-  const tab = tabs.activeTab;
-  if (!tab) return { before: '', hit: '', after: '' };
-  const text = (tab.content ?? '').replace(/\r\n/g, '\n');
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  const bytes = enc.encode(text);
-  const safeStart = Math.max(0, issue.col_start);
-  const safeEnd = Math.min(bytes.length, issue.col_end);
-  const before = dec.decode(bytes.slice(Math.max(0, safeStart - 32), safeStart));
-  const hit = dec.decode(bytes.slice(safeStart, safeEnd));
-  const after = dec.decode(bytes.slice(safeEnd, Math.min(bytes.length, safeEnd + 32)));
+function resolveItemCharRange(item: ProofreadItem, content: string): { from: number; to: number } {
+  if (!content) return { from: 0, to: 0 };
+  const { issue, charFrom, charTo } = item;
 
-  const cleanBefore = before.replace(/[\r\n]+/g, ' ').slice(-16);
-  const cleanAfter = after.replace(/[\r\n]+/g, ' ').slice(0, 16);
-  return { before: cleanBefore, hit, after: cleanAfter };
-}
+  // Fast O(1) path: precomputed UTF-16 offsets still match current content.
+  if (
+    charFrom >= 0 &&
+    charTo <= content.length &&
+    content.slice(charFrom, charTo) === issue.original
+  ) {
+    return { from: charFrom, to: charTo };
+  }
 
-function getIssueCharRange(issue: Issue, rawContent: string): { from: number; to: number } {
-  if (!rawContent) return { from: 0, to: 0 };
-  const content = rawContent.replace(/\r\n/g, '\n');
-
-  // 1. Primary: Decode exact Rust UTF-8 byte offsets (disambiguates multiple occurrences)
-  try {
-    const enc = new TextEncoder();
-    const dec = new TextDecoder();
-    const bytes = enc.encode(content);
-    if (issue.col_start <= bytes.length && issue.col_end <= bytes.length) {
-      const charFrom = dec.decode(bytes.slice(0, issue.col_start)).length;
-      const charTo = dec.decode(bytes.slice(0, issue.col_end)).length;
-      if (content.slice(charFrom, charTo) === issue.original) {
-        return { from: charFrom, to: charTo };
-      }
-    }
-  } catch {}
-
-  // 2. Secondary: Line-scoped search on issue.line, finding occurrence closest to byte offset
+  // Fallback: locate on the expected line if user edited above this point.
   const lines = content.split('\n');
   const lineIdx = Math.max(0, Math.min(issue.line - 1, lines.length - 1));
   let lineStart = 0;
@@ -295,15 +503,11 @@ function getIssueCharRange(issue: Issue, rawContent: string): { from: number; to
       const from = lineStart + occs[0];
       return { from, to: from + issue.original.length };
     } else if (occs.length > 1) {
-      const enc = new TextEncoder();
-      const lineBytes = enc.encode(content.slice(0, lineStart)).length;
-      const colByteInLine = Math.max(0, issue.col_start - lineBytes);
-      const dec = new TextDecoder();
-      const approxCharInLine = dec.decode(enc.encode(currentLine).slice(0, colByteInLine)).length;
+      const approxInLine = Math.max(0, charFrom - lineStart);
       let best = occs[0];
-      let minDiff = Math.abs(best - approxCharInLine);
+      let minDiff = Math.abs(best - approxInLine);
       for (const occ of occs) {
-        const diff = Math.abs(occ - approxCharInLine);
+        const diff = Math.abs(occ - approxInLine);
         if (diff < minDiff) {
           minDiff = diff;
           best = occ;
@@ -312,10 +516,7 @@ function getIssueCharRange(issue: Issue, rawContent: string): { from: number; to
       const from = lineStart + best;
       return { from, to: from + issue.original.length };
     }
-  }
 
-  // 3. Nearby window search (±300 chars)
-  if (issue.original) {
     const winStart = Math.max(0, lineStart - 300);
     const winEnd = Math.min(content.length, lineStart + currentLine.length + 300);
     const inWin = content.slice(winStart, winEnd).indexOf(issue.original);
@@ -324,7 +525,6 @@ function getIssueCharRange(issue: Issue, rawContent: string): { from: number; to
       return { from, to: from + issue.original.length };
     }
 
-    // 4. Global search
     const globalIdx = content.indexOf(issue.original);
     if (globalIdx >= 0) {
       return { from: globalIdx, to: globalIdx + issue.original.length };
@@ -334,19 +534,19 @@ function getIssueCharRange(issue: Issue, rawContent: string): { from: number; to
   return { from: lineStart, to: lineStart };
 }
 
-function jumpTo(issue: Issue, idx: number) {
-  selectedIdx.value = idx;
+function jumpTo(item: ProofreadItem) {
+  selectedIdx.value = item.idx;
   const rawContent = tabs.activeTab?.content ?? '';
   const content = rawContent.replace(/\r\n/g, '\n');
-  const { from, to } = getIssueCharRange(issue, content);
+  const { from, to } = resolveItemCharRange(item, content);
 
   window.dispatchEvent(
     new CustomEvent('solomd:outline-goto', {
       detail: {
-        line: issue.line,
+        line: item.issue.line,
         from,
         to,
-        original: issue.original,
+        original: item.issue.original,
         paneId: tiles.focusedPaneId || undefined,
         isProofread: true,
       },
@@ -359,14 +559,14 @@ const editingKey = ref<string | null>(null);
 const customInput = ref('');
 const fixedCount = ref(0);
 
-function startEditSuggestion(issue: Issue) {
-  editingKey.value = issueKey(issue);
-  customInput.value = customSuggestions.value[issueKey(issue)] ?? issue.suggestion;
+function startEditSuggestion(item: ProofreadItem) {
+  editingKey.value = item.key;
+  customInput.value = customSuggestions.value[item.key] ?? item.issue.suggestion;
 }
 
-function saveCustomSuggestion(issue: Issue) {
+function saveCustomSuggestion(item: ProofreadItem) {
   if (customInput.value.trim()) {
-    customSuggestions.value[issueKey(issue)] = customInput.value.trim();
+    customSuggestions.value[item.key] = customInput.value.trim();
   }
   editingKey.value = null;
 }
@@ -375,76 +575,62 @@ function cancelCustom() {
   editingKey.value = null;
 }
 
-function jumpAndMinimize(issue: Issue) {
-  const idx = issues.value.indexOf(issue);
+function jumpAndMinimize(item: ProofreadItem) {
   isMinimized.value = true;
   nextTick(() => {
-    jumpTo(issue, idx);
+    jumpTo(item);
   });
   toasts.info(t('proofread.scrolledToBody'));
 }
 
 function nextIssue() {
-  if (visibleIssues.value.length === 0) return;
-  const curIdx = visibleIssues.value.findIndex((i) => issues.value.indexOf(i) === selectedIdx.value);
-  const nextIdx = curIdx < visibleIssues.value.length - 1 ? curIdx + 1 : 0;
-  const target = visibleIssues.value[nextIdx];
-  jumpTo(target, issues.value.indexOf(target));
+  const list = visibleItems.value;
+  if (list.length === 0) return;
+  const curIdx = list.findIndex((item) => item.idx === selectedIdx.value);
+  const nextIdx = curIdx < list.length - 1 ? curIdx + 1 : 0;
+  jumpTo(list[nextIdx]);
 }
 
 function prevIssue() {
-  if (visibleIssues.value.length === 0) return;
-  const curIdx = visibleIssues.value.findIndex((i) => issues.value.indexOf(i) === selectedIdx.value);
-  const prevIdx = curIdx > 0 ? curIdx - 1 : visibleIssues.value.length - 1;
-  const target = visibleIssues.value[prevIdx];
-  jumpTo(target, issues.value.indexOf(target));
+  const list = visibleItems.value;
+  if (list.length === 0) return;
+  const curIdx = list.findIndex((item) => item.idx === selectedIdx.value);
+  const prevIdx = curIdx > 0 ? curIdx - 1 : list.length - 1;
+  jumpTo(list[prevIdx]);
 }
 
 function applyCurrent() {
-  if (visibleIssues.value.length === 0) return;
-  const target = visibleIssues.value.find((i) => issues.value.indexOf(i) === selectedIdx.value) || visibleIssues.value[0];
+  const list = visibleItems.value;
+  if (list.length === 0) return;
+  const target = list.find((item) => item.idx === selectedIdx.value) || list[0];
   if (target) {
     applyOne(target);
   }
 }
 
 function ignoreCategory(cat: Issue['category']) {
+  const next = new Set(ignoredKeys.value);
   let count = 0;
-  for (const i of issues.value) {
-    if (i.category === cat) {
-      ignoredKeys.value.add(issueKey(i));
+  for (const item of items.value) {
+    if (item.issue.category === cat) {
+      next.add(item.key);
       count++;
     }
   }
+  ignoredKeys.value = next;
   toasts.info(t('proofread.ignoredCategory', { count, category: categoryLabel(cat) }));
 }
 
-/** Apply ONE issue to the active tab content. */
-function applyOne(issue: Issue) {
+function applyOne(item: ProofreadItem) {
   const tab = tabs.activeTab;
   if (!tab) return;
   const rawText = tab.content ?? '';
   const text = rawText.replace(/\r\n/g, '\n');
-  const replacement = customSuggestions.value[issueKey(issue)] ?? issue.suggestion;
+  const replacement = customSuggestions.value[item.key] ?? item.issue.suggestion;
 
-  // 1. Precise character-level replacement
-  const { from, to } = getIssueCharRange(issue, text);
-  if (from >= 0 && to >= from && text.slice(from, to) === issue.original) {
+  const { from, to } = resolveItemCharRange(item, text);
+  if (from >= 0 && to >= from && text.slice(from, to) === item.issue.original) {
     const next = text.slice(0, from) + replacement + text.slice(to);
-    tabs.setContent(tab.id, next);
-    fixedCount.value++;
-    toasts.success(t('proofread.appliedToast', { n: 1 }));
-    return;
-  }
-
-  // 2. Byte offset fallback
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  const bytes = enc.encode(text);
-  if (issue.col_start <= bytes.length && issue.col_end <= bytes.length) {
-    const before = dec.decode(bytes.slice(0, issue.col_start));
-    const after = dec.decode(bytes.slice(issue.col_end));
-    const next = before + replacement + after;
     tabs.setContent(tab.id, next);
     fixedCount.value++;
     toasts.success(t('proofread.appliedToast', { n: 1 }));
@@ -454,42 +640,46 @@ function applyOne(issue: Issue) {
   toasts.warning(t('proofread.textChanged'));
 }
 
-/** Apply all issues at a given severity in one batch. We walk the
- * issues right-to-left (descending col_start) so each splice keeps
- * later offsets unchanged for earlier-in-doc issues. */
 function applyAll(severity: 'high' | 'medium' | 'low' | 'all') {
   const tab = tabs.activeTab;
   if (!tab) return;
-  const target = severity === 'all'
-    ? [...visibleIssues.value]
-    : visibleIssues.value.filter((i) => i.severity === severity);
+  const target =
+    severity === 'all'
+      ? visibleItems.value
+      : visibleItems.value.filter((item) => item.issue.severity === severity);
   if (target.length === 0) {
     toasts.info(t('proofread.nothingToApply'));
     return;
   }
-  const sorted = target.slice().sort((a, b) => b.col_start - a.col_start);
+
   const text = (tab.content ?? '').replace(/\r\n/g, '\n');
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  let bytes = enc.encode(text);
+  // Single-pass O(N + M) string assembly using precomputed non-overlapping UTF-16 ranges.
+  const sorted = target.slice().sort((a, b) => a.charFrom - b.charFrom);
+  const chunks: string[] = [];
+  let cursor = 0;
   let applied = 0;
-  let lastStart = Infinity;
-  for (const issue of sorted) {
-    if (issue.col_end > lastStart) continue; // overlap — skip
-    if (issue.col_start > bytes.length || issue.col_end > bytes.length) continue;
-    const replacement = customSuggestions.value[issueKey(issue)] ?? issue.suggestion;
-    const sugBytes = enc.encode(replacement);
-    const merged = new Uint8Array(
-      issue.col_start + sugBytes.length + (bytes.length - issue.col_end),
-    );
-    merged.set(bytes.slice(0, issue.col_start), 0);
-    merged.set(sugBytes, issue.col_start);
-    merged.set(bytes.slice(issue.col_end), issue.col_start + sugBytes.length);
-    bytes = merged;
+
+  for (const item of sorted) {
+    const { charFrom, charTo, issue } = item;
+    if (charFrom < cursor || charTo > text.length) continue;
+    if (text.slice(charFrom, charTo) !== issue.original) continue;
+    const replacement = customSuggestions.value[item.key] ?? issue.suggestion;
+    if (charFrom > cursor) {
+      chunks.push(text.slice(cursor, charFrom));
+    }
+    chunks.push(replacement);
+    cursor = charTo;
     applied++;
-    lastStart = issue.col_start;
   }
-  const next = dec.decode(bytes);
+
+  if (applied === 0) {
+    toasts.warning(t('proofread.textChanged'));
+    return;
+  }
+  if (cursor < text.length) {
+    chunks.push(text.slice(cursor));
+  }
+  const next = chunks.join('');
   if (next === tab.content) return;
   tabs.setContent(tab.id, next);
   fixedCount.value += applied;
@@ -504,15 +694,14 @@ function onKey(e: KeyboardEvent) {
     return;
   }
 
-  // Guard: if user is typing inside editor or an input, don't steal regular keys like Arrow/Enter/j/k
   const targetEl = e.target as HTMLElement | null;
-  const isEditable = !!targetEl && (
-    targetEl.isContentEditable ||
-    targetEl.tagName === 'INPUT' ||
-    targetEl.tagName === 'TEXTAREA' ||
-    !!targetEl.closest?.('.cm-content') ||
-    !!targetEl.closest?.('.cm-editor')
-  );
+  const isEditable =
+    !!targetEl &&
+    (targetEl.isContentEditable ||
+      targetEl.tagName === 'INPUT' ||
+      targetEl.tagName === 'TEXTAREA' ||
+      !!targetEl.closest?.('.cm-content') ||
+      !!targetEl.closest?.('.cm-editor'));
   if (isEditable) {
     if (e.altKey && (e.key === 'ArrowDown' || e.key === 'j')) {
       e.preventDefault();
@@ -527,8 +716,7 @@ function onKey(e: KeyboardEvent) {
     return;
   }
 
-  // Collect currently visible issues in display order
-  const currentList: Issue[] = [];
+  const currentList: ProofreadItem[] = [];
   for (const bucket of activeBuckets.value) {
     currentList.push(...grouped.value[bucket]);
   }
@@ -536,24 +724,22 @@ function onKey(e: KeyboardEvent) {
 
   if (e.key === 'ArrowDown' || e.key === 'j') {
     e.preventDefault();
-    const curIdx = currentList.findIndex((i) => issues.value.indexOf(i) === selectedIdx.value);
+    const curIdx = currentList.findIndex((item) => item.idx === selectedIdx.value);
     const nextIdx = curIdx < currentList.length - 1 ? curIdx + 1 : 0;
-    const target = currentList[nextIdx];
-    jumpTo(target, issues.value.indexOf(target));
+    jumpTo(currentList[nextIdx]);
   } else if (e.key === 'ArrowUp' || e.key === 'k') {
     e.preventDefault();
-    const curIdx = currentList.findIndex((i) => issues.value.indexOf(i) === selectedIdx.value);
+    const curIdx = currentList.findIndex((item) => item.idx === selectedIdx.value);
     const prevIdx = curIdx > 0 ? curIdx - 1 : currentList.length - 1;
-    const target = currentList[prevIdx];
-    jumpTo(target, issues.value.indexOf(target));
+    jumpTo(currentList[prevIdx]);
   } else if (e.key === 'Enter') {
     e.preventDefault();
-    const target = currentList.find((i) => issues.value.indexOf(i) === selectedIdx.value) || currentList[0];
+    const target = currentList.find((item) => item.idx === selectedIdx.value) || currentList[0];
     if (target) {
       applyOne(target);
     }
   } else if (e.key === 'Delete' || e.key === 'x') {
-    const target = currentList.find((i) => issues.value.indexOf(i) === selectedIdx.value);
+    const target = currentList.find((item) => item.idx === selectedIdx.value);
     if (target) {
       e.preventDefault();
       ignoreOne(target);
@@ -563,73 +749,74 @@ function onKey(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey);
+  window.addEventListener('resize', clampCurrentOffset);
 });
 
 onBeforeUnmount(() => {
+  clearRescanTimer();
+  scanSeq++;
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('resize', clampCurrentOffset);
+  window.removeEventListener('pointermove', onHeaderPointerMove);
+  window.removeEventListener('pointerup', onHeaderPointerUp);
 });
 
-// `lang` is referenced so the i18n re-renders when the user
-// flips language while the panel is open.
 void lang;
-void startEditSuggestion;
-void saveCustomSuggestion;
-void cancelCustom;
-void jumpAndMinimize;
-void nextIssue;
-void prevIssue;
-void applyCurrent;
-void ignoreCategory;
 </script>
 
 <template>
   <Teleport to="body">
-    <!-- Floating Minimized Pill Mode -->
+    <!-- Floating Minimized Aurora Pill Mode -->
     <div
       v-if="open && isMinimized"
       class="proof__pill"
-      :class="{ 'has-issues': visibleIssues.length > 0 }"
-      title="中文排版校对小胶囊"
+      :class="{ 'has-issues': visibleItems.length > 0 }"
+      :title="t('proofread.heading')"
     >
-      <div class="proof__pill-main" @click="isMinimized = false" title="点击展开完整校对窗口">
+      <div
+        class="proof__pill-main"
+        :title="t('proofread.expandHint')"
+        @click="isMinimized = false"
+      >
         <div class="proof__pill-icon">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 20h9"></path>
-            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
           </svg>
         </div>
-        <span class="proof__pill-label">中文校对</span>
-        <span class="proof__pill-badge" v-if="visibleIssues.length">{{ visibleIssues.length }}</span>
-        <span class="proof__pill-clean" v-else>已清洁 ✨</span>
+        <span class="proof__pill-label">{{ t('proofread.heading') }}</span>
+        <span v-if="loading" class="proof__pill-clean">{{ t('proofread.scanningShort') }}</span>
+        <span v-else-if="visibleItems.length" class="proof__pill-badge">{{ visibleItems.length }}</span>
+        <span v-else class="proof__pill-clean">{{ t('proofread.cleanPill') }}</span>
       </div>
 
-      <div class="proof__pill-nav" v-if="visibleIssues.length > 0">
+      <div v-if="!loading && visibleItems.length > 0" class="proof__pill-nav">
         <button
           class="proof__pill-btn"
+          :title="t('proofread.prevIssueHint')"
           @click.stop="prevIssue"
-          title="定位上一处错误 (↑ / k)"
         >
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 18 9 12 15 6"></polyline>
+            <polyline points="15 18 9 12 15 6" />
           </svg>
         </button>
         <button
           class="proof__pill-btn proof__pill-btn--apply"
+          :title="t('proofread.applyCurrentHint')"
           @click.stop="applyCurrent"
-          title="修复当前项 (Enter)"
         >
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="20 6 9 17 4 12"></polyline>
+            <polyline points="20 6 9 17 4 12" />
           </svg>
-          <span>修复</span>
+          <span>{{ t('proofread.apply') }}</span>
         </button>
         <button
           class="proof__pill-btn"
+          :title="t('proofread.nextIssueHint')"
           @click.stop="nextIssue"
-          title="定位下一处错误 (↓ / j)"
         >
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="9 18 15 12 9 6"></polyline>
+            <polyline points="9 18 15 12 9 6" />
           </svg>
         </button>
       </div>
@@ -637,21 +824,28 @@ void ignoreCategory;
       <div class="proof__pill-controls">
         <button
           class="proof__pill-icon-btn"
+          :title="t('proofread.expandHint')"
           @click.stop="isMinimized = false"
-          title="展开完整校对窗口"
         >
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 3 21 3 21 9"></polyline>
-            <polyline points="9 21 3 21 3 15"></polyline>
-            <line x1="21" y1="3" x2="14" y2="10"></line>
-            <line x1="3" y1="21" x2="10" y2="14"></line>
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
           </svg>
         </button>
-        <button class="proof__pill-close" @click.stop="emit('close')" aria-label="关闭" title="退出校对">×</button>
+        <button
+          class="proof__pill-close"
+          :aria-label="t('common.close')"
+          :title="t('common.close')"
+          @click.stop="emit('close')"
+        >
+          ×
+        </button>
       </div>
     </div>
 
-    <!-- Full Centered Modal Dialog (The classic layout the user loves!) -->
+    <!-- Full Centered Aurora Glass Modal Dialog -->
     <div
       v-else-if="open"
       class="proof__backdrop"
@@ -659,160 +853,202 @@ void ignoreCategory;
       @click.self="emit('close')"
     >
       <div
+        ref="dialogRef"
         class="proof"
-        :class="{ 'is-peeking': isPeeking }"
-        :style="{ transform: `translate(${offsetX}px, ${offsetY}px)` }"
+        :class="{ 'is-peeking': isPeeking, 'is-dragging': isDraggingState }"
+        :style="{ transform: `translate3d(${offsetX}px, ${offsetY}px, 0)` }"
         role="dialog"
         aria-modal="true"
-        aria-label="中文排版校对"
+        :aria-label="t('proofread.heading')"
       >
-        <!-- Modern Header (Draggable) -->
+        <!-- Draggable Aurora Header -->
         <header
           class="proof__head"
+          :title="t('proofread.dragHint')"
           @pointerdown="onHeaderPointerDown"
-          title="按住此处可拖动弹窗位置"
+          @dblclick="resetPosition"
         >
           <div class="proof__head-main">
             <div class="proof__icon-badge">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 20h9"></path>
-                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
               </svg>
             </div>
             <div class="proof__head-text">
               <div class="proof__title-row">
                 <h2 class="proof__title">{{ t('proofread.heading') }}</h2>
-                <span class="proof__count-badge" v-if="visibleIssues.length">
-                  共 {{ visibleIssues.length }} 处规范建议
+                <span v-if="!loading && visibleItems.length" class="proof__count-badge">
+                  {{ t('proofread.totalBadge', { n: visibleItems.length }) }}
                 </span>
               </div>
               <p class="proof__subtitle">
-                {{ t('proofread.paletteHint') || '自动检测半角标点、的地得、英文引号与中西文空格排版规范' }}
+                {{ t('proofread.paletteHint') }}
               </p>
             </div>
           </div>
 
           <div class="proof__head-actions">
-            <!-- Peek button: hold down to see right through the modal to the text beneath -->
             <button
               class="proof__icon-btn"
               :class="{ 'is-active': isPeeking }"
+              :title="t('proofread.peekHint')"
               @mousedown="isPeeking = true"
               @mouseup="isPeeking = false"
               @mouseleave="isPeeking = false"
               @touchstart.prevent="isPeeking = true"
               @touchend.prevent="isPeeking = false"
-              title="按住透视背景正文（松开恢复）"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                <circle cx="12" cy="12" r="3" />
               </svg>
             </button>
 
-            <!-- Minimize button: collapse to floating pill -->
             <button
               class="proof__icon-btn"
+              :title="t('proofread.minimizeHint')"
               @click="isMinimized = true"
-              title="最小化为悬浮胶囊，方便查看正文"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
             </button>
 
-            <button class="btn btn--ghost" @click="rescan" :disabled="loading" title="重新扫描当前文档">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" :class="{ 'spin': loading }">
-                <polyline points="23 4 23 10 17 10"></polyline>
-                <polyline points="1 20 1 14 7 14"></polyline>
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            <button
+              class="btn btn--ghost"
+              :disabled="loading"
+              :title="t('proofread.rescan')"
+              @click="rescan"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" :class="{ spin: loading }">
+                <polyline points="23 4 23 10 17 10" />
+                <polyline points="1 20 1 14 7 14" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
               </svg>
               <span>{{ t('proofread.rescan') }}</span>
             </button>
 
             <button
               class="btn btn--primary"
-              :disabled="visibleIssues.length === 0"
+              :disabled="loading || visibleItems.length === 0"
+              :title="t('proofread.applyAll')"
               @click="applyAll('all')"
-              :title="visibleIssues.length ? '一键修复全部 ' + visibleIssues.length + ' 处问题' : ''"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
               </svg>
               <span>{{ t('proofread.applyAll') }}</span>
             </button>
 
-            <button class="proof__close-btn" @click="emit('close')" aria-label="关闭">
+            <button
+              class="proof__close-btn"
+              :aria-label="t('common.close')"
+              @click="emit('close')"
+            >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="18" y1="6" x2="6" y2="18"></line>
-                <line x1="6" y1="6" x2="18" y2="18"></line>
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
               </svg>
             </button>
           </div>
         </header>
 
-        <!-- Filter Tab Strip & Inline Actions -->
-        <div class="proof__substrip" v-if="issues.length">
-          <div class="proof__filters">
-            <button
-              class="proof__tab"
-              :class="{ 'proof__tab--active': activeFilter === 'all' && !activeCategory }"
-              @click="activeFilter = 'all'; activeCategory = null"
-            >
-              全部 ({{ visibleIssues.length }})
-            </button>
-            <button
-              v-if="counts.high > 0"
-              class="proof__tab proof__tab--high"
-              :class="{ 'proof__tab--active': activeFilter === 'high' }"
-              @click="activeFilter = 'high'"
-            >
-              <span class="proof__dot proof__dot--high"></span>
-              高优先级 ({{ counts.high }})
-            </button>
-            <button
-              v-if="counts.medium > 0"
-              class="proof__tab proof__tab--medium"
-              :class="{ 'proof__tab--active': activeFilter === 'medium' }"
-              @click="activeFilter = 'medium'"
-            >
-              <span class="proof__dot proof__dot--medium"></span>
-              中度规范 ({{ counts.medium }})
-            </button>
-            <button
-              v-if="counts.low > 0"
-              class="proof__tab proof__tab--low"
-              :class="{ 'proof__tab--active': activeFilter === 'low' }"
-              @click="activeFilter = 'low'"
-            >
-              <span class="proof__dot proof__dot--low"></span>
-              优化建议 ({{ counts.low }})
-            </button>
+        <!-- Severity Summary Capsules & One-Click Filter Strip -->
+        <div v-if="!loading && items.length" class="proof__summary-wrap">
+          <div class="proof__substrip">
+            <div class="proof__filters">
+              <button
+                class="proof__tab proof__tab--all"
+                :class="{ 'proof__tab--active': activeFilter === 'all' && !activeCategory }"
+                @click="activeFilter = 'all'; activeCategory = null"
+              >
+                <span>{{ t('palette.catAll') }}</span>
+                <span class="proof__pill-num">{{ visibleItems.length }}</span>
+              </button>
 
-            <!-- Category filter pill -->
-            <span v-if="activeCategory" class="proof__active-cat">
-              类别: {{ categoryLabel(activeCategory as any) }}
-              <button class="proof__cat-clear" @click="activeCategory = null" title="清除分类筛选">×</button>
-            </span>
+              <button
+                class="proof__tab proof__tab--high"
+                :class="{ 'proof__tab--active': activeFilter === 'high', 'is-zero': counts.high === 0 }"
+                :disabled="counts.high === 0"
+                @click="toggleSeverityFilter('high')"
+              >
+                <span class="proof__dot proof__dot--high" />
+                <span>{{ t('proofread.severityHigh') }}</span>
+                <span class="proof__pill-num">{{ counts.high }}</span>
+              </button>
+
+              <button
+                class="proof__tab proof__tab--medium"
+                :class="{ 'proof__tab--active': activeFilter === 'medium', 'is-zero': counts.medium === 0 }"
+                :disabled="counts.medium === 0"
+                @click="toggleSeverityFilter('medium')"
+              >
+                <span class="proof__dot proof__dot--medium" />
+                <span>{{ t('proofread.severityMedium') }}</span>
+                <span class="proof__pill-num">{{ counts.medium }}</span>
+              </button>
+
+              <button
+                class="proof__tab proof__tab--low"
+                :class="{ 'proof__tab--active': activeFilter === 'low', 'is-zero': counts.low === 0 }"
+                :disabled="counts.low === 0"
+                @click="toggleSeverityFilter('low')"
+              >
+                <span class="proof__dot proof__dot--low" />
+                <span>{{ t('proofread.severityLow') }}</span>
+                <span class="proof__pill-num">{{ counts.low }}</span>
+              </button>
+
+              <span v-if="activeCategory" class="proof__active-cat">
+                {{ t('proofread.categoryPrefix', { name: categoryLabel(activeCategory as Issue['category']) }) }}
+                <button
+                  class="proof__cat-clear"
+                  :title="t('proofread.clearCategory')"
+                  @click="activeCategory = null"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+
+            <div class="proof__substrip-right">
+              <button
+                v-if="ignoredKeys.size > 0"
+                class="proof__restore-btn"
+                :title="t('proofread.restoredAll')"
+                @click="restoreIgnored"
+              >
+                {{ t('proofread.ignoredRestoreBtn', { n: ignoredKeys.size }) }}
+              </button>
+              <div class="proof__tip">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="16" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12.01" y2="8" />
+                </svg>
+                <span>{{ t('proofread.tipNav') }}</span>
+              </div>
+            </div>
           </div>
 
-          <div class="proof__substrip-right">
-            <button
-              v-if="ignoredKeys.size > 0"
-              class="proof__restore-btn"
-              @click="restoreIgnored"
-              title="恢复本次已忽略的项"
-            >
-              已忽略 {{ ignoredKeys.size }} 项 (恢复)
-            </button>
-            <div class="proof__tip">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="12" y1="16" x2="12" y2="12"></line>
-                <line x1="12" y1="8" x2="12.01" y2="8"></line>
-              </svg>
-              <span>↑/↓ 键切换 · Enter 键修复</span>
-            </div>
+          <!-- Proportional Severity Distribution Mini-Bar -->
+          <div v-if="visibleItems.length > 0" class="proof__severity-bar" aria-hidden="true">
+            <span
+              v-if="severityPercents.high > 0"
+              class="proof__severity-seg proof__severity-seg--high"
+              :style="{ width: `${severityPercents.high}%` }"
+            />
+            <span
+              v-if="severityPercents.medium > 0"
+              class="proof__severity-seg proof__severity-seg--medium"
+              :style="{ width: `${severityPercents.medium}%` }"
+            />
+            <span
+              v-if="severityPercents.low > 0"
+              class="proof__severity-seg proof__severity-seg--low"
+              :style="{ width: `${severityPercents.low}%` }"
+            />
           </div>
         </div>
 
@@ -821,110 +1057,107 @@ void ignoreCategory;
           <p>{{ t('proofread.noActive') }}</p>
         </div>
         <div v-else-if="loading" class="proof__empty-state">
-          <div class="proof__spinner"></div>
-          <p>正在扫描中文排版规范...</p>
+          <div class="proof__spinner" />
+          <p>{{ t('proofread.scanning') }}</p>
         </div>
-        <div v-else-if="visibleIssues.length === 0" class="proof__empty-state">
+        <div v-else-if="visibleItems.length === 0" class="proof__empty-state">
           <div class="proof__empty-icon">
             <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-              <polyline points="22 4 12 14.01 9 11.01"></polyline>
+              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+              <polyline points="22 4 12 14.01 9 11.01" />
             </svg>
           </div>
           <h3 class="proof__empty-title">{{ t('proofread.noIssues') }}</h3>
-          <p class="proof__empty-desc">未发现全半角标点、错别字或中西文空格排版问题，文本非常整洁 ✨</p>
+          <p class="proof__empty-desc">{{ t('proofread.cleanDesc') }}</p>
           <button
             v-if="ignoredKeys.size > 0"
             class="proof__restore-link"
             @click="restoreIgnored"
           >
-            已忽略 {{ ignoredKeys.size }} 处建议，点击可全部恢复查看
+            {{ t('proofread.ignoredRestoreLink', { n: ignoredKeys.size }) }}
           </button>
         </div>
 
-        <div v-else class="proof__body">
+        <div v-else ref="bodyRef" class="proof__body" @scroll.passive="onBodyScroll">
           <section
-            v-for="bucket in activeBuckets"
-            :key="bucket"
+            v-for="section in renderedBuckets.sections"
+            :key="section.bucket"
             class="proof__bucket"
-            :class="`proof__bucket--${bucket}`"
+            :class="`proof__bucket--${section.bucket}`"
           >
-            <!-- Bucket Divider Header -->
             <div class="proof__bucket-head">
               <div class="proof__bucket-label">
-                <span class="proof__dot" :class="`proof__dot--${bucket}`"></span>
-                <span>{{ bucketTitle(bucket) }}</span>
-                <span class="proof__bucket-tag">{{ grouped[bucket].length }} 处</span>
+                <span class="proof__dot" :class="`proof__dot--${section.bucket}`" />
+                <span>{{ bucketTitle(section.bucket) }}</span>
+                <span class="proof__bucket-tag">{{ t('proofread.bucketCount', { n: section.totalCount }) }}</span>
               </div>
               <button
-                v-if="grouped[bucket].length > 1"
+                v-if="section.totalCount > 1"
                 class="btn btn--subtle"
-                @click="applyAll(bucket)"
+                @click="applyAll(section.bucket)"
               >
-                修复本组全部 ({{ grouped[bucket].length }})
+                {{ t('proofread.applyGroup', { n: section.totalCount }) }}
               </button>
             </div>
 
-            <!-- Card List with smooth enter/leave transitions -->
-            <TransitionGroup name="proof-card" tag="div" class="proof__list">
+            <div class="proof__list">
               <div
-                v-for="issue in grouped[bucket]"
-                :key="issueKey(issue)"
+                v-for="item in section.items"
+                :key="item.key"
                 class="proof__card"
-                :class="{ 'proof__card--selected': selectedIdx === issues.indexOf(issue) }"
-                @click="jumpTo(issue, issues.indexOf(issue))"
-                @dblclick="jumpAndMinimize(issue)"
-                title="单击在正文中定位；双击定位并收起窗口进行编辑"
+                :class="{ 'proof__card--selected': selectedIdx === item.idx }"
+                :title="t('proofread.cardHint')"
+                @click="jumpTo(item)"
+                @dblclick="jumpAndMinimize(item)"
               >
-                <!-- Card Header: Meta Tags & Action Buttons -->
                 <div class="proof__card-top">
                   <div class="proof__card-meta">
                     <span class="proof__lineno">
-                      第 {{ issue.line }} 行
+                      {{ t('proofread.line', { n: item.issue.line }) }}
                     </span>
                     <span
                       class="proof__category"
-                      :class="`proof__category--${issue.severity}`"
-                      @click.stop="activeCategory = (activeCategory === issue.category ? null : issue.category)"
-                      :title="'点击按分类筛选: ' + categoryLabel(issue.category)"
+                      :class="`proof__category--${item.issue.severity}`"
+                      :title="t('proofread.filterByCategory', { category: categoryLabel(item.issue.category) })"
+                      @click.stop="activeCategory = (activeCategory === item.issue.category ? null : item.issue.category)"
                     >
-                      {{ categoryLabel(issue.category) }}
+                      {{ categoryLabel(item.issue.category) }}
                     </span>
                   </div>
 
                   <div class="proof__card-actions">
                     <button
                       class="btn btn--goto"
-                      @click.stop="jumpAndMinimize(issue)"
-                      title="定位至正文并收起面板，直接在正文中手打修改"
+                      :title="t('proofread.gotoEditHint')"
+                      @click.stop="jumpAndMinimize(item)"
                     >
                       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon>
+                        <circle cx="12" cy="12" r="10" />
+                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
                       </svg>
-                      <span>前往编辑</span>
+                      <span>{{ t('proofread.gotoEdit') }}</span>
                     </button>
                     <button
                       class="btn btn--ignore-cat"
-                      @click.stop="ignoreCategory(issue.category)"
-                      :title="`忽略本文档内全部「${categoryLabel(issue.category)}」建议`"
+                      :title="t('proofread.ignoreCategoryHint', { category: categoryLabel(item.issue.category) })"
+                      @click.stop="ignoreCategory(item.issue.category)"
                     >
-                      忽略同类
+                      {{ t('proofread.ignoreCategoryBtn') }}
                     </button>
                     <button
                       class="btn btn--ignore"
-                      @click.stop="ignoreOne(issue)"
-                      title="本次忽略此项 (Del)"
+                      :title="t('proofread.ignoreHint')"
+                      @click.stop="ignoreOne(item)"
                     >
-                      忽略
+                      {{ t('proofread.ignoreBtn') }}
                     </button>
                     <button
                       class="btn btn--apply"
-                      @click.stop="applyOne(issue)"
-                      :title="issue.explanation || t('proofread.apply')"
+                      :title="item.issue.explanation || t('proofread.apply')"
+                      @click.stop="applyOne(item)"
                     >
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="20 6 9 17 4 12"></polyline>
+                        <polyline points="20 6 9 17 4 12" />
                       </svg>
                       <span>{{ t('proofread.apply') }}</span>
                     </button>
@@ -934,73 +1167,81 @@ void ignoreCategory;
                 <!-- Clean Diff Box -->
                 <div class="proof__diff">
                   <div class="proof__diff-pane proof__diff-pane--from">
-                    <span class="proof__diff-badge">待修正</span>
-                    <span class="proof__diff-text">{{ issue.original }}</span>
+                    <span class="proof__diff-badge">{{ t('proofread.diffFrom') }}</span>
+                    <span class="proof__diff-text">{{ item.issue.original }}</span>
                   </div>
 
                   <div class="proof__diff-arrow">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                      <line x1="5" y1="12" x2="19" y2="12"></line>
-                      <polyline points="12 5 19 12 12 19"></polyline>
+                      <line x1="5" y1="12" x2="19" y2="12" />
+                      <polyline points="12 5 19 12 12 19" />
                     </svg>
                   </div>
 
                   <div class="proof__diff-pane proof__diff-pane--to">
                     <div class="proof__diff-to-head">
-                      <span class="proof__diff-badge">规范建议</span>
+                      <span class="proof__diff-badge">{{ t('proofread.diffTo') }}</span>
                       <button
                         class="proof__diff-edit-btn"
-                        @click.stop="editingKey === issueKey(issue) ? cancelCustom() : startEditSuggestion(issue)"
-                        :title="editingKey === issueKey(issue) ? '取消自定义' : '自定义修改建议词'"
+                        :title="editingKey === item.key ? t('common.cancel') : t('proofread.customBtn')"
+                        @click.stop="editingKey === item.key ? cancelCustom() : startEditSuggestion(item)"
                       >
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M12 20h9"></path>
-                          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
                         </svg>
-                        <span>{{ editingKey === issueKey(issue) ? '取消' : '自定义' }}</span>
+                        <span>{{ editingKey === item.key ? t('common.cancel') : t('proofread.customBtn') }}</span>
                       </button>
                     </div>
 
-                    <div v-if="editingKey === issueKey(issue)" class="proof__diff-edit-box" @click.stop>
+                    <div v-if="editingKey === item.key" class="proof__diff-edit-box" @click.stop>
                       <input
                         v-model="customInput"
                         class="proof__diff-input"
-                        @keydown.enter.stop="saveCustomSuggestion(issue)"
-                        @keydown.esc.stop="cancelCustom"
                         autofocus
-                        placeholder="输入自定义替换词..."
+                        :placeholder="t('proofread.customPlaceholder')"
+                        @keydown.enter.stop="saveCustomSuggestion(item)"
+                        @keydown.esc.stop="cancelCustom"
                       />
-                      <button class="btn btn--primary btn--micro" @click.stop="saveCustomSuggestion(issue)">保存</button>
+                      <button class="btn btn--primary btn--micro" @click.stop="saveCustomSuggestion(item)">
+                        {{ t('common.save') }}
+                      </button>
                     </div>
                     <span v-else class="proof__diff-text">
-                      {{ customSuggestions[issueKey(issue)] ?? issue.suggestion }}
-                      <span v-if="customSuggestions[issueKey(issue)]" class="proof__custom-tag">(自定义)</span>
+                      {{ customSuggestions[item.key] ?? item.issue.suggestion }}
+                      <span v-if="customSuggestions[item.key]" class="proof__custom-tag">{{ t('proofread.customTag') }}</span>
                     </span>
                   </div>
                 </div>
 
-                <!-- Context Sentence Preview -->
-                <div class="proof__context" v-if="contextOf(issue).hit">
-                  <span class="proof__context-tag">上下文</span>
+                <!-- Context Sentence Preview (precomputed O(1)) -->
+                <div v-if="item.hit" class="proof__context">
+                  <span class="proof__context-tag">{{ t('proofread.contextTag') }}</span>
                   <div class="proof__context-line">
-                    <span class="proof__context-dim">… {{ contextOf(issue).before }}</span>
-                    <span class="proof__context-hit">{{ contextOf(issue).hit }}</span>
-                    <span class="proof__context-dim">{{ contextOf(issue).after }} …</span>
+                    <span class="proof__context-dim">… {{ item.before }}</span>
+                    <span class="proof__context-hit">{{ item.hit }}</span>
+                    <span class="proof__context-dim">{{ item.after }} …</span>
                   </div>
                 </div>
 
                 <!-- Explanation Note -->
-                <div class="proof__explain" v-if="issue.explanation">
+                <div v-if="item.issue.explanation" class="proof__explain">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <line x1="12" y1="16" x2="12" y2="12"></line>
-                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                    <circle cx="12" cy="12" r="10" />
+                    <line x1="12" y1="16" x2="12" y2="12" />
+                    <line x1="12" y1="8" x2="12.01" y2="8" />
                   </svg>
-                  <span>{{ issue.explanation }}</span>
+                  <span>{{ item.issue.explanation }}</span>
                 </div>
               </div>
-            </TransitionGroup>
+            </div>
           </section>
+
+          <div v-if="renderedBuckets.remainingHidden > 0" class="proof__load-more-wrap">
+            <button class="proof__load-more" @click="loadMore">
+              {{ t('proofread.loadMore', { n: renderedBuckets.remainingHidden }) }}
+            </button>
+          </div>
         </div>
 
         <!-- Sleek Shortcuts Footer -->
@@ -1008,19 +1249,26 @@ void ignoreCategory;
           <div class="proof__foot-shortcuts">
             <span class="proof__kbd">↑</span>
             <span class="proof__kbd">↓</span>
-            <span class="proof__kbd-label">选择条目</span>
+            <span class="proof__kbd-label">{{ t('proofread.kbdSelect') }}</span>
             <span class="proof__kbd">Enter</span>
-            <span class="proof__kbd-label">确认修复</span>
+            <span class="proof__kbd-label">{{ t('proofread.kbdApply') }}</span>
             <span class="proof__kbd">Del</span>
-            <span class="proof__kbd-label">忽略</span>
+            <span class="proof__kbd-label">{{ t('proofread.ignoreBtn') }}</span>
             <span class="proof__kbd">Esc</span>
-            <span class="proof__kbd-label">退出</span>
-            <span class="proof__foot-hint">· 双击卡片快速定位正文（正文中支持 Alt+↓/↑ 切换与 Alt+Enter 修复）</span>
+            <span class="proof__kbd-label">{{ t('menubar.exit') }}</span>
+            <span class="proof__foot-hint">· {{ t('proofread.footHint') }}</span>
           </div>
           <div class="proof__foot-stats">
-            <span v-if="fixedCount > 0" class="proof__fixed-badge">已修复 {{ fixedCount }} 处</span>
-            <span v-if="visibleIssues.length">当前余 {{ visibleIssues.length }} 处</span>
-            <span v-else class="proof__clean-badge">全部处理完成 ✨</span>
+            <span v-if="fixedCount > 0" class="proof__fixed-badge">
+              {{ t('proofread.fixedCount', { n: fixedCount }) }}
+            </span>
+            <span v-if="loading" class="proof__scanning-badge">
+              {{ t('proofread.scanningShort') }}
+            </span>
+            <span v-else-if="visibleItems.length">
+              {{ t('proofread.remainingCount', { n: visibleItems.length }) }}
+            </span>
+            <span v-else-if="tabs.activeTab" class="proof__clean-badge">{{ t('proofread.allDone') }}</span>
           </div>
         </footer>
       </div>
@@ -1029,12 +1277,12 @@ void ignoreCategory;
 </template>
 
 <style scoped>
-/* Backdrop */
+/* Backdrop (kept blur-free so document text behind stays crisp) */
 .proof__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.12);
-  backdrop-filter: none; /* NO BLUR! Document text behind is 100% crisp and readable */
+  background: rgba(0, 0, 0, 0.14);
+  backdrop-filter: none;
   z-index: var(--z-modal);
   display: flex;
   justify-content: center;
@@ -1042,10 +1290,6 @@ void ignoreCategory;
   padding-top: 7vh;
   animation: proofFadeIn 0.18s ease-out;
   transition: background 0.15s ease, opacity 0.15s ease;
-}
-
-:root[data-theme='dark'] .proof__backdrop {
-  background: rgba(0, 0, 0, 0.28);
 }
 
 .proof__backdrop.is-peeking {
@@ -1058,20 +1302,29 @@ void ignoreCategory;
   to { opacity: 1; }
 }
 
-/* Modal Dialog (The classic centered layout the user loves) */
+/* Aurora Glass Modal Dialog */
 .proof {
-  background: var(--bg-elev);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   color: var(--text);
-  width: min(780px, 94vw);
+  width: min(790px, 94vw);
   max-height: 84vh;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.08);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 22%, var(--border));
+  border-radius: 16px;
+  box-shadow:
+    var(--glass-shadow-pop, 0 20px 50px rgba(0, 0, 0, 0.22)),
+    var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.45));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   animation: proofScaleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  transition: opacity 0.15s ease;
+  transition: opacity 0.15s ease, box-shadow 0.15s ease;
+}
+
+.proof.is-dragging {
+  box-shadow: 0 28px 64px rgba(0, 0, 0, 0.28);
+  user-select: none;
 }
 
 .proof.is-peeking {
@@ -1084,7 +1337,7 @@ void ignoreCategory;
   to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
-/* Floating Minimized Pill in Bottom Right */
+/* Floating Minimized Aurora Pill */
 .proof__pill {
   position: fixed;
   bottom: 34px;
@@ -1094,11 +1347,13 @@ void ignoreCategory;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  background: var(--bg-elev);
+  background: var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
   color: var(--text);
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, var(--border));
   border-radius: 999px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--glass-shadow-dock, 0 10px 28px rgba(0, 0, 0, 0.18));
   cursor: pointer;
   user-select: none;
   animation: proofPillPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1186,28 +1441,42 @@ void ignoreCategory;
   border-color: var(--accent);
 }
 
-/* Header */
+/* Aurora Header */
 .proof__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 14px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-soft, var(--bg));
-  gap: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #ff9f40) 8%, var(--bg-soft, var(--bg))) 0%,
+    var(--bg-soft, var(--bg)) 60%
+  );
+  gap: 14px;
+  cursor: grab;
+}
+.proof.is-dragging .proof__head {
+  cursor: grabbing;
 }
 
 .proof__head-main {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .proof__icon-badge {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #6366f1) 20%, transparent),
+    color-mix(in srgb, var(--accent, #6366f1) 8%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 26%, transparent);
   color: var(--accent, #6366f1);
   display: flex;
   align-items: center;
@@ -1219,17 +1488,19 @@ void ignoreCategory;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .proof__title-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .proof__title {
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
   margin: 0;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -1237,11 +1508,12 @@ void ignoreCategory;
 
 .proof__count-badge {
   font-size: 11px;
-  font-weight: 500;
-  padding: 1px 7px;
+  font-weight: 600;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
+  background: color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
   color: var(--accent, #6366f1);
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, transparent);
 }
 
 .proof__subtitle {
@@ -1249,12 +1521,16 @@ void ignoreCategory;
   color: var(--text-muted);
   margin: 0;
   line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .proof__head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .proof__close-btn {
@@ -1269,7 +1545,7 @@ void ignoreCategory;
   color: var(--text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
-  margin-left: 4px;
+  margin-left: 2px;
 }
 
 .proof__close-btn:hover {
@@ -1277,15 +1553,18 @@ void ignoreCategory;
   color: var(--text);
 }
 
-/* Sub-header Filter Strip & Tip */
+/* Severity Summary Capsules & Distribution Bar */
+.proof__summary-wrap {
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elev) 70%, var(--bg));
+}
+
 .proof__substrip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 18px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elev);
-  gap: 12px;
+  padding: 9px 18px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -1299,28 +1578,82 @@ void ignoreCategory;
 .proof__tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   font-size: 11.5px;
   font-weight: 500;
-  padding: 3px 10px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: var(--bg-soft, transparent);
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--bg);
   color: var(--text-muted);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.proof__tab:hover {
+.proof__tab:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
+  border-color: color-mix(in srgb, var(--accent, #ff9f40) 40%, var(--border));
+}
+
+.proof__tab.is-zero {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .proof__tab--active {
-  background: var(--bg);
+  background: color-mix(in srgb, var(--accent, #6366f1) 12%, var(--bg));
   color: var(--text);
-  border-color: var(--border);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 48%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
+}
+
+.proof__tab--high.proof__tab--active {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #dc2626;
+}
+.proof__tab--medium.proof__tab--active {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #d97706;
+}
+.proof__tab--low.proof__tab--active {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(99, 102, 241, 0.42);
+  color: #4f46e5;
+}
+
+.proof__pill-num {
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  line-height: 1.5;
+}
+
+.proof__severity-bar {
+  display: flex;
+  width: 100%;
+  height: 3px;
+  background: color-mix(in srgb, var(--border) 50%, transparent);
+  overflow: hidden;
+}
+.proof__severity-seg {
+  height: 100%;
+  transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.proof__severity-seg--high {
+  background: linear-gradient(90deg, #ef4444, #f87171);
+}
+.proof__severity-seg--medium {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+.proof__severity-seg--low {
+  background: linear-gradient(90deg, #6366f1, #818cf8);
 }
 
 .proof__active-cat {
@@ -1330,7 +1663,7 @@ void ignoreCategory;
   font-size: 11px;
   font-weight: 500;
   padding: 2px 8px;
-  border-radius: 6px;
+  border-radius: 9999px;
   background: color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
   color: var(--accent, #6366f1);
   border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 25%, transparent);
@@ -1353,7 +1686,7 @@ void ignoreCategory;
 .proof__substrip-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin-left: auto;
 }
 
@@ -1363,7 +1696,7 @@ void ignoreCategory;
   color: var(--accent, #6366f1);
   font-size: 11px;
   padding: 2px 8px;
-  border-radius: 5px;
+  border-radius: 9999px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -1384,24 +1717,25 @@ void ignoreCategory;
 }
 
 .proof__dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
 .proof__dot--high {
   background: #ef4444;
-  box-shadow: 0 0 6px rgba(239, 68, 68, 0.5);
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.55);
 }
 
 .proof__dot--medium {
   background: #f59e0b;
-  box-shadow: 0 0 6px rgba(245, 158, 11, 0.5);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
 }
 
 .proof__dot--low {
   background: #6366f1;
+  box-shadow: 0 0 6px rgba(99, 102, 241, 0.45);
 }
 
 .proof__tip {
@@ -1506,46 +1840,52 @@ void ignoreCategory;
   border-radius: 4px;
 }
 
-/* Card List & Transitions */
+/* Card List */
 .proof__list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-}
-
-.proof-card-enter-active,
-.proof-card-leave-active {
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.proof-card-enter-from {
-  opacity: 0;
-  transform: translateY(-6px);
-}
-.proof-card-leave-to {
-  opacity: 0;
-  transform: translateX(18px) scale(0.97);
-}
-.proof-card-move {
-  transition: transform 0.2s ease;
+  gap: 6px;
 }
 
 .proof__card {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+  gap: 7px;
+  transition: border-color 0.12s ease, background 0.12s ease;
 }
 
 .proof__card:hover {
   background: var(--bg-soft);
   border-color: color-mix(in srgb, var(--accent, #6366f1) 40%, var(--border));
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-  transform: translateY(-1px);
+}
+
+.proof__load-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0 6px;
+}
+
+.proof__load-more {
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.proof__load-more:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--bg-hover);
 }
 
 .proof__card--selected {
@@ -1559,6 +1899,7 @@ void ignoreCategory;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1571,6 +1912,7 @@ void ignoreCategory;
 .proof__card-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1608,28 +1950,17 @@ void ignoreCategory;
   border-color: rgba(239, 68, 68, 0.22);
 }
 
-:root[data-theme='dark'] .proof__category--high {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
-  border-color: rgba(239, 68, 68, 0.3);
-}
-
 .proof__category--medium {
   background: rgba(245, 158, 11, 0.08);
   color: #d97706;
   border-color: rgba(245, 158, 11, 0.22);
 }
 
-:root[data-theme='dark'] .proof__category--medium {
-  background: rgba(245, 158, 11, 0.15);
-  color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.3);
-}
-
 /* Diff Box */
 .proof__diff {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   background: var(--bg-soft);
   border-radius: 8px;
@@ -1639,6 +1970,7 @@ void ignoreCategory;
 .proof__diff-pane {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 3px 8px;
   border-radius: 6px;
@@ -1666,16 +1998,6 @@ void ignoreCategory;
   color: #991b1b;
 }
 
-:root[data-theme='dark'] .proof__diff-pane--from {
-  background: rgba(239, 68, 68, 0.14);
-  border-color: rgba(239, 68, 68, 0.3);
-  color: #f87171;
-}
-:root[data-theme='dark'] .proof__diff-pane--from .proof__diff-badge {
-  background: rgba(239, 68, 68, 0.25);
-  color: #fca5a5;
-}
-
 .proof__diff-arrow {
   color: var(--text-faint);
   display: flex;
@@ -1692,16 +2014,6 @@ void ignoreCategory;
 .proof__diff-pane--to .proof__diff-badge {
   background: rgba(4, 120, 87, 0.15);
   color: #065f46;
-}
-
-:root[data-theme='dark'] .proof__diff-pane--to {
-  background: rgba(16, 185, 129, 0.14);
-  border-color: rgba(16, 185, 129, 0.3);
-  color: #34d399;
-}
-:root[data-theme='dark'] .proof__diff-pane--to .proof__diff-badge {
-  background: rgba(16, 185, 129, 0.25);
-  color: #6ee7b7;
 }
 
 .proof__diff-text {
@@ -1767,6 +2079,7 @@ void ignoreCategory;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 18px;
   border-top: 1px solid var(--border);
   background: var(--bg-soft, var(--bg));
@@ -1806,6 +2119,7 @@ void ignoreCategory;
 .proof__foot-stats {
   font-size: 11px;
   color: var(--text-faint);
+  white-space: nowrap;
 }
 
 /* Buttons */
@@ -1817,7 +2131,7 @@ void ignoreCategory;
   font-size: 12px;
   font-weight: 500;
   padding: 5px 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
@@ -1848,7 +2162,7 @@ void ignoreCategory;
 }
 
 .btn--primary:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
   background: var(--accent, #6366f1);
   color: #ffffff;
 }
@@ -2081,6 +2395,12 @@ void ignoreCategory;
   font-weight: 600;
 }
 
+.proof__scanning-badge {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
 .proof__foot-hint {
   font-size: 11px;
   color: var(--text-faint);
@@ -2089,5 +2409,145 @@ void ignoreCategory;
 
 .spin {
   animation: spin 0.8s linear infinite;
+}
+
+@media (max-width: 640px) {
+  .proof__backdrop {
+    padding-top: 12px;
+    align-items: center;
+  }
+  .proof {
+    width: calc(100vw - 16px);
+    max-height: 88vh;
+    border-radius: 14px;
+  }
+  .proof__head {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px 14px;
+    gap: 10px;
+    cursor: default;
+  }
+  .proof__head-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .proof__subtitle {
+    white-space: normal;
+  }
+  .proof__substrip {
+    padding: 8px 12px;
+  }
+  .proof__tip {
+    display: none;
+  }
+  .proof__body {
+    padding: 10px 12px 16px;
+  }
+  .proof__diff {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .proof__diff-arrow {
+    transform: rotate(90deg);
+    align-self: center;
+  }
+  .proof__foot-shortcuts {
+    display: none;
+  }
+  .proof__foot {
+    justify-content: flex-end;
+    padding: 8px 14px;
+  }
+  .proof__pill {
+    bottom: 72px;
+    right: 12px;
+    max-width: calc(100vw - 24px);
+    padding: 7px 11px;
+  }
+}
+</style>
+
+<style>
+/* Dark-theme & narrow-viewport overrides (unscoped to avoid :global inside scoped) */
+:root[data-theme='dark'] .proof__backdrop {
+  background: rgba(0, 0, 0, 0.32);
+}
+:root[data-theme='dark'] .proof__category--high {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+:root[data-theme='dark'] .proof__category--medium {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+:root[data-theme='dark'] .proof__tab--high.proof__tab--active {
+  color: #f87171;
+}
+:root[data-theme='dark'] .proof__tab--medium.proof__tab--active {
+  color: #fbbf24;
+}
+:root[data-theme='dark'] .proof__tab--low.proof__tab--active {
+  color: #a5b4fc;
+}
+:root[data-theme='dark'] .proof__diff-pane--from {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.3);
+  color: #f87171;
+}
+:root[data-theme='dark'] .proof__diff-pane--from .proof__diff-badge {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
+:root[data-theme='dark'] .proof__diff-pane--to {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #34d399;
+}
+:root[data-theme='dark'] .proof__diff-pane--to .proof__diff-badge {
+  background: rgba(16, 185, 129, 0.25);
+  color: #6ee7b7;
+}
+
+:root.narrow-viewport .proof__backdrop {
+  padding-top: 10px;
+  align-items: center;
+}
+:root.narrow-viewport .proof {
+  width: calc(100vw - 16px);
+  max-height: 88vh;
+  transform: none !important;
+}
+:root.narrow-viewport .proof__head {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px 14px;
+  gap: 8px;
+  cursor: default;
+}
+:root.narrow-viewport .proof__head-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+:root.narrow-viewport .proof__tip,
+:root.narrow-viewport .proof__foot-shortcuts {
+  display: none;
+}
+:root.narrow-viewport .proof__diff {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+:root.narrow-viewport .proof__diff-arrow {
+  transform: rotate(90deg);
+  align-self: center;
+}
+:root.narrow-viewport .proof__pill {
+  bottom: 72px;
+  right: 12px;
+  max-width: calc(100vw - 24px);
 }
 </style>

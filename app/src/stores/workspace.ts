@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { useTabsStore } from './tabs';
 import { useAgentPanelStore } from './agentPanel';
 import { flushNoteEditors, waitForNoteEditors } from '../lib/editor-flush';
+import { migratedNotePath, notePathKey } from '../lib/note-document';
 
 const LS_KEY = 'solomd.workspace.v1';
 const MAX_RECENT = 12;
@@ -20,6 +21,7 @@ function readyToChangeFolder(retry: () => void): boolean {
 interface WorkspaceState {
   recentFiles: string[];
   recentFolders: string[];
+  starredFiles: string[];
   currentFolder: string | null;
   // #148 — when the current folder is a SAF (Android content-URI) vault,
   // `currentFolder` is the virtual `saf:<rootDocId>` path and these hold the
@@ -27,6 +29,22 @@ interface WorkspaceState {
   // filesystem workspaces (desktop/iOS).
   safTreeUri: string | null;
   safName: string | null;
+}
+
+function dedupeStarred(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const key = notePathKey(trimmed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 function load(): WorkspaceState {
@@ -37,13 +55,21 @@ function load(): WorkspaceState {
       return {
         recentFiles: Array.isArray(parsed.recentFiles) ? parsed.recentFiles : [],
         recentFolders: Array.isArray(parsed.recentFolders) ? parsed.recentFolders : [],
+        starredFiles: dedupeStarred(parsed.starredFiles),
         currentFolder: typeof parsed.currentFolder === 'string' ? parsed.currentFolder : null,
         safTreeUri: typeof parsed.safTreeUri === 'string' ? parsed.safTreeUri : null,
         safName: typeof parsed.safName === 'string' ? parsed.safName : null,
       };
     }
   } catch {}
-  return { recentFiles: [], recentFolders: [], currentFolder: null, safTreeUri: null, safName: null };
+  return {
+    recentFiles: [],
+    recentFolders: [],
+    starredFiles: [],
+    currentFolder: null,
+    safTreeUri: null,
+    safName: null,
+  };
 }
 
 export const useWorkspaceStore = defineStore('workspace', {
@@ -77,6 +103,58 @@ export const useWorkspaceStore = defineStore('workspace', {
     clearRecent() {
       this.recentFiles = [];
       this.persist();
+    },
+    isStarred(path?: string | null): boolean {
+      if (!path) return false;
+      const key = notePathKey(path);
+      return this.starredFiles.some((p) => notePathKey(p) === key);
+    },
+    toggleStar(path: string): boolean {
+      const trimmed = typeof path === 'string' ? path.trim() : '';
+      if (!trimmed) return false;
+      const key = notePathKey(trimmed);
+      if (this.starredFiles.some((p) => notePathKey(p) === key)) {
+        this.starredFiles = this.starredFiles.filter((p) => notePathKey(p) !== key);
+        this.persist();
+        return false;
+      }
+      this.starredFiles = [trimmed, ...this.starredFiles.filter((p) => notePathKey(p) !== key)];
+      this.persist();
+      return true;
+    },
+    removeStarred(path: string) {
+      if (!path) return;
+      const targetKey = notePathKey(path);
+      const next = this.starredFiles.filter((p) => {
+        const key = notePathKey(p);
+        return key !== targetKey && !key.startsWith(targetKey + '/');
+      });
+      if (next.length !== this.starredFiles.length) {
+        this.starredFiles = next;
+        this.persist();
+      }
+    },
+    migrateStarred(from: string, to: string) {
+      if (!from || !to || from === to) return;
+      let changed = false;
+      const seen = new Set<string>();
+      const next: string[] = [];
+      for (const p of this.starredFiles) {
+        const migrated = migratedNotePath(p, from, to);
+        const candidate = migrated ?? p;
+        if (migrated !== null && migrated !== p) changed = true;
+        const key = notePathKey(candidate);
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(candidate);
+        } else {
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.starredFiles = next;
+        this.persist();
+      }
     },
     /** v4.3.5 — workspace switcher. `setFolder` already runs every time the
      *  user opens a folder (picker or session restore), so threading the

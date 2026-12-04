@@ -24,7 +24,8 @@
  *    a dedicated facade module. Wrap them as their call sites migrate.
  */
 import { safeInvoke } from './tauri-bridge';
-import { hasGitBackend } from './platform';
+import { hasGitBackend, isTauri } from './platform';
+import { proofreadCjkText } from './chinese';
 import type { FileReadResult } from '../types';
 
 /**
@@ -1221,8 +1222,13 @@ export function mcpTestServer<T = unknown>(
   return invokeCommand<T>('mcp_test_server', { config });
 }
 
-/** CJK punctuation/spacing proofread pass (`Issue[]` at the caller). */
-export function cjkProofread<T = unknown>(text: string): Promise<T> {
+/** CJK punctuation/spacing proofread pass (`Issue[]` at the caller).
+ *  Falls back to the isomorphic single-pass JS scanner outside Tauri so web
+ *  preview works smoothly with zero IPC errors. */
+export async function cjkProofread<T = unknown>(text: string): Promise<T> {
+  if (!isTauri()) {
+    return proofreadCjkText(text) as unknown as T;
+  }
   return invokeCommand<T>('cjk_proofread', { text });
 }
 

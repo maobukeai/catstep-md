@@ -27,6 +27,10 @@ import {
   findTableAtCursor,
   tableNavigate,
   performTableAction,
+  sortTableByColumn,
+  transposeTable,
+  parseDelimitedTable,
+  serializeTableCsv,
 } from './markdown-table';
 
 const SRC = ['| a | b |', '|---|---:|', '| 1 | 2 |', '| 3 | 4 |'].join('\n');
@@ -347,6 +351,170 @@ test('tableNavigate Tab and Enter on 0-row delimiter insert a body row', () => {
 test('displayWidth counts ZWJ/combining marks as zero and emoji/CJK accurately', () => {
   assert.equal(displayWidth('e\u0301'), 1);
   assert.equal(displayWidth('中文'), 4);
+});
+
+test('sortTableByColumn sorts numeric columns including thousands separators and percentages without mutating', () => {
+  const model = parseTable(
+    [
+      '| Name | Value | Rate |',
+      '|---|---:|---:|',
+      '| C | 1,200 | 5% |',
+      '| A | -10.5 | 100% |',
+      '| B | 42 | 20.5% |',
+      '| D |  | 0% |',
+    ].join('\n'),
+  )!;
+  const snapshot = JSON.stringify(model);
+
+  const ascVal = sortTableByColumn(model, 1, 'asc');
+  assert.deepEqual(
+    ascVal.rows.map((r) => r[0]),
+    ['A', 'B', 'C', 'D'],
+  );
+
+  const descVal = sortTableByColumn(model, 1, 'desc');
+  assert.deepEqual(
+    descVal.rows.map((r) => r[0]),
+    ['C', 'B', 'A', 'D'],
+  );
+
+  const ascPct = sortTableByColumn(model, 2, 'asc');
+  assert.deepEqual(
+    ascPct.rows.map((r) => r[2]),
+    ['0%', '5%', '20.5%', '100%'],
+  );
+
+  const descPct = sortTableByColumn(model, 2, 'desc');
+  assert.deepEqual(
+    descPct.rows.map((r) => r[2]),
+    ['100%', '20.5%', '5%', '0%'],
+  );
+
+  // Original model must remain untouched
+  assert.equal(JSON.stringify(model), snapshot);
+});
+
+test('sortTableByColumn falls back to natural localeCompare for text and handles edge cases', () => {
+  const model = parseTable(
+    [
+      '| Item | Tag |',
+      '|---|---|',
+      '| item 10 | beta |',
+      '| Item 2 | Alpha |',
+      '| item 1 |  |',
+    ].join('\n'),
+  )!;
+
+  const asc = sortTableByColumn(model, 0, 'asc');
+  assert.deepEqual(
+    asc.rows.map((r) => r[0]),
+    ['item 1', 'Item 2', 'item 10'],
+  );
+
+  const desc = sortTableByColumn(model, 0, 'desc');
+  assert.deepEqual(
+    desc.rows.map((r) => r[0]),
+    ['item 10', 'Item 2', 'item 1'],
+  );
+
+  const byTagDesc = sortTableByColumn(model, 1, 'desc');
+  assert.deepEqual(
+    byTagDesc.rows.map((r) => r[1]),
+    ['beta', 'Alpha', ''],
+  );
+
+  // Out-of-bounds column index does not throw or corrupt
+  const oob = sortTableByColumn(model, 99, 'asc');
+  assert.deepEqual(oob.rows, model.rows);
+});
+
+test('transposeTable swaps rows and columns and resizes aligns cleanly', () => {
+  const model = parseTable(
+    [
+      '| Name | Age | City |',
+      '|:--|---:|:-:|',
+      '| Alice | 30 | NYC |',
+      '| Bob | 25 | LA |',
+    ].join('\n'),
+  )!;
+  const snapshot = JSON.stringify(model);
+
+  const t = transposeTable(model);
+  assert.deepEqual(t.header, ['Name', 'Alice', 'Bob']);
+  assert.deepEqual(t.rows, [
+    ['Age', '30', '25'],
+    ['City', 'NYC', 'LA'],
+  ]);
+  assert.equal(t.aligns.length, 3);
+  assert.equal(JSON.stringify(model), snapshot);
+
+  // Double transpose restores original header and rows
+  const back = transposeTable(t);
+  assert.deepEqual(back.header, model.header);
+  assert.deepEqual(back.rows, model.rows);
+
+  // Header-only table (0 body rows) transposes into a 1-column table
+  const headerOnly = parseTable('| A | B | C |\n|---|---|---|')!;
+  const tHeader = transposeTable(headerOnly);
+  assert.deepEqual(tHeader.header, ['A']);
+  assert.deepEqual(tHeader.rows, [['B'], ['C']]);
+  assert.deepEqual(tHeader.aligns, [null]);
+});
+
+test('parseDelimitedTable auto-detects TSV and RFC-4180 CSV with quotes and edge cases', () => {
+  // Invalid / empty inputs
+  assert.equal(parseDelimitedTable(''), null);
+  assert.equal(parseDelimitedTable('   \n  \r\n '), null);
+  assert.equal(parseDelimitedTable('plain text without delimiters'), null);
+
+  // TSV (Excel / Sheets / Feishu style) with commas inside numeric/text cells
+  const tsv = '\uFEFFName\tRevenue\tNotes\r\nAlice\t1,200\t"Top, performer"\r\nBob\t850\tOK\r\n';
+  const fromTsv = parseDelimitedTable(tsv)!;
+  assert.ok(fromTsv);
+  assert.deepEqual(fromTsv.header, ['Name', 'Revenue', 'Notes']);
+  assert.deepEqual(fromTsv.rows, [
+    ['Alice', '1,200', 'Top, performer'],
+    ['Bob', '850', 'OK'],
+  ]);
+  assert.deepEqual(fromTsv.aligns, [null, null, null]);
+
+  // CSV with quoted commas, escaped quotes, embedded newlines, and ragged rows
+  const csv = 'Name,Quote,Bio\n"Smith, John","He said ""hello""","Line 1\nLine 2"\nJane,Hi';
+  const fromCsv = parseDelimitedTable(csv)!;
+  assert.ok(fromCsv);
+  assert.deepEqual(fromCsv.header, ['Name', 'Quote', 'Bio']);
+  assert.deepEqual(fromCsv.rows, [
+    ['Smith, John', 'He said "hello"', 'Line 1 Line 2'],
+    ['Jane', 'Hi', ''],
+  ]);
+
+  // Single header row with multiple columns is accepted
+  const oneRow = parseDelimitedTable('Col1,Col2,Col3')!;
+  assert.ok(oneRow);
+  assert.deepEqual(oneRow.header, ['Col1', 'Col2', 'Col3']);
+  assert.deepEqual(oneRow.rows, []);
+});
+
+test('serializeTableCsv follows RFC-4180 escaping and round-trips with parseDelimitedTable', () => {
+  const model = {
+    header: ['Name', 'Comment', 'Score'],
+    aligns: [null, null, 'right' as const],
+    rows: [
+      ['Smith, John', 'Said "hi"', '98'],
+      ['Plain', 'No quotes', '100'],
+    ],
+  };
+
+  const csv = serializeTableCsv(model);
+  assert.equal(
+    csv,
+    'Name,Comment,Score\n"Smith, John","Said ""hi""",98\nPlain,No quotes,100',
+  );
+
+  const reparsed = parseDelimitedTable(csv)!;
+  assert.ok(reparsed);
+  assert.deepEqual(reparsed.header, model.header);
+  assert.deepEqual(reparsed.rows, model.rows);
 });
 
 

@@ -948,6 +948,23 @@ fn verify_installer_before_execute(
     Ok(expected)
 }
 
+/// Check whether `file_path` is an authorized installer target.
+///
+/// Both `path_guard::is_authorized` and the `update_dir` fallback MUST compare
+/// normalized (canonicalized + `..`-reduced) paths so `<update_dir>/../../x.exe`
+/// can never slip past `path_within` via uncollapsed `..` components.
+fn is_authorized_installer_path(update_dir: &Path, file_path: &str) -> bool {
+    if file_path.trim().is_empty() {
+        return false;
+    }
+    if super::commands::path_guard::is_authorized(file_path) {
+        return true;
+    }
+    let norm_dir = super::commands::path_guard::normalize(&update_dir.to_string_lossy());
+    let norm_target = super::commands::path_guard::normalize(file_path);
+    super::commands::path_guard::path_within(&norm_dir, &norm_target)
+}
+
 #[tauri::command]
 pub async fn updater_install_and_restart(
     app: AppHandle,
@@ -974,10 +991,7 @@ pub async fn updater_install_and_restart(
     // The installer lives in the updater's own cache directory (an authorized root),
     // so requiring the path to be authorized keeps a compromised WebView from pointing
     // it at an arbitrary executable on disk.
-    let is_authorized = super::commands::path_guard::is_authorized(&file_path)
-        || super::commands::path_guard::path_within(&update_dir, &path);
-
-    if !is_authorized {
+    if !is_authorized_installer_path(&update_dir, &file_path) {
         return Err(format!("path outside authorized roots: {file_path}"));
     }
 
@@ -1373,5 +1387,23 @@ mod tests {
         let proxy = format!("https://ghfast.top/{canonical}");
         assert_eq!(extract_mirror_prefix(&proxy, canonical).as_deref(), Some("https://ghfast.top"));
         assert_eq!(extract_mirror_prefix(canonical, canonical), None);
+    }
+
+    #[test]
+    fn installer_path_guard_rejects_dotdot_traversal_out_of_update_dir() {
+        let dir = std::env::temp_dir().join(format!("catstep-updater-guard-{}", std::process::id()));
+        let update_dir = dir.join("catstep-updates");
+        std::fs::create_dir_all(&update_dir).unwrap();
+        let escaped = update_dir.join("..").join("..").join("evil.exe");
+        assert!(
+            !super::is_authorized_installer_path(&update_dir, &escaped.to_string_lossy()),
+            "dotdot escape out of update_dir must be refused"
+        );
+        let legit = update_dir.join("CatstepMD.msi");
+        assert!(super::is_authorized_installer_path(
+            &update_dir,
+            &legit.to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

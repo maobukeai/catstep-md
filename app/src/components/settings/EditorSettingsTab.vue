@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import { openPathExternal, spellcheckDictsDir, spellcheckListDicts } from '../../lib/commands';
-import { useSettingsStore } from '../../stores/settings';
+import { useSettingsStore, buildEditorFontStack } from '../../stores/settings';
 import { useTabsStore } from '../../stores/tabs';
 import { useToastsStore } from '../../stores/toasts';
 import { useI18n } from '../../i18n';
@@ -18,7 +18,44 @@ const toasts = useToastsStore();
 const { isNarrow } = useViewport();
 const macChord = isMacOS();
 const isPhoneOrTablet = isMobile();
-const isZh = computed(() => (settings.language || 'zh').startsWith('zh'));
+
+const livePreviewFontStack = computed(() => buildEditorFontStack(settings.fontFamily));
+const livePreviewCodeFont = computed(() =>
+  settings.codeFontFamily?.trim()
+    ? `${settings.codeFontFamily.trim()}, "JetBrains Mono", Menlo, Consolas, monospace`
+    : 'var(--font-mono, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace)'
+);
+const livePreviewHeadingFont = computed(() =>
+  settings.headingFontSerif
+    ? 'Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif'
+    : livePreviewFontStack.value
+);
+
+interface PreviewSegment {
+  type: 'text' | 'code' | 'mark';
+  text: string;
+}
+
+function parseSampleInline(raw: string): PreviewSegment[] {
+  const out: PreviewSegment[] = [];
+  const re = /(`[^`]+`|==[^=]+==)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) out.push({ type: 'text', text: raw.slice(last, m.index) });
+    const tok = m[0];
+    if (tok.startsWith('`')) {
+      out.push({ type: 'code', text: tok.slice(1, -1) });
+    } else {
+      out.push({ type: 'mark', text: tok.slice(2, -2) });
+    }
+    last = m.index + tok.length;
+  }
+  if (last < raw.length) out.push({ type: 'text', text: raw.slice(last) });
+  return out;
+}
+
+const sampleBodySegments = computed(() => parseSampleInline(t('settingsPreview.sampleBody')));
 
 function withChord(key: string, actionId: string): string {
   return t(key, { key: shortcutLabel(actionId, settings.keybindings, macChord) || '—' });
@@ -58,7 +95,61 @@ void refreshSpellDicts();
 
 <template>
   <div class="settings-tab-pane">
-    <!-- Group 1: 编辑器习惯 -->
+    <!-- Live Typography & Editor Behavior Micro-Preview Card -->
+    <div class="settings-group">
+      <div class="settings-group__card">
+        <div class="live-typo-preview" data-testid="editor-live-typo-preview">
+          <div class="live-typo-preview__bar">
+            <span class="live-typo-preview__label">
+              <span class="live-typo-preview__dot" aria-hidden="true"></span>
+              {{ t('settingsPreview.liveCardTitle') }}
+            </span>
+            <div class="live-typo-preview__chips">
+              <span class="live-typo-chip">{{ settings.fontSize }}px</span>
+              <span class="live-typo-chip">LH {{ settings.lineHeight }}</span>
+              <span class="live-typo-chip live-typo-chip--font">{{ settings.previewFitWidth ? '100%' : `${settings.previewMaxWidth}px` }}</span>
+            </div>
+          </div>
+          <div
+            class="live-typo-preview__stage"
+            :style="{
+              fontFamily: livePreviewFontStack,
+              fontSize: `${settings.fontSize}px`,
+              lineHeight: String(settings.lineHeight),
+            }"
+          >
+            <div class="live-typo-line">
+              <span v-if="settings.showLineNumbers" class="live-typo-gutter" aria-hidden="true">01</span>
+              <div
+                class="live-typo-heading"
+                :style="{ fontFamily: livePreviewHeadingFont, marginBottom: `${Math.max(0.25, settings.paragraphSpacing * 0.45)}em` }"
+              >
+                {{ t('settingsPreview.sampleHeading') }}
+              </div>
+            </div>
+            <div class="live-typo-line">
+              <span v-if="settings.showLineNumbers" class="live-typo-gutter" aria-hidden="true">02</span>
+              <p
+                class="live-typo-body"
+                :class="{ 'live-typo-body--nowrap': !settings.wordWrap }"
+              >
+                <template v-for="(seg, idx) in sampleBodySegments" :key="idx">
+                  <code
+                    v-if="seg.type === 'code'"
+                    class="live-typo-code"
+                    :style="{ fontFamily: livePreviewCodeFont }"
+                  >{{ seg.text }}</code>
+                  <mark v-else-if="seg.type === 'mark'" class="live-typo-highlight">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Group 1: Editor Habits -->
     <div class="settings-group">
       <div class="settings-group__title">{{ t('settings.groupEditorHabits') }}</div>
       <div class="settings-group__card">
@@ -66,7 +157,7 @@ void refreshSpellDicts();
         <label class="setting-row setting-row--clickable" data-setting-anchor="wordWrap">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.wordWrap') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '文本自动折行显示，防止水平滚动条' : 'Wrap long lines to fit editor width' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.wordWrapHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.wordWrap" @change="settings.toggleWordWrap()" />
@@ -77,7 +168,7 @@ void refreshSpellDicts();
         <label class="setting-row setting-row--clickable" data-setting-anchor="lineNumbers">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.lineNumbers') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '在编辑器左侧显示行号栏' : 'Show line numbers on the left margin' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.lineNumbersHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.showLineNumbers" @change="settings.toggleLineNumbers()" />
@@ -88,7 +179,7 @@ void refreshSpellDicts();
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.solidCursor') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '光标常亮静止不闪烁，减少视觉干扰' : 'Non-blinking steady cursor' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.solidCursorHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.solidCursor" @change="settings.toggleSolidCursor()" />
@@ -99,7 +190,7 @@ void refreshSpellDicts();
         <label class="setting-row setting-row--clickable" data-setting-anchor="livePreview">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.livePreview') }}</span>
-            <p class="setting-row__hint">{{ isZh ? 'Typora 风格实时就地渲染，光标所在处展开语法' : 'Typora-style inline live preview' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.livePreviewHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.livePreview" @change="settings.toggleLivePreview()" />
@@ -109,8 +200,8 @@ void refreshSpellDicts();
         <!-- Row: Limit editor width (Desktop only) -->
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
-            <span class="setting-row__title">{{ t('settings.limitEditorWidth') || '居中限制编辑器最大宽度' }}</span>
-            <p class="setting-row__hint">{{ isZh ? '宽屏显示器下保持舒适的人体工程学阅读行长' : 'Keep comfortable reading line length on wide screens' }}</p>
+            <span class="setting-row__title">{{ t('settings.limitEditorWidth') }}</span>
+            <p class="setting-row__hint">{{ t('settingsPreview.limitEditorWidthHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.limitEditorWidth" @change="settings.toggleLimitEditorWidth()" />
@@ -162,22 +253,22 @@ void refreshSpellDicts();
           </div>
         </label>
 
-        <!-- Row: Vim 模式 (桌面端专享) -->
+        <!-- Row: Vim mode (Desktop only) -->
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.vimMode') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '启用 CodeMirror 原生 Vim 键盘编辑模式与快捷键' : 'Enable Vim keybindings for CodeMirror editor' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.vimModeHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.vimMode" @change="settings.toggleVimMode()" />
           </div>
         </label>
 
-        <!-- Row: 斜杠命令 -->
+        <!-- Row: Slash commands -->
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.slashCommandsEnabled') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '在新行开头输入 / 快速唤出格式与组件插入菜单' : 'Type / at the start of a line to insert blocks' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.slashCommandsHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input
@@ -188,11 +279,11 @@ void refreshSpellDicts();
           </div>
         </label>
 
-        <!-- Row: 富文本粘贴转 Markdown -->
+        <!-- Row: Paste rich text as Markdown -->
         <label class="setting-row setting-row--clickable" data-setting-anchor="pasteRichText">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.pasteRichTextAsMarkdown') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '从网页、飞书、Notion、Word 等复制时，将剪贴板富文本（加粗、链接、列表、表格等）转换为 Markdown' : 'Convert clipboard rich text (bold, links, lists, tables…) to Markdown when pasting from browsers, Feishu, Notion, Word, etc.' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.pasteRichTextHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input
@@ -258,7 +349,7 @@ void refreshSpellDicts();
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.previewFitWidth') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '预览区域铺满窗口，忽略最大宽度限制' : 'Fit preview area to window width' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.previewFitWidthHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.previewFitWidth" @change="settings.togglePreviewFitWidth()" />
@@ -293,7 +384,7 @@ void refreshSpellDicts();
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.previewMaxWidth !== 760 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (760px)' : 'Click or press Enter on slider to reset (760px)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '760px' })"
                 @click="previewMaxWidthSliderRef?.resetToDefault(); settings.setPreviewMaxWidth(760)"
               >
                 {{ settings.previewMaxWidth }}px
@@ -352,7 +443,7 @@ void refreshSpellDicts();
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.showOutline') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '在编辑区侧边默认浮现目录大纲导航' : 'Show outline panel by default' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.showOutlineHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.showOutline" @change="onToggleOutlineGlobal()" />
@@ -363,7 +454,7 @@ void refreshSpellDicts();
         <div v-if="!isPhoneOrTablet && !isNarrow" class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.outlineSide') }}</label>
-            <p class="setting-row__hint">{{ isZh ? '控制大纲停靠在编辑区左侧或右侧' : 'Position outline on left or right' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.outlineSideHint') }}</p>
           </div>
           <div class="setting-row__control">
             <select
@@ -380,7 +471,7 @@ void refreshSpellDicts();
         <div class="setting-row" data-setting-anchor="outline">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.outlineMarker') }}</label>
-            <p class="setting-row__hint">{{ isZh ? '大纲各级标题前的前缀标识风格' : 'Prefix style for heading items in outline' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.outlineMarkerHint') }}</p>
           </div>
           <div class="setting-row__control">
             <select
@@ -413,7 +504,7 @@ void refreshSpellDicts();
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.showFileTree') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '侧边栏显示文件目录树导航' : 'Show file explorer in sidebar' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.showFileTreeHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.showFileTree" @change="settings.toggleFileTree()" />
@@ -424,7 +515,7 @@ void refreshSpellDicts();
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.showBacklinks') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '侧边栏显示当前笔记的双向反向链接' : 'Show bidirectional backlinks in sidebar' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.showBacklinksHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.showBacklinks" @change="settings.toggleBacklinks()" />
@@ -435,7 +526,7 @@ void refreshSpellDicts();
         <label v-if="!isPhoneOrTablet && !isNarrow" class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.showTagsPanel') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '侧边栏显示工作区全部标签面板' : 'Show workspace tags explorer in sidebar' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.showTagsPanelHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.showTagsPanel" @change="settings.toggleTagsPanel()" />
@@ -444,15 +535,15 @@ void refreshSpellDicts();
       </div>
     </div>
 
-    <!-- Group 4: 写作统计与专注 -->
+    <!-- Group 4: Writing Stats & Focus -->
     <div class="settings-group">
       <div class="settings-group__title">{{ t('settings.groupWritingStats') }}</div>
       <div class="settings-group__card">
-        <!-- Row: 字数统计 -->
+        <!-- Row: Word count -->
         <label class="setting-row setting-row--clickable" data-setting-anchor="stats">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('writingStats.showInStatusBar') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '在底部状态栏实时显示当前文章字数与预计阅读时长' : 'Display word count and reading time in status bar' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.showWritingStatsHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input
@@ -520,11 +611,11 @@ void refreshSpellDicts();
           </div>
         </label>
 
-        <!-- Row: 默认专注时长 -->
+        <!-- Row: Default focus duration -->
         <div class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('pomodoro.defaultDuration') }}</label>
-            <p class="setting-row__hint">{{ isZh ? '每次开启番茄钟时的倒计时分钟数' : 'Default countdown duration for new sessions' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.pomodoroDurationHint') }}</p>
           </div>
           <div class="setting-row__control">
             <div class="setting-pomodoro-ctrl">
@@ -540,7 +631,7 @@ void refreshSpellDicts();
                 <option value="25">25 {{ t('pomodoro.minShort') }}</option>
                 <option value="50">50 {{ t('pomodoro.minShort') }}</option>
                 <option value="90">90 {{ t('pomodoro.minShort') }}</option>
-                <option value="custom">{{ isZh ? '自定义' : 'Custom' }}</option>
+                <option value="custom">{{ t('settingsPreview.customOption') }}</option>
               </select>
               <input
                 type="number"
@@ -558,22 +649,22 @@ void refreshSpellDicts();
       </div>
     </div>
 
-    <!-- Group 5: 拼写检查与词典 -->
+    <!-- Group 5: Spellcheck & Dictionaries -->
     <div class="settings-group">
-      <div class="settings-group__title">{{ isZh ? '拼写检查与词典' : 'Spellcheck & Dictionaries' }}</div>
+      <div class="settings-group__title">{{ t('settingsPreview.groupSpellcheck') }}</div>
       <div class="settings-group__card">
-        <!-- Row: 离线 Hunspell 拼写检查 -->
+        <!-- Row: Offline Hunspell spellcheck -->
         <label class="setting-row setting-row--clickable" data-setting-anchor="spellcheck">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.spellcheckEnabled') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '基于本地词典对英文及多语言拼写错误进行波浪线标记' : 'Highlight spelling mistakes using offline Hunspell dictionaries' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.spellcheckEnabledHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.spellcheckEnabled" @change="settings.toggleSpellcheckEnabled()" />
           </div>
         </label>
 
-        <!-- Row: 拼写校对词典语言 (仅开启时展开) -->
+        <!-- Row: Dictionary language -->
         <div v-if="settings.spellcheckEnabled || settings.spellCheck" class="setting-row">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.spellcheckLang') }}</label>
@@ -594,11 +685,11 @@ void refreshSpellDicts();
           </div>
         </div>
 
-        <!-- Row: 浏览器原生拼写检查 -->
+        <!-- Row: Native webview spellcheck -->
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <span class="setting-row__title">{{ t('settings.spellCheck') }}</span>
-            <p class="setting-row__hint">{{ isZh ? '调用操作系统 Webview 底层原生输入拼写校正' : 'Use system webview native input spellcheck' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.spellCheckNativeHint') }}</p>
           </div>
           <div class="setting-row__control">
             <input type="checkbox" :checked="settings.spellCheck" @change="settings.toggleSpellCheck()" />
@@ -663,11 +754,11 @@ void refreshSpellDicts();
           </div>
         </div>
 
-        <!-- Row: 图床服务商 -->
+        <!-- Row: Image uploader -->
         <div class="setting-row" data-setting-anchor="imageUpload">
           <div class="setting-row__info">
             <label class="setting-row__title">{{ t('settings.imageUploaderSection') }}</label>
-            <p class="setting-row__hint">{{ isZh ? '配置图片粘贴或插入时自动上传到的外部云存储或 CDN' : 'Upload images to cloud storage / CDN on insert or paste' }}</p>
+            <p class="setting-row__hint">{{ t('settingsPreview.imageUploaderHint') }}</p>
           </div>
           <div class="setting-row__control">
             <select
@@ -906,21 +997,21 @@ void refreshSpellDicts();
           </div>
         </label>
 
-        <!-- Row: 全局速记热键状态 (仅桌面端) -->
+        <!-- Row: Global quick capture hotkey (Desktop only) -->
         <div v-if="!isPhoneOrTablet && settings.inboxWorkflowEnabled" class="setting-row">
           <div class="setting-row__info">
-            <span class="setting-row__title">{{ isZh ? '全局速记浮窗 (快速捕获)' : 'Global Quick Capture' }}</span>
-            <p class="setting-row__hint">{{ isZh ? '在任何应用中按下热键唤出极简速记浮窗，随时记录灵感直达待整理箱。' : 'Press hotkey anywhere across desktop to record thoughts straight into Inbox.' }}</p>
+            <span class="setting-row__title">{{ t('settingsPreview.quickCaptureTitle') }}</span>
+            <p class="setting-row__hint">{{ t('settingsPreview.quickCaptureHint') }}</p>
           </div>
           <div class="setting-row__control">
             <kbd v-if="settings.quickCaptureEnabled && settings.quickCaptureShortcut" class="kb-chip">
               {{ formatTauriChord(settings.quickCaptureShortcut, macChord) }}
             </kbd>
             <span v-else-if="!settings.quickCaptureEnabled" class="inbox-qc-disabled-text">
-              {{ isZh ? '已停用' : 'Disabled' }}
+              {{ t('settingsPreview.statusDisabled') }}
             </span>
             <span v-else class="inbox-qc-disabled-text">
-              {{ isZh ? '未绑定' : 'Unbound' }}
+              {{ t('settingsPreview.statusUnbound') }}
             </span>
           </div>
         </div>
@@ -932,92 +1023,148 @@ void refreshSpellDicts();
 <style scoped>
 @import './settings-common.css';
 
-.settings-tab-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.settings-group {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 0;
-}
-
-.settings-group__title {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  margin: 0 0 6px 2px;
-}
-
-.settings-group__card {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+/* Live Typography Micro-Preview Card */
+.live-typo-preview {
+  position: relative;
+  padding: 12px 14px 14px;
+  background:
+    radial-gradient(ellipse at top right, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 65%),
+    color-mix(in srgb, var(--bg) 52%, var(--bg-elev));
   overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
-.setting-row {
+.live-typo-preview::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 35%, #f59e0b), transparent);
+  opacity: 0.72;
+}
+
+.live-typo-preview__bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  transition: background-color 0.12s ease;
-  margin: 0;
-}
-
-.setting-row:last-child {
-  border-bottom: none;
-}
-
-.setting-row--clickable {
-  cursor: pointer;
-  user-select: none;
-}
-
-.setting-row:hover {
-  background: color-mix(in srgb, var(--bg-hover) 40%, transparent);
-}
-
-.setting-row__info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.setting-row__title {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text);
-  line-height: 1.35;
-}
-
-.setting-row__hint {
-  font-size: 10.5px;
-  color: var(--text-faint);
-  line-height: 1.35;
-  margin: 0;
-}
-
-.setting-row__control {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.live-typo-preview__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.live-typo-preview__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.live-typo-preview__chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.live-typo-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 999px;
+  padding: 1px 7px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.live-typo-chip--font {
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-hover) 65%, var(--bg));
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.live-typo-preview__stage {
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: 10px;
+  padding: 11px 14px;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: font-size 0.14s ease, line-height 0.14s ease;
+  overflow-x: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.live-typo-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.live-typo-gutter {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  color: var(--text-faint);
+  user-select: none;
+  opacity: 0.72;
+}
+
+.live-typo-heading {
+  font-size: 1.18em;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+  min-width: 0;
+}
+
+.live-typo-body {
+  margin: 0;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.live-typo-body--nowrap {
+  white-space: nowrap;
+  word-break: normal;
+}
+
+.live-typo-code {
+  font-size: 0.88em;
+  padding: 1px 5px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  color: var(--accent);
+}
+
+.live-typo-highlight {
+  background: linear-gradient(180deg, transparent 15%, rgba(245, 158, 11, 0.28) 15%, rgba(245, 158, 11, 0.34) 92%, transparent 92%);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 3px;
 }
 
 .setting-row select,
 .setting-compact-select {
-  width: 140px;
+  width: 148px;
   height: 30px;
   padding: 2px 28px 2px 10px;
   border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
@@ -1034,6 +1181,7 @@ void refreshSpellDicts();
 .setting-row select:focus,
 .setting-compact-select:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 /* Micro Toggle Switch (Export Tab Parity) */
@@ -1041,9 +1189,9 @@ void refreshSpellDicts();
 .micro-toggle {
   appearance: none;
   -webkit-appearance: none;
-  width: 30px !important;
-  height: 17px !important;
-  border-radius: 17px !important;
+  width: 32px !important;
+  height: 18px !important;
+  border-radius: 18px !important;
   background: color-mix(in srgb, var(--text-faint) 45%, transparent) !important;
   cursor: pointer;
   position: relative;
@@ -1060,8 +1208,8 @@ void refreshSpellDicts();
   position: absolute !important;
   top: 3px !important;
   left: 3px !important;
-  width: 11px !important;
-  height: 11px !important;
+  width: 12px !important;
+  height: 12px !important;
   border-radius: 50% !important;
   background: #ffffff !important;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25) !important;
@@ -1075,7 +1223,7 @@ void refreshSpellDicts();
 
 .setting-row input[type='checkbox']:checked::after,
 .micro-toggle:checked::after {
-  transform: translateX(13px) !important;
+  transform: translateX(14px) !important;
 }
 
 /* Slider ctrl & Badges */
@@ -1090,8 +1238,8 @@ void refreshSpellDicts();
   font-size: 11px;
   color: var(--text-muted);
   background: var(--bg-hover);
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1102,19 +1250,20 @@ void refreshSpellDicts();
 }
 
 .btn-setting {
-  height: 26px;
+  height: 28px;
   padding: 3px 10px;
   font-size: 11.5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
   background: var(--bg);
   color: var(--text);
   cursor: pointer;
 }
 
 .btn-setting:hover {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   border-color: var(--accent);
+  color: var(--accent);
 }
 
 .setting-pomodoro-ctrl {
@@ -1123,19 +1272,19 @@ void refreshSpellDicts();
   gap: 6px;
 }
 .setting-pomodoro-ctrl select {
-  width: 90px;
-  height: 27px;
-  font-size: 11.5px;
+  width: 96px;
+  height: 30px;
+  font-size: 12px;
 }
 .setting-pomodoro-ctrl .setting-num-input {
-  width: 52px;
-  height: 27px;
+  width: 56px;
+  height: 30px;
   padding: 2px 6px;
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
   color: var(--text);
-  border-radius: 4px;
-  font-size: 11.5px;
+  border-radius: 8px;
+  font-size: 12px;
   box-sizing: border-box;
 }
 .setting-unit {
@@ -1145,36 +1294,60 @@ void refreshSpellDicts();
 .setting-text-input {
   width: 100%;
   max-width: 240px;
-  height: 27px;
-  padding: 2px 8px;
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  background: var(--bg);
+  height: 30px;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 72%, var(--bg));
   color: var(--text);
-  border-radius: 4px;
-  font-size: 11.5px;
+  border-radius: 8px;
+  font-size: 12px;
   box-sizing: border-box;
   outline: none;
 }
 .setting-text-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .setting-text-input--mono {
   font-family: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
-  font-size: 11px;
+  font-size: 11.5px;
 }
 .kb-chip {
   display: inline-flex;
   align-items: center;
-  padding: 2px 7px;
+  padding: 3px 8px;
   font-size: 11px;
   font-family: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
   background: var(--bg);
-  border: 1px solid var(--border-faint, rgba(128, 128, 128, 0.25));
-  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 6px;
   color: var(--text);
 }
 .inbox-qc-disabled-text {
   font-size: 11px;
   color: var(--text-faint);
+}
+</style>
+
+<style>
+:root.narrow-viewport .setting-pomodoro-ctrl {
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+:root.narrow-viewport .setting-pomodoro-ctrl select {
+  flex: 1;
+  min-width: 110px;
+  min-height: 36px;
+}
+
+:root.narrow-viewport .setting-pomodoro-ctrl .setting-num-input {
+  min-height: 36px;
+  width: 68px;
+}
+
+:root.narrow-viewport .setting-text-input {
+  max-width: 100%;
+  min-height: 36px;
 }
 </style>

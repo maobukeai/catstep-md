@@ -1,23 +1,14 @@
 /**
- * cm-slash-commands.ts — Affine/Notion-style "/" slash command popup.
+ * cm-slash-commands.ts — Aurora Categorized "/" Slash Command Popup 2.0.
  *
  * Triggered when the user types `/` at the start of a line or after
- * whitespace in a markdown buffer. Pops a floating menu of insertable
- * Markdown blocks (heading, list, code, table, …); typing further
- * filters; ↑↓ navigate; Enter inserts; Esc dismisses.
- *
- * Implemented as:
- *   - StateField<SlashState | null>  — tracks the active query / range
- *   - showTooltip facet              — renders the floating popup near
- *                                      the trigger position
- *   - keymap Prec.highest            — captures ↑↓/Enter/Esc only when
- *                                      the popup is open
- *   - update listener                — opens / closes / refines query
- *                                      as the doc changes
- *
- * v2.5 — bonus feature for GitHub Discussion #30.
- *
- * No external deps — pure CodeMirror 6 + DOM.
+ * whitespace in a markdown buffer.
+ *   - Empty query browse mode: grouped by `SlashCategory` with localized
+ *     section headers.
+ *   - Active query filter mode: flat relevance-ranked list supporting
+ *     English ids, Pinyin keywords, and localized CJK labels.
+ *   - Touch-safe tap-to-insert (without blurring the editor) + automatic
+ *     viewport boundary clamping for desktop & mobile viewports.
  */
 
 import {
@@ -36,11 +27,16 @@ import {
 } from '@codemirror/view';
 import { syntaxTree } from '@codemirror/language';
 
+import { useI18n } from '../i18n';
 import {
   SLASH_BLOCKS,
+  SLASH_CATEGORY_ORDER,
+  SLASH_CATEGORY_I18N_KEYS,
+  SLASH_CATEGORY_FALLBACK_LABELS,
   filterBlocks,
   expandSnippet,
   type SlashBlock,
+  type SlashCategory,
 } from './slash-blocks';
 
 // ---------------------------------------------------------------------------
@@ -51,8 +47,8 @@ export interface SlashCommandsConfig {
   /** Reactive on/off. Returning false disables the trigger entirely. */
   enabled: () => boolean;
   /**
-   * Per-id label overrides. Optional — falls back to the block's
-   * built-in English label.
+   * Per-id label overrides (also queried for category keys like `catHeadings`).
+   * Optional — falls back to `slash.*` i18n keys and built-in English labels.
    */
   labelFor?: (id: string) => string | undefined;
   /** Per-id hint overrides. */
@@ -70,9 +66,9 @@ interface SlashState {
   triggerPos: number;
   /** End of the typed query (cursor position). */
   end: number;
-  /** Substring after `/`, lower-cased filter source. */
+  /** Substring after `/`, filter source. */
   query: string;
-  /** Currently highlighted entry in the filtered list. */
+  /** Currently highlighted entry in the visible flat list. */
   selectedIndex: number;
 }
 
@@ -113,7 +109,6 @@ const slashStateField = StateField.define<SlashState | null>({
       if (sel < value.triggerPos) return null;
       const triggerLine = tr.state.doc.lineAt(value.triggerPos);
       if (sel > triggerLine.to) return null;
-      // Cursor moved past the typed query end — accept it as the new end.
       const newEnd = Math.max(value.triggerPos + 1, sel);
       const newQuery = tr.state.doc.sliceString(value.triggerPos + 1, newEnd);
       if (/[\s,;\n]/.test(newQuery)) return null;
@@ -130,22 +125,37 @@ const slashStateField = StateField.define<SlashState | null>({
 });
 
 // ---------------------------------------------------------------------------
-// Tooltip rendering
+// Localized lookup + visible-order resolution
 // ---------------------------------------------------------------------------
 
 let activeConfig: SlashCommandsConfig | null = null;
 
-function buildTooltip(state: SlashState): Tooltip {
-  return {
-    pos: state.triggerPos,
-    above: false,
-    arrow: false,
-    create: (view) => renderPopup(view, state),
-  };
+function translateSlashKey(subKey: string): string | undefined {
+  try {
+    const { t } = useI18n();
+    const fullKey = `slash.${subKey}`;
+    const value = t(fullKey);
+    return value && value !== fullKey ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function localizedLabelForId(id: string): string | undefined {
+  return activeConfig?.labelFor?.(id) ?? translateSlashKey(id);
 }
 
 function labelOf(b: SlashBlock): string {
-  return activeConfig?.labelFor?.(b.id) ?? b.label;
+  return localizedLabelForId(b.id) ?? b.label;
+}
+
+function categoryLabelOf(cat: SlashCategory): string {
+  const key = SLASH_CATEGORY_I18N_KEYS[cat];
+  return (
+    activeConfig?.labelFor?.(key) ??
+    translateSlashKey(key) ??
+    SLASH_CATEGORY_FALLBACK_LABELS[cat]
+  );
 }
 
 function hintOf(b: SlashBlock): string {
@@ -159,19 +169,50 @@ function emptyHintFor(query: string): string {
   );
 }
 
-function localizedFilterBlocks(blocks: SlashBlock[], query: string): SlashBlock[] {
-  const base = filterBlocks(blocks, query);
-  if (!query) return base;
-  const q = query.toLowerCase();
+function groupedBrowseBlocks(blocks: SlashBlock[]): SlashBlock[] {
+  const buckets = new Map<SlashCategory, SlashBlock[]>();
+  for (const cat of SLASH_CATEGORY_ORDER) buckets.set(cat, []);
+  for (const b of blocks) {
+    const list = buckets.get(b.category);
+    if (list) list.push(b);
+  }
+  const ordered: SlashBlock[] = [];
+  for (const cat of SLASH_CATEGORY_ORDER) {
+    const list = buckets.get(cat);
+    if (list && list.length > 0) ordered.push(...list);
+  }
+  return ordered;
+}
+
+function getVisibleBlocks(blocks: SlashBlock[], query: string): SlashBlock[] {
+  const trimmed = query.trim();
+  if (!trimmed) return groupedBrowseBlocks(blocks);
+
+  const base = filterBlocks(blocks, trimmed, localizedLabelForId);
+  const q = trimmed.toLowerCase();
   const seen = new Set(base.map((b) => b.id));
   const extra: SlashBlock[] = [];
   for (const b of blocks) {
     if (seen.has(b.id)) continue;
-    if (labelOf(b).toLowerCase().includes(q) || hintOf(b).toLowerCase().includes(q)) {
+    if (hintOf(b).toLowerCase().includes(q)) {
       extra.push(b);
     }
   }
   return [...base, ...extra];
+}
+
+// ---------------------------------------------------------------------------
+// Tooltip rendering (Aurora Glass Card + Categories + Touch & Viewport Guard)
+// ---------------------------------------------------------------------------
+
+function buildTooltip(state: SlashState): Tooltip {
+  return {
+    pos: state.triggerPos,
+    above: false,
+    strictSide: false,
+    arrow: false,
+    create: (view) => renderPopup(view, state),
+  };
 }
 
 function renderPopup(view: EditorView, initial: SlashState): TooltipView {
@@ -180,18 +221,154 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
   root.setAttribute('role', 'listbox');
   root.setAttribute('aria-label', 'Slash commands');
 
+  // Keep editor focused when tapping/clicking anywhere inside the popup chrome
+  // (e.g. category headers or scrollbar area) on desktop pointers.
+  root.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+  });
+
   let lastQuery = '<NEVER>';
   let lastSelectedIndex = -1;
   let rowEls: HTMLDivElement[] = [];
+  let rafId: number | null = null;
+
+  const clampToViewport = () => {
+    if (typeof window === 'undefined' || !root.isConnected) return;
+    root.style.marginLeft = '';
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vh > 0) {
+      const cap = Math.max(150, Math.min(264, Math.floor(vh - 24)));
+      root.style.maxHeight = `${cap}px`;
+    }
+    const rect = root.getBoundingClientRect();
+    if (rect.width <= 0 || vw <= 0) return;
+    let shiftX = 0;
+    if (rect.right > vw - margin) {
+      shiftX = vw - margin - rect.right;
+      if (rect.left + shiftX < margin) {
+        shiftX = margin - rect.left;
+      }
+    } else if (rect.left < margin) {
+      shiftX = margin - rect.left;
+    }
+    if (Math.abs(shiftX) > 0.5) {
+      root.style.marginLeft = `${Math.round(shiftX)}px`;
+    }
+  };
+
+  const scheduleClamp = () => {
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      return;
+    }
+    if (rafId !== null) window.cancelAnimationFrame(rafId);
+    rafId = window.requestAnimationFrame(() => {
+      rafId = null;
+      clampToViewport();
+    });
+  };
+
+  const createRowEl = (b: SlashBlock, flatIndex: number): HTMLDivElement => {
+    const row = document.createElement('div');
+    row.className = 'cm-slash-row';
+    row.setAttribute('role', 'option');
+    row.setAttribute('data-id', b.id);
+    row.setAttribute('data-category', b.category);
+    if (b.id.startsWith('callout_')) {
+      row.setAttribute('data-callout', b.id.slice('callout_'.length));
+    }
+
+    const icon = document.createElement('span');
+    icon.className = 'cm-slash-icon';
+    icon.textContent = b.icon;
+    row.appendChild(icon);
+
+    const label = document.createElement('span');
+    label.className = 'cm-slash-label';
+    label.textContent = labelOf(b);
+    row.appendChild(label);
+
+    const hint = document.createElement('span');
+    hint.className = 'cm-slash-hint';
+    hint.textContent = hintOf(b);
+    row.appendChild(hint);
+
+    let touchTracking = false;
+    let touchStartX = 0;
+    let touchStartY = 0;
+
+    row.addEventListener('mousedown', (ev) => {
+      // Prevent the editor losing focus before click runs.
+      ev.preventDefault();
+    });
+
+    row.addEventListener('pointerdown', (ev) => {
+      if (ev.pointerType !== 'touch') {
+        ev.preventDefault();
+      }
+    });
+
+    row.addEventListener(
+      'touchstart',
+      (ev) => {
+        if (ev.touches.length !== 1) {
+          touchTracking = false;
+          return;
+        }
+        touchTracking = true;
+        touchStartX = ev.touches[0].clientX;
+        touchStartY = ev.touches[0].clientY;
+      },
+      { passive: true },
+    );
+
+    row.addEventListener('touchend', (ev) => {
+      if (!touchTracking) return;
+      touchTracking = false;
+      const touch = ev.changedTouches[0];
+      if (!touch) return;
+      const dx = Math.abs(touch.clientX - touchStartX);
+      const dy = Math.abs(touch.clientY - touchStartY);
+      if (dx < 10 && dy < 10) {
+        // Direct touch tap: prevent blur/delayed synthetic click and insert immediately.
+        ev.preventDefault();
+        ev.stopPropagation();
+        const cur = view.state.field(slashStateField, false);
+        if (!cur) return;
+        insertBlock(view, cur, b);
+      }
+    });
+
+    row.addEventListener('touchcancel', () => {
+      touchTracking = false;
+    });
+
+    row.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      const cur = view.state.field(slashStateField, false);
+      if (!cur) return;
+      insertBlock(view, cur, b);
+    });
+
+    row.addEventListener('mousemove', () => {
+      // v4.5.x issue #93 — use mousemove (not mouseenter) so wheel-scrolling
+      // the popup doesn't hijack the active selection under a stationary cursor.
+      const cur = view.state.field(slashStateField, false);
+      if (!cur || cur.selectedIndex === flatIndex) return;
+      view.dispatch({
+        effects: setSlashState.of({ ...cur, selectedIndex: flatIndex }),
+      });
+    });
+
+    return row;
+  };
 
   /**
    * Build the row DOM ONCE per filter-result change. Selected-index updates
-   * (the keyboard hot path) just toggle the active class on the existing
-   * rows so synthetic mouseenter events don't fire under a stationary
-   * cursor (issue #80). The active row also scrollIntoView so users can
-   * see what's highlighted when the list is taller than the popup.
+   * (the keyboard hot path) just toggle the active class on the existing rows.
    */
-  const rebuildRows = (filtered: SlashBlock[]) => {
+  const rebuildRows = (filtered: SlashBlock[], isGrouped: boolean) => {
     root.replaceChildren();
     rowEls = [];
 
@@ -200,58 +377,27 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
       empty.className = 'cm-slash-empty';
       empty.textContent = emptyHintFor(lastQuery);
       root.appendChild(empty);
+      scheduleClamp();
       return;
     }
 
+    let lastCat: SlashCategory | null = null;
     filtered.forEach((b, i) => {
-      const row = document.createElement('div');
-      row.className = 'cm-slash-row';
-      row.setAttribute('role', 'option');
-      row.setAttribute('data-id', b.id);
-
-      const icon = document.createElement('span');
-      icon.className = 'cm-slash-icon';
-      icon.textContent = b.icon;
-      row.appendChild(icon);
-
-      const label = document.createElement('span');
-      label.className = 'cm-slash-label';
-      label.textContent = labelOf(b);
-      row.appendChild(label);
-
-      const hint = document.createElement('span');
-      hint.className = 'cm-slash-hint';
-      hint.textContent = hintOf(b);
-      row.appendChild(hint);
-
-      row.addEventListener('mousedown', (ev) => {
-        // Prevent the editor losing focus before our handler runs.
-        ev.preventDefault();
-      });
-      row.addEventListener('click', () => {
-        const cur = view.state.field(slashStateField, false);
-        if (!cur) return;
-        insertBlock(view, cur, b);
-      });
-      row.addEventListener('mousemove', () => {
-        // v4.5.x issue #93 — use mousemove (not mouseenter) so that
-        // wheel-scrolling the popup doesn't hijack the selection. With
-        // mouseenter, rows moving under a stationary cursor during a
-        // scroll fire synthetic enter events and the highlight jumps
-        // around. mousemove only fires on real pointer movement, so
-        // scrolling stays smooth while genuine hover still updates the
-        // selection — the "mouse hover updates selection" UX users
-        // expect. (Same fix applied to CommandPalette.vue in f5f47a8.)
-        const cur = view.state.field(slashStateField, false);
-        if (!cur || cur.selectedIndex === i) return;
-        view.dispatch({
-          effects: setSlashState.of({ ...cur, selectedIndex: i }),
-        });
-      });
-
+      if (isGrouped && b.category !== lastCat) {
+        lastCat = b.category;
+        const header = document.createElement('div');
+        header.className = 'cm-slash-category';
+        header.setAttribute('role', 'presentation');
+        header.setAttribute('data-category', b.category);
+        header.textContent = categoryLabelOf(b.category);
+        root.appendChild(header);
+      }
+      const row = createRowEl(b, i);
       root.appendChild(row);
       rowEls.push(row);
     });
+
+    scheduleClamp();
   };
 
   const setActive = (idx: number) => {
@@ -260,24 +406,20 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
       rowEls[i].classList.toggle('cm-slash-row--active', active);
       rowEls[i].setAttribute('aria-selected', active ? 'true' : 'false');
       if (active) {
-        // v4.3.x issue #80 — keep the highlighted row in view when the
-        // user pages through a list taller than the popup. `nearest`
-        // scrolls only when needed (avoids jitter on every keystroke).
         rowEls[i].scrollIntoView({ block: 'nearest' });
       }
     }
   };
 
   const repaint = (s: SlashState) => {
-    const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
+    const filtered = getVisibleBlocks(SLASH_BLOCKS, s.query);
     const clamped = clampIndex(s.selectedIndex, filtered.length);
     const queryChanged = s.query !== lastQuery;
     const indexChanged = clamped !== lastSelectedIndex;
     if (!queryChanged && !indexChanged) return;
     if (queryChanged) {
       lastQuery = s.query;
-      rebuildRows(filtered);
-      // The new list of rows means we have to re-apply the active class.
+      rebuildRows(filtered, s.query.trim().length === 0);
       setActive(clamped);
     } else {
       setActive(clamped);
@@ -289,16 +431,20 @@ function renderPopup(view: EditorView, initial: SlashState): TooltipView {
 
   return {
     dom: root,
-    offset: { x: 0, y: 4 },
+    offset: { x: 0, y: 6 },
     update: (u) => {
       const s = u.state.field(slashStateField, false);
       if (!s) return;
       repaint(s);
     },
     mount: () => {
-      // Nothing — initial render done above.
+      scheduleClamp();
     },
     destroy: () => {
+      if (rafId !== null && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       lastQuery = '<NEVER>';
       lastSelectedIndex = -1;
       rowEls = [];
@@ -321,14 +467,7 @@ function insertBlock(view: EditorView, state: SlashState, block: SlashBlock): vo
   const sel = view.state.selection.main;
   const replaceFrom = state.triggerPos;
   const replaceTo = Math.max(state.end, sel.head);
-  // The selection-token needs the user's "live" selection. But by the time
-  // the popup is up, the cursor IS the selection (typing `/foo` collapses).
-  // The intended workflow for wrapping is: user selects → hits `/` → picks
-  // bold. In that case, when `/` was typed the selection collapsed to the
-  // trigger; we don't have the original selection any more. So treat
-  // ${selection} as empty here. Wrappers fall back to ${cursor}-style
-  // placement via expandSnippet.
-  const expanded = expandSnippet(block.snippet, '');
+  const expanded = expandSnippet(block.snippet, '', new Date());
   view.dispatch({
     changes: { from: replaceFrom, to: replaceTo, insert: expanded.text },
     selection: { anchor: replaceFrom + expanded.cursorOffset },
@@ -352,9 +491,6 @@ function isTriggerPosition(state: EditorState, pos: number): boolean {
 }
 
 function isInsideCodeContext(state: EditorState, pos: number): boolean {
-  // Use the syntax tree so we get correct results inside fenced code,
-  // inline code, and code blocks. `resolveInner` finds the deepest node
-  // covering `pos`.
   const node = syntaxTree(state).resolveInner(pos, -1);
   for (let n: typeof node | null = node; n; n = n.parent) {
     const name = n.name;
@@ -377,7 +513,14 @@ function makeUpdateListener(config: SlashCommandsConfig) {
     if (!u.docChanged) return;
     if (!config.enabled()) return;
     if (u.view.composing) return;
-    if (!u.transactions.some((tr) => tr.isUserEvent('input.type'))) return;
+    const isTypedInput = u.transactions.some(
+      (tr) =>
+        tr.isUserEvent('input.type') ||
+        (tr.isUserEvent('input') &&
+          !tr.isUserEvent('input.paste') &&
+          !tr.isUserEvent('input.drop')),
+    );
+    if (!isTypedInput) return;
 
     const cur = u.state.field(slashStateField, false);
     if (cur) return; // already open — the StateField update path handles refinement
@@ -416,8 +559,8 @@ function makeUpdateListener(config: SlashCommandsConfig) {
 function navigate(view: EditorView, delta: number): boolean {
   const s = view.state.field(slashStateField, false);
   if (!s) return false;
-  const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
-  if (filtered.length === 0) return true; // swallow but no-op
+  const filtered = getVisibleBlocks(SLASH_BLOCKS, s.query);
+  if (filtered.length === 0) return true;
   const next = (s.selectedIndex + delta + filtered.length) % filtered.length;
   view.dispatch({ effects: setSlashState.of({ ...s, selectedIndex: next }) });
   return true;
@@ -433,7 +576,7 @@ function dismissPopup(view: EditorView): boolean {
 function commitSelected(view: EditorView): boolean {
   const s = view.state.field(slashStateField, false);
   if (!s) return false;
-  const filtered = localizedFilterBlocks(SLASH_BLOCKS, s.query);
+  const filtered = getVisibleBlocks(SLASH_BLOCKS, s.query);
   if (filtered.length === 0) {
     view.dispatch({ effects: setSlashState.of(null) });
     return false;
@@ -455,52 +598,77 @@ const popupKeymap = Prec.highest(
 );
 
 // ---------------------------------------------------------------------------
-// Theme
+// Theme (Aurora glass baseline; extended in styles/markdown-layout.css)
 // ---------------------------------------------------------------------------
 
 const slashTheme = EditorView.theme({
-  '.cm-slash-popup': {
-    width: '280px',
-    maxHeight: '320px',
+  '.cm-tooltip.cm-slash-popup, .cm-slash-popup': {
+    width: '224px',
+    maxWidth: 'calc(100vw - 16px)',
+    maxHeight: 'min(264px, calc(100vh - 24px))',
     overflowY: 'auto',
-    background: 'var(--bg-elevated, var(--bg, #fff))',
+    overscrollBehavior: 'contain',
+    background: 'color-mix(in srgb, var(--bg-elev, var(--bg, #fff)) 94%, transparent)',
+    backdropFilter: 'blur(14px) saturate(140%)',
+    WebkitBackdropFilter: 'blur(14px) saturate(140%)',
     border: '1px solid var(--border, rgba(0, 0, 0, 0.12))',
-    borderRadius: '6px',
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.18)',
+    borderRadius: '8px',
+    boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14), 0 1px 4px rgba(15, 23, 42, 0.08)',
     padding: '4px',
-    fontSize: '13px',
-    fontFamily: 'inherit',
+    fontSize: '12px',
+    fontFamily: 'var(--font-ui, inherit)',
     color: 'var(--text, #222)',
     userSelect: 'none',
+    zIndex: '40',
+  },
+  '.cm-slash-category': {
+    padding: '4px 8px 2px',
+    fontSize: '10px',
+    fontWeight: '600',
+    letterSpacing: '0.05em',
+    textTransform: 'uppercase',
+    color: 'var(--text-faint, #888)',
+    lineHeight: '1.2',
+  },
+  '.cm-slash-category:not(:first-child)': {
+    marginTop: '3px',
+    paddingTop: '5px',
+    borderTop: '1px solid color-mix(in srgb, var(--border, rgba(0, 0, 0, 0.08)) 65%, transparent)',
   },
   '.cm-slash-row': {
     display: 'flex',
     alignItems: 'center',
-    gap: '8px',
-    padding: '6px 8px',
-    borderRadius: '4px',
+    gap: '6px',
+    height: '26px',
+    padding: '3px 8px',
+    borderRadius: '5px',
     cursor: 'pointer',
-    lineHeight: '1.3',
+    fontSize: '12px',
+    lineHeight: '1.25',
+    boxSizing: 'border-box',
+    touchAction: 'manipulation',
+    transition: 'background-color 0.1s ease, color 0.1s ease',
   },
   '.cm-slash-row--active': {
-    background: 'var(--bg-hover, rgba(255, 159, 64, 0.18))',
+    background: 'color-mix(in srgb, var(--accent, #2563eb) 12%, var(--bg-hover, rgba(0, 0, 0, 0.05)))',
   },
   '.cm-slash-icon': {
     display: 'inline-flex',
-    width: '22px',
-    height: '22px',
-    minWidth: '22px',
+    width: '18px',
+    minWidth: '18px',
+    height: '18px',
     alignItems: 'center',
     justifyContent: 'center',
-    background: 'var(--bg-soft, rgba(0, 0, 0, 0.04))',
+    background: 'transparent',
     color: 'var(--text-muted, #666)',
-    borderRadius: '4px',
+    borderRadius: '0',
     fontFamily: 'var(--font-mono, "JetBrains Mono", Menlo, monospace)',
     fontSize: '11px',
     fontWeight: '600',
   },
   '.cm-slash-label': {
     flex: '1 1 auto',
+    fontWeight: '500',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -509,21 +677,14 @@ const slashTheme = EditorView.theme({
     flex: '0 0 auto',
     color: 'var(--text-faint, #999)',
     fontSize: '11px',
+    opacity: '0.82',
     fontFamily: 'var(--font-mono, "JetBrains Mono", Menlo, monospace)',
   },
   '.cm-slash-empty': {
     padding: '8px 10px',
     color: 'var(--text-faint, #999)',
-    fontSize: '12px',
+    fontSize: '11.5px',
     lineHeight: '1.4',
-  },
-  // The CM6 tooltip wrapper itself — strip its default chrome so our
-  // own panel styling shows through.
-  '.cm-tooltip.cm-tooltip-below.cm-slash-tooltip': {
-    background: 'transparent',
-    border: 'none',
-    padding: 0,
-    boxShadow: 'none',
   },
 });
 
@@ -532,18 +693,10 @@ const slashTheme = EditorView.theme({
 // ---------------------------------------------------------------------------
 
 /**
- * CodeMirror 6 extension that adds an Affine/Notion-style slash-command
- * popup to a markdown editor.
- *
- *   slashCommandsExtension({ enabled: () => settings.slashCommandsEnabled })
+ * CodeMirror 6 extension that adds a categorized slash-command popup to a
+ * markdown editor.
  */
 export function slashCommandsExtension(config: SlashCommandsConfig): Extension {
-  // We stash the active config in module scope so the popup renderer
-  // can read it without each row capturing a closure. Multiple editors
-  // in one window would each call this factory and overwrite — that's
-  // fine because i18n keys are global and all editors share the same
-  // catalog. (If a future feature wants per-editor overrides, swap the
-  // module-scope ref for a Facet.)
   activeConfig = config;
   return [slashStateField, makeUpdateListener(config), popupKeymap, slashTheme];
 }

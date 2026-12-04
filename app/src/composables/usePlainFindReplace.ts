@@ -23,6 +23,11 @@ export interface UsePlainFindReplaceOptions {
   emitMobileFindStats: (total: number, zeroBasedIndex: number, query: string) => void;
 }
 
+export interface MobileFindActionOptions {
+  replace?: string;
+  caseSensitive?: boolean;
+}
+
 /**
  * Plain-textarea find/replace bar (the Windows path has no CodeMirror search
  * panel), extracted from Editor.vue.
@@ -41,12 +46,13 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
   const plainMatches = ref<PlainMatch[]>([]);
   const plainMatchIndex = ref(0);
   let mobileFindActive = false;
+  let suppressWatchEmit = false;
 
   // External reloads and edits made with the find bar open invalidate all offsets.
   watch(options.plainText, () => {
     if (!plainFindOpen.value && !mobileFindActive) return;
     runPlainSearch();
-    if (mobileFindActive) {
+    if (mobileFindActive && !suppressWatchEmit) {
       options.emitMobileFindStats(plainMatches.value.length, plainMatchIndex.value, plainFindQuery.value);
     }
   }, { flush: 'sync' });
@@ -139,16 +145,33 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
   }
 
   /**
-   * Plain branch of `solomd:mobile-find-action` (search/next/prev/close).
+   * Plain branch of `solomd:mobile-find-action` (search/next/prev/replace/replaceAll/close).
    * The caller has already verified this pane shows the active tab.
    */
-  function handleMobileFindActionPlain(action: string, query?: string): void {
+  function handleMobileFindActionPlain(
+    action: string,
+    query?: string,
+    opts?: MobileFindActionOptions,
+  ): void {
     if (action === 'search') {
       mobileFindActive = true;
       plainFindQuery.value = query || '';
+      if (opts && typeof opts.caseSensitive === 'boolean') {
+        plainFindCaseSensitive.value = opts.caseSensitive;
+      }
       runPlainSearch();
-      options.emitMobileFindStats(plainMatches.value.length, plainMatchIndex.value, query || '');
+      if (plainMatches.value.length) {
+        plainMatchIndex.value = pickNearestPlainMatchIndex(
+          plainMatches.value,
+          options.plainCaret(),
+        );
+      }
+      options.emitMobileFindStats(plainMatches.value.length, plainMatchIndex.value, plainFindQuery.value);
     } else if (action === 'next') {
+      if (opts && typeof opts.caseSensitive === 'boolean' && opts.caseSensitive !== plainFindCaseSensitive.value) {
+        plainFindCaseSensitive.value = opts.caseSensitive;
+        runPlainSearch();
+      }
       gotoPlainMatch(1);
       options.emitMobileFindStats(
         plainMatches.value.length,
@@ -156,7 +179,100 @@ export function usePlainFindReplace(options: UsePlainFindReplaceOptions) {
         plainFindQuery.value,
       );
     } else if (action === 'prev') {
+      if (opts && typeof opts.caseSensitive === 'boolean' && opts.caseSensitive !== plainFindCaseSensitive.value) {
+        plainFindCaseSensitive.value = opts.caseSensitive;
+        runPlainSearch();
+      }
       gotoPlainMatch(-1);
+      options.emitMobileFindStats(
+        plainMatches.value.length,
+        plainMatchIndex.value,
+        plainFindQuery.value,
+      );
+    } else if (action === 'replace') {
+      mobileFindActive = true;
+      let needsSearch = plainMatches.value.length === 0;
+      if (typeof query === 'string' && query !== plainFindQuery.value) {
+        plainFindQuery.value = query;
+        needsSearch = true;
+      }
+      if (opts && typeof opts.caseSensitive === 'boolean' && opts.caseSensitive !== plainFindCaseSensitive.value) {
+        plainFindCaseSensitive.value = opts.caseSensitive;
+        needsSearch = true;
+      }
+      if (opts && typeof opts.replace === 'string') {
+        plainReplaceValue.value = opts.replace;
+      }
+      if (!plainFindQuery.value) {
+        plainMatches.value = [];
+        plainMatchIndex.value = 0;
+        options.emitMobileFindStats(0, 0, '');
+        return;
+      }
+      if (needsSearch) {
+        runPlainSearch();
+        if (plainMatches.value.length) {
+          plainMatchIndex.value = pickNearestPlainMatchIndex(
+            plainMatches.value,
+            options.plainCaret(),
+          );
+        }
+      }
+      const m = plainMatches.value[plainMatchIndex.value];
+      if (!m) {
+        options.emitMobileFindStats(0, 0, plainFindQuery.value);
+        return;
+      }
+      options.recordPlainHistory();
+      const r = plainReplaceValue.value;
+      const next = applyPlainReplace(options.plainText.value, m, r);
+      const afterOffset = m.start + r.length;
+      suppressWatchEmit = true;
+      try {
+        options.applyPlainContent(next.text, next.caret);
+      } finally {
+        suppressWatchEmit = false;
+      }
+      runPlainSearch();
+      if (plainMatches.value.length) {
+        const nextIdx = plainMatches.value.findIndex((cand) => cand.start >= afterOffset);
+        plainMatchIndex.value = nextIdx >= 0 ? nextIdx : 0;
+        const nm = plainMatches.value[plainMatchIndex.value];
+        if (nm) options.selectPlainRange(nm.start, nm.end);
+      }
+      options.emitMobileFindStats(
+        plainMatches.value.length,
+        plainMatchIndex.value,
+        plainFindQuery.value,
+      );
+    } else if (action === 'replaceAll') {
+      mobileFindActive = true;
+      if (typeof query === 'string') {
+        plainFindQuery.value = query;
+      }
+      if (opts && typeof opts.caseSensitive === 'boolean') {
+        plainFindCaseSensitive.value = opts.caseSensitive;
+      }
+      if (opts && typeof opts.replace === 'string') {
+        plainReplaceValue.value = opts.replace;
+      }
+      runPlainSearch();
+      if (!plainFindQuery.value || !plainMatches.value.length) {
+        options.emitMobileFindStats(0, 0, plainFindQuery.value);
+        return;
+      }
+      options.recordPlainHistory();
+      const r = plainReplaceValue.value;
+      const caret = options.plainCaret();
+      const next = applyPlainReplaceAll(options.plainText.value, plainMatches.value, r);
+      const mappedCaret = mapCaretThroughReplaceAll(caret, plainMatches.value, r.length);
+      suppressWatchEmit = true;
+      try {
+        options.applyPlainContent(next, mappedCaret);
+      } finally {
+        suppressWatchEmit = false;
+      }
+      runPlainSearch();
       options.emitMobileFindStats(
         plainMatches.value.length,
         plainMatchIndex.value,

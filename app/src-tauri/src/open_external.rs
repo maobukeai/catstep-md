@@ -32,6 +32,9 @@ use tauri_plugin_opener::OpenerExt;
 /// every path-taking command in `commands.rs`.
 #[tauri::command]
 pub async fn open_path_external(app: AppHandle, path: String) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("path must not be empty".into());
+    }
     // Caller-supplied path — prove it is inside an authorized root.
     super::commands::authorize(&path)?;
     app.opener()
@@ -47,23 +50,31 @@ pub async fn open_path_external(app: AppHandle, path: String) -> Result<(), Stri
 /// can never open an arbitrary file.
 #[tauri::command]
 pub async fn open_ai_client_config(app: AppHandle, client_id: String) -> Result<(), String> {
-    // `super::` (not `crate::`) so the reference resolves identically in
-    // both compile roots — lib.rs mounts these modules at the crate root,
-    // runner.rs under `crate::runner::`.
-    let path = super::integrations::ai_client_config_path(&client_id, &app)
-        .ok_or_else(|| format!("unknown AI client: {client_id}"))?;
-    let target = if path.exists() {
-        path
-    } else {
-        // Missing config file — open its folder instead (Claude Code's
-        // config is ~/.claude.json, so the parent is $HOME; same as the
-        // old client-side fallback).
-        path.parent()
-            .map(|p| p.to_path_buf())
-            .ok_or_else(|| format!("config path has no parent: {}", path.display()))?
-    };
-    let target_str = target.to_string_lossy().to_string();
-    app.opener()
-        .open_path(&target_str, None::<&str>)
-        .map_err(|e| format!("failed to open config: {e}"))
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, client_id);
+        return Err("AI client configs are desktop-only".into());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        // `super::` (not `crate::`) so the reference resolves identically in
+        // both compile roots — lib.rs mounts these modules at the crate root,
+        // runner.rs under `crate::runner::`.
+        let path = super::integrations::ai_client_config_path(&client_id, &app)
+            .ok_or_else(|| format!("unknown AI client: {client_id}"))?;
+        let target = if path.exists() {
+            path
+        } else {
+            // Missing config file — open its folder instead (Claude Code's
+            // config is ~/.claude.json, so the parent is $HOME; same as the
+            // old client-side fallback).
+            path.parent()
+                .map(|p| p.to_path_buf())
+                .ok_or_else(|| format!("config path has no parent: {}", path.display()))?
+        };
+        let target_str = target.to_string_lossy().to_string();
+        app.opener()
+            .open_path(&target_str, None::<&str>)
+            .map_err(|e| format!("failed to open config: {e}"))
+    }
 }

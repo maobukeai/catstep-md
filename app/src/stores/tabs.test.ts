@@ -177,3 +177,223 @@ test('per-workspace OFF keeps a single global key (legacy behaviour)', async () 
   assert.ok(backing.has(LS_TABS), 'expected the legacy global key');
   assert.ok(!backing.has(LS_BUCKET + 'C:/notes'), 'must not use a bucket when scoping is off');
 });
+
+test('togglePinTab pins into contiguous left zone, unpins right after it, and persists', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  s.newTab({ fileName: 'a.md' });
+  s.newTab({ fileName: 'b.md' });
+  const c = s.newTab({ fileName: 'c.md' });
+  const d = s.newTab({ fileName: 'd.md' });
+
+  // Pin c -> moves to index 0
+  assert.equal(s.togglePinTab(c.id), true);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['c.md', 'a.md', 'b.md', 'd.md'],
+  );
+  assert.equal(s.tabs[0].pinned, true);
+
+  // Pin d -> moves to index 1 (end of pinned zone)
+  assert.equal(s.togglePinTab(d.id), true);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['c.md', 'd.md', 'a.md', 'b.md'],
+  );
+
+  // Verify persisted pinned state
+  const persisted = JSON.parse(backing.get(LS_BUCKET + 'C:/notes') ?? '{}');
+  assert.equal(persisted.tabs[0].pinned, true);
+  assert.equal(persisted.tabs[1].pinned, true);
+  assert.ok(!persisted.tabs[2].pinned);
+
+  // Unpin c -> moves right after remaining pinned tab d (index 1)
+  assert.equal(s.togglePinTab(c.id), false);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['d.md', 'c.md', 'a.md', 'b.md'],
+  );
+  assert.equal(s.tabs[1].pinned, false);
+
+  // Unknown id returns false
+  assert.equal(s.togglePinTab('does-not-exist'), false);
+});
+
+test('closeTab protects pinned tabs unless force: true is passed', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  const a = s.newTab({ fileName: 'a.md' });
+  const b = s.newTab({ fileName: 'b.md' });
+  s.togglePinTab(a.id);
+
+  // Default closeTab must not close pinned tab
+  s.closeTab(a.id);
+  assert.equal(s.tabs.length, 2);
+  assert.ok(s.tabs.some((t) => t.id === a.id));
+  assert.equal(s.recentlyClosedTabs?.length ?? 0, 0);
+
+  // Force close closes pinned tab and records it in recentlyClosedTabs
+  s.closeTab(a.id, { force: true });
+  assert.deepEqual(
+    s.tabs.map((t) => t.id),
+    [b.id],
+  );
+  assert.equal(s.recentlyClosedTabs?.length, 1);
+  assert.equal(s.recentlyClosedTabs?.[0].id, a.id);
+});
+
+test('closeOtherTabs keeps target tab and all pinned tabs, recording closed ones', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  const p = s.newTab({ fileName: 'pinned.md' });
+  const k = s.newTab({ fileName: 'keep.md' });
+  const x = s.newTab({ fileName: 'drop1.md' });
+  const y = s.newTab({ fileName: 'drop2.md' });
+  s.togglePinTab(p.id);
+  s.activate(x.id);
+
+  s.closeOtherTabs(k.id);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['pinned.md', 'keep.md'],
+  );
+  assert.equal(s.activeId, k.id);
+  assert.deepEqual(
+    (s.recentlyClosedTabs ?? []).map((t) => t.fileName),
+    ['drop1.md', 'drop2.md'],
+  );
+  assert.equal(y.fileName, 'drop2.md');
+});
+
+test('closeTabsToRight closes only non-pinned tabs strictly to the right', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  const p = s.newTab({ fileName: 'p.md' });
+  const a = s.newTab({ fileName: 'a.md' });
+  const b = s.newTab({ fileName: 'b.md' });
+  const c = s.newTab({ fileName: 'c.md' });
+  s.togglePinTab(p.id);
+  s.activate(c.id);
+
+  s.closeTabsToRight(a.id);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p.md', 'a.md'],
+  );
+  assert.equal(s.activeId, a.id);
+  assert.deepEqual(
+    (s.recentlyClosedTabs ?? []).map((t) => t.fileName),
+    ['b.md', 'c.md'],
+  );
+  assert.equal(b.fileName, 'b.md');
+});
+
+test('closeSavedTabs keeps dirty & pinned tabs', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  const p = s.newTab({ fileName: 'pinned.md', content: 'saved' });
+  const clean = s.newTab({ fileName: 'clean.md', content: 'saved' });
+  const dirty = s.newTab({ fileName: 'dirty.md', content: 'saved' });
+  s.togglePinTab(p.id);
+  s.setContent(dirty.id, 'modified');
+
+  s.closeSavedTabs();
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['pinned.md', 'dirty.md'],
+  );
+  assert.deepEqual(
+    (s.recentlyClosedTabs ?? []).map((t) => t.fileName),
+    ['clean.md'],
+  );
+  assert.equal(clean.fileName, 'clean.md');
+});
+
+test('closeSavedTabs keeps at least one tab when all tabs are clean and unpinned', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  s.newTab({ fileName: 'one.md', content: 'x' });
+  s.newTab({ fileName: 'two.md', content: 'y' });
+  s.closeSavedTabs();
+  assert.equal(s.tabs.length, 1);
+  assert.equal(s.tabs[0].fileName, 'Untitled.md');
+  assert.equal(s.activeId, s.tabs[0].id);
+});
+
+test('reorder respects the pinned zone boundary for both pinned and unpinned tabs', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  const p1 = s.newTab({ fileName: 'p1.md' });
+  const p2 = s.newTab({ fileName: 'p2.md' });
+  s.newTab({ fileName: 'n1.md' });
+  const n2 = s.newTab({ fileName: 'n2.md' });
+  s.togglePinTab(p1.id);
+  s.togglePinTab(p2.id);
+  // Order: [p1, p2, n1, n2]
+
+  // Drag pinned p1 past unpinned n2 -> clamped to end of pinned zone (index 1)
+  s.reorder(p1.id, 4);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p2.md', 'p1.md', 'n1.md', 'n2.md'],
+  );
+
+  // Drag unpinned n2 before pinned p2 -> clamped to first unpinned slot (index 2)
+  s.reorder(n2.id, 0);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p2.md', 'p1.md', 'n2.md', 'n1.md'],
+  );
+
+  // Reorder within pinned zone
+  s.reorder(p1.id, 0);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p1.md', 'p2.md', 'n2.md', 'n1.md'],
+  );
+});
+
+test('reopenLastClosedTab restores closed tabs and respects pinned zone', async () => {
+  setWorkspace('C:/notes');
+  const useTabs = await freshStore();
+  const s = useTabs();
+  assert.equal(s.reopenLastClosedTab(), null);
+
+  const p = s.newTab({ fileName: 'p.md' });
+  const a = s.newTab({ fileName: 'a.md' });
+  const b = s.newTab({ fileName: 'b.md' });
+  s.togglePinTab(p.id);
+
+  s.closeTab(b.id);
+  s.closeTab(p.id, { force: true });
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['a.md'],
+  );
+
+  // Reopen force-closed pinned tab -> lands in pinned zone at index 0
+  const reopenedPinned = s.reopenLastClosedTab();
+  assert.equal(reopenedPinned?.fileName, 'p.md');
+  assert.equal(s.activeId, p.id);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p.md', 'a.md'],
+  );
+
+  // Reopen normal tab -> lands at end
+  const reopenedNormal = s.reopenLastClosedTab();
+  assert.equal(reopenedNormal?.fileName, 'b.md');
+  assert.equal(s.activeId, b.id);
+  assert.deepEqual(
+    s.tabs.map((t) => t.fileName),
+    ['p.md', 'a.md', 'b.md'],
+  );
+  assert.equal(a.fileName, 'a.md');
+});

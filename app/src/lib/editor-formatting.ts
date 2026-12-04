@@ -1,5 +1,6 @@
 import { EditorView } from '@codemirror/view';
 import { EditorSelection, type SelectionRange } from '@codemirror/state';
+import { formatCjkSpacing } from './chinese';
 
 /**
  * Editor markdown formatting engine for Typora shortcut parity.
@@ -901,4 +902,147 @@ export function applyPlainDeleteLine(el: HTMLTextAreaElement): void {
   el.setSelectionRange(deleteStart, deleteStart);
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+// ---------------------------------------------------------------------------
+// Highlight (==...==), Callout (> [!NOTE]), and CJK spacing
+// ---------------------------------------------------------------------------
+
+export function applyCmHighlight(view: EditorView): boolean {
+  return applyCmInlineFormat(view, '==');
+}
+
+export function applyPlainHighlight(el: HTMLTextAreaElement): void {
+  applyPlainInlineFormat(el, '==');
+}
+
+function formatCalloutLines(lines: string[], type: string): { text: string; isBlankSingle: boolean } {
+  const tag = (type || 'NOTE').trim().toUpperCase();
+  const isBlankSingle = lines.length === 1 && lines[0].trim() === '';
+  if (isBlankSingle) {
+    return { text: `> [!${tag}]\n> `, isBlankSingle: true };
+  }
+  const body = lines.map((line) => {
+    const stripped = line.replace(/^\s*>\s?/, '');
+    return stripped.length > 0 ? `> ${stripped}` : '>';
+  });
+  return { text: `> [!${tag}]\n${body.join('\n')}`, isBlankSingle: false };
+}
+
+export function applyCmCallout(view: EditorView, type = 'NOTE'): boolean {
+  const sel = view.state.selection.main;
+  const startLine = view.state.doc.lineAt(sel.from);
+  const endLine = view.state.doc.lineAt(sel.to);
+  const lines: string[] = [];
+  for (let lineNum = startLine.number; lineNum <= endLine.number; lineNum++) {
+    lines.push(view.state.doc.line(lineNum).text);
+  }
+  const { text: inserted, isBlankSingle } = formatCalloutLines(lines, type);
+  const endPos = startLine.from + inserted.length;
+  view.dispatch({
+    changes: { from: startLine.from, to: endLine.to, insert: inserted },
+    selection: isBlankSingle || sel.empty
+      ? { anchor: endPos }
+      : { anchor: startLine.from, head: endPos },
+  });
+  view.focus();
+  return true;
+}
+
+export function applyPlainCallout(el: HTMLTextAreaElement, type = 'NOTE'): void {
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  const val = el.value;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
+  const nextNewline = val.indexOf('\n', end);
+  const blockEnd = nextNewline === -1 ? val.length : nextNewline;
+  const lines = val.slice(blockStart, blockEnd).split('\n');
+  const { text: inserted, isBlankSingle } = formatCalloutLines(lines, type);
+  el.value = val.slice(0, blockStart) + inserted + val.slice(blockEnd);
+  const endPos = blockStart + inserted.length;
+  if (isBlankSingle || start === end) {
+    el.setSelectionRange(endPos, endPos);
+  } else {
+    el.setSelectionRange(blockStart, endPos);
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+export function mapOffsetAfterSpacing(original: string, formatted: string, offset: number): number {
+  const clamped = Math.max(0, Math.min(offset, original.length));
+  let oi = 0;
+  let fi = 0;
+  while (oi < clamped && fi < formatted.length) {
+    if (original[oi] === formatted[fi]) {
+      oi++;
+      fi++;
+    } else if (formatted[fi] === ' ') {
+      fi++;
+    } else {
+      oi++;
+      fi++;
+    }
+  }
+  return Math.min(fi, formatted.length);
+}
+
+export function applyCmCjkSpacing(view: EditorView): boolean {
+  const sel = view.state.selection.main;
+  if (!sel.empty) {
+    const original = view.state.sliceDoc(sel.from, sel.to);
+    const formatted = formatCjkSpacing(original);
+    if (formatted !== original) {
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert: formatted },
+        selection: { anchor: sel.from, head: sel.from + formatted.length },
+      });
+      view.focus();
+      return true;
+    }
+    view.focus();
+    return false;
+  }
+
+  const docText = view.state.doc.toString();
+  const formatted = formatCjkSpacing(docText);
+  if (formatted !== docText) {
+    const nextCaret = mapOffsetAfterSpacing(docText, formatted, sel.head);
+    view.dispatch({
+      changes: { from: 0, to: docText.length, insert: formatted },
+      selection: { anchor: nextCaret },
+    });
+    view.focus();
+    return true;
+  }
+  view.focus();
+  return false;
+}
+
+export function applyPlainCjkSpacing(el: HTMLTextAreaElement): boolean {
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  const val = el.value;
+
+  if (start !== end) {
+    const original = val.slice(start, end);
+    const formatted = formatCjkSpacing(original);
+    if (formatted !== original) {
+      el.value = val.slice(0, start) + formatted + val.slice(end);
+      el.setSelectionRange(start, start + formatted.length);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    }
+    return false;
+  }
+
+  const formatted = formatCjkSpacing(val);
+  if (formatted !== val) {
+    const nextCaret = mapOffsetAfterSpacing(val, formatted, start);
+    el.value = formatted;
+    el.setSelectionRange(nextCaret, nextCaret);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+  return false;
+}
+
 

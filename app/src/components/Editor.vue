@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch, computed, nextTick } from 'vue';
 import { EditorState, Compartment } from '@codemirror/state';
-import { EditorView, lineNumbers, drawSelection } from '@codemirror/view';
+import { EditorView, lineNumbers, drawSelection, placeholder } from '@codemirror/view';
 import { editorLayoutExtension } from '../lib/cm-layout';
 import { wrapScrollableTables, cleanupScrollableTables } from '../lib/markdown-layout';
-import { undo, redo } from '@codemirror/commands';
+import { undo, redo, indentMore, indentLess } from '@codemirror/commands';
 import { getSearchQuery, openSearchPanel, setSearchQuery, SearchQuery } from '@codemirror/search';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { cjkFriendlyEmphasis } from '../lib/cm-cjk-emphasis';
@@ -45,6 +45,9 @@ import {
   applyCmList,
   applyCmQuote,
   applyCmInlineMath,
+  applyCmHighlight,
+  applyCmCallout,
+  applyCmCjkSpacing,
   applyPlainInlineFormat,
   applyPlainHeading,
   applyPlainHeadingStep,
@@ -55,7 +58,12 @@ import {
   applyPlainDeleteLine,
   applyPlainList,
   applyPlainQuote,
+  applyPlainHighlight,
+  applyPlainCallout,
+  applyPlainCjkSpacing,
+  mapOffsetAfterSpacing,
 } from '../lib/editor-formatting';
+import { formatCjkSpacing } from '../lib/chinese';
 import {
   headingFoldExtension,
   toggleHeadingFoldAtCursor,
@@ -117,7 +125,7 @@ import {
   blockOwnsDefinitions,
   type MarkdownReferenceEnv,
 } from '../lib/markdown';
-import { attachCodeCopyButtons } from '../lib/code-copy';
+import { attachCodeCopyButtons, setCodeCopiedLabel } from '../lib/code-copy';
 import { plantumlSvgUrl } from '../lib/plantuml';
 import { installSvgImageFallbacks, rewriteImageUrls } from '../lib/image-resolve';
 import { SLASH_BLOCKS, filterBlocks, expandSnippet } from '../lib/slash-blocks';
@@ -268,11 +276,21 @@ const vimCompartment = new Compartment();
 const slashCompartment = new Compartment();
 const foldCompartment = new Compartment();
 const phrasesCompartment = new Compartment();
+const placeholderCompartment = new Compartment();
 let overlayRaf = 0;
+let gotoCalibrateRaf: number | null = null;
+let pendingGotoArgs: Parameters<typeof gotoLine> | null = null;
 let scrollRestoreTimers: ReturnType<typeof setTimeout>[] = [];
+const cancelGotoCalibrateRaf = () => {
+  if (gotoCalibrateRaf != null) {
+    cancelAnimationFrame(gotoCalibrateRaf);
+    gotoCalibrateRaf = null;
+  }
+};
 const cancelScrollRestoreTimers = () => {
   for (const id of scrollRestoreTimers) clearTimeout(id);
   scrollRestoreTimers = [];
+  cancelGotoCalibrateRaf();
 };
 
 // #222 — Vim's `:w` / `:wq` / `:q` were dead: @replit/codemirror-vim ships no
@@ -818,6 +836,7 @@ async function processPlainLiveRenderedBlocks() {
 function attachPlainCodeCopyButtons(hostEl: HTMLElement) {
   attachCodeCopyButtons(hostEl, {
     label: t('toolbar.copy'),
+    copiedLabel: t('editor.copied'),
     onError: (err) => toasts.error(t('toast.copyFailed', { error: String(err) })),
   });
 }
@@ -1213,7 +1232,7 @@ function handlePlainPaste(event: ClipboardEvent) {
   if (tryRichTextPaste(event, (text) => plainInsertText(text))) return;
 }
 
-function plainInsertText(snippet: string) {
+function plainInsertText(snippet: string, cursorOffset?: number) {
   if (plainLiveEnabled.value) {
     const index = plainActiveBlock.value;
     const el = plainBlockEditors.value[index];
@@ -1221,7 +1240,8 @@ function plainInsertText(snippet: string) {
     const start = el.selectionStart ?? 0;
     const end = el.selectionEnd ?? 0;
     const nextBlock = `${el.value.slice(0, start)}${snippet}${el.value.slice(end)}`;
-    updatePlainBlock(index, nextBlock, start + snippet.length);
+    const caret = start + (cursorOffset !== undefined ? cursorOffset : snippet.length);
+    updatePlainBlock(index, nextBlock, caret);
     return;
   }
   const el = plainEditor.value;
@@ -1231,7 +1251,7 @@ function plainInsertText(snippet: string) {
   const end = el.selectionEnd ?? 0;
   const next = `${el.value.slice(0, start)}${snippet}${el.value.slice(end)}`;
   el.value = next;
-  const caret = start + snippet.length;
+  const caret = start + (cursorOffset !== undefined ? cursorOffset : snippet.length);
   el.setSelectionRange(caret, caret);
   plainText.value = next;
   tabs.setContent(props.tab.id, next);
@@ -1721,7 +1741,7 @@ function maybeOpenPlainAutocomplete(el: HTMLTextAreaElement) {
   let kind: AcKind | null = null;
   let query = '';
   let m: RegExpMatchArray | null;
-  if ((m = before.match(/(?:^|\n)[ \t]*\/([^\s/]*)$/))) { kind = 'slash'; query = m[1]; acTriggerStart = caret - m[1].length - 1; }
+  if ((m = before.match(/(?:^|\s)\/([^\s/]*)$/))) { kind = 'slash'; query = m[1]; acTriggerStart = caret - m[1].length - 1; }
   else if ((m = before.match(/\[\[([^\]\n]*)$/))) { kind = 'wikilink'; query = m[1]; acTriggerStart = caret - m[1].length - 2; }
   else if ((m = before.match(/(?:^|[\s(])#([^\s#]*)$/))) { kind = 'tag'; query = m[1]; acTriggerStart = caret - m[1].length - 1; }
   else if ((m = before.match(/(?:^|[\s(])@([^\s@]*)$/))) { kind = 'citation'; query = m[1]; acTriggerStart = caret - m[1].length - 1; }
@@ -2362,9 +2382,14 @@ function foldExtensionFor(on: boolean) {
 }
 
 // The live-edit code-block copy button lives in a CM widget, which has no
-// access to the i18n store — hand it a getter so its label tracks the UI
+// access to the i18n store — hand it getters so its labels track the UI
 // language like every other string.
 setLiveEditCopyLabel(() => t('toolbar.copy'));
+setCodeCopiedLabel(() => t('editor.copied'));
+
+function placeholderExt() {
+  return props.tab.language === 'markdown' ? placeholder(t('editor.emptyPlaceholder')) : [];
+}
 
 function richExtensionsFor(tab: Tab) {
   if (tab.language !== 'markdown') return [];
@@ -2572,8 +2597,12 @@ function buildExtensions() {
           cmView.dispatch(pasteReplaceSelectionTransaction(cmView.state, md));
         });
       },
-      pointerdown: () => {
+      pointerdown: (ev) => {
         cancelScrollRestoreTimers();
+        const target = ev.target as HTMLElement | null;
+        if (target?.closest('.cm-task-checkbox, .cm-md-code-copy, .code-copy-button')) {
+          return true;
+        }
         beginSelectionDrag();
         return false;
       },
@@ -2781,6 +2810,32 @@ const {
   toasts,
 });
 
+type ExtendedSelectionBubbleAction =
+  | 'bold'
+  | 'italic'
+  | 'underline'
+  | 'strikethrough'
+  | 'highlight'
+  | 'inlineCode'
+  | 'link'
+  | 'quote'
+  | 'comment'
+  | 'cjkSpacing'
+  | 'copy';
+
+function handleSelectionBubbleAction(action: ExtendedSelectionBubbleAction) {
+  if (action === 'copy') {
+    toasts.success(t('editor.copied'));
+    return;
+  }
+  if (action === 'highlight' || action === 'quote' || action === 'cjkSpacing') {
+    applyFormat(action);
+    selectionBubbleState.value.visible = false;
+    return;
+  }
+  onBubbleAction(action);
+}
+
 // ── Typora Parity Editor Context Menu ─────────────────────────────────────
 const {
   editorContextMenuState,
@@ -2914,14 +2969,41 @@ function onMoveCursor(e: Event) {
 
 let activeMobileMatches: Array<{ from: number; to: number }> = [];
 let mobileMatchDocument: EditorState['doc'] | null = null;
+let activeMobileQuery = '';
+let activeMobileCaseSensitive = false;
+
+function collectCmMobileMatches(
+  doc: EditorState['doc'],
+  q: string,
+  caseSensitive: boolean,
+  maxMatches = 1000,
+): { sq: SearchQuery; matches: Array<{ from: number; to: number }> } {
+  const sq = new SearchQuery({
+    search: q,
+    caseSensitive,
+    literal: true,
+  });
+  const matches: Array<{ from: number; to: number }> = [];
+  if (!q) return { sq, matches };
+  const cursor = sq.getCursor(doc);
+  let item = cursor.next();
+  while (!item.done && matches.length < maxMatches) {
+    matches.push({ from: item.value.from, to: item.value.to });
+    item = cursor.next();
+  }
+  return { sq, matches };
+}
 
 function onMobileFindAction(e: Event) {
   if (props.tab.id !== tabs.activeId) return;
   const detail = (e as CustomEvent).detail || {};
-  let { action, query, caseSensitive } = detail;
+  let { action, query, replace, caseSensitive } = detail;
 
   if (usePlainWindowsEditor) {
-    handleMobileFindActionPlain(action, query);
+    handleMobileFindActionPlain(action, query, {
+      replace: typeof replace === 'string' ? replace : undefined,
+      caseSensitive: typeof caseSensitive === 'boolean' ? caseSensitive : undefined,
+    });
     return;
   }
 
@@ -2932,12 +3014,16 @@ function onMobileFindAction(e: Event) {
     // The old offsets can now point past EOF. Anchor a fresh search in this version.
     const current = getSearchQuery(view.state);
     action = 'search';
-    query = current.search;
-    caseSensitive = current.caseSensitive;
+    query = typeof query === 'string' ? query : (activeMobileQuery || current.search);
+    caseSensitive = typeof caseSensitive === 'boolean' ? caseSensitive : (activeMobileCaseSensitive || current.caseSensitive);
   }
   if (action === 'search') {
-    mobileMatchDocument = query ? view.state.doc : null;
-    if (!query) {
+    const q = typeof query === 'string' ? query : '';
+    const cs = typeof caseSensitive === 'boolean' ? caseSensitive : activeMobileCaseSensitive;
+    activeMobileQuery = q;
+    activeMobileCaseSensitive = cs;
+    mobileMatchDocument = q ? view.state.doc : null;
+    if (!q) {
       activeMobileMatches = [];
       view.dispatch({
         effects: [
@@ -2949,27 +3035,11 @@ function onMobileFindAction(e: Event) {
       return;
     }
 
-    const sq = new SearchQuery({
-      search: query,
-      caseSensitive: !!caseSensitive,
-      literal: true,
-    });
-    view.dispatch({ effects: setSearchQuery.of(sq) });
-
-    let total = 0;
-    const matches: { from: number; to: number }[] = [];
-    const cursor = sq.getCursor(view.state.doc);
-    let item = cursor.next();
-    while (!item.done && total < 1000) {
-      matches.push({ from: item.value.from, to: item.value.to });
-      total++;
-      item = cursor.next();
-    }
+    const { sq, matches } = collectCmMobileMatches(view.state.doc, q, cs);
     activeMobileMatches = matches;
 
-    if (total > 0) {
-      // First match at/after the cursor (no wrap-around here — unlike the
-      // next/prev walk below, a fresh search anchors on the first hit).
+    if (matches.length > 0) {
+      // First match at/after the cursor (wrap to 0 when none below).
       const currentPos = view.state.selection.main.from;
       const found = matches.findIndex((m) => m.from >= currentPos);
       const idx = found === -1 ? 0 : found;
@@ -2977,6 +3047,7 @@ function onMobileFindAction(e: Event) {
       view.dispatch({
         selection: { anchor: target.from, head: target.to },
         effects: [
+          setSearchQuery.of(sq),
           EditorView.scrollIntoView(target.from, { y: 'center' }),
           setMobileFindMatchesEffect.of({
             matches,
@@ -2985,12 +3056,15 @@ function onMobileFindAction(e: Event) {
           }),
         ],
       });
-      emitMobileFindStats(total, idx, query);
+      emitMobileFindStats(matches.length, idx, q);
     } else {
       view.dispatch({
-        effects: setMobileFindMatchesEffect.of(null),
+        effects: [
+          setSearchQuery.of(sq),
+          setMobileFindMatchesEffect.of(null),
+        ],
       });
-      emitMobileFindStats(total, 0, query);
+      emitMobileFindStats(0, 0, q);
     }
   } else if (action === 'next') {
     if (activeMobileMatches.length > 0) {
@@ -3008,7 +3082,7 @@ function onMobileFindAction(e: Event) {
           }),
         ],
       });
-      emitMobileFindStats(activeMobileMatches.length, idx, query);
+      emitMobileFindStats(activeMobileMatches.length, idx, activeMobileQuery);
     }
   } else if (action === 'prev') {
     if (activeMobileMatches.length > 0) {
@@ -3026,11 +3100,129 @@ function onMobileFindAction(e: Event) {
           }),
         ],
       });
-      emitMobileFindStats(activeMobileMatches.length, idx, query);
+      emitMobileFindStats(activeMobileMatches.length, idx, activeMobileQuery);
+    }
+  } else if (action === 'replace') {
+    if (typeof query === 'string') activeMobileQuery = query;
+    if (typeof caseSensitive === 'boolean') activeMobileCaseSensitive = caseSensitive;
+    const replacement = typeof replace === 'string' ? replace : '';
+    if (!activeMobileQuery) {
+      emitMobileFindStats(0, 0, '');
+      return;
+    }
+    if (view.state.doc !== mobileMatchDocument || activeMobileMatches.length === 0) {
+      const res = collectCmMobileMatches(view.state.doc, activeMobileQuery, activeMobileCaseSensitive);
+      activeMobileMatches = res.matches;
+      mobileMatchDocument = view.state.doc;
+    }
+    if (activeMobileMatches.length === 0) {
+      emitMobileFindStats(0, 0, activeMobileQuery);
+      return;
+    }
+    const sel = view.state.selection.main;
+    let target = activeMobileMatches.find((m) => m.from === sel.from && m.to === sel.to);
+    if (!target) {
+      const idx = activeMobileMatches.findIndex((m) => m.from >= sel.from);
+      target = activeMobileMatches[idx >= 0 ? idx : 0];
+    }
+    const afterOffset = target.from + replacement.length;
+    view.dispatch({
+      changes: { from: target.from, to: target.to, insert: replacement },
+      selection: { anchor: afterOffset },
+    });
+    const recomputed = collectCmMobileMatches(view.state.doc, activeMobileQuery, activeMobileCaseSensitive);
+    activeMobileMatches = recomputed.matches;
+    mobileMatchDocument = view.state.doc;
+    if (recomputed.matches.length > 0) {
+      const nextIdx = recomputed.matches.findIndex((m) => m.from >= afterOffset);
+      const idx = nextIdx >= 0 ? nextIdx : 0;
+      const nextTarget = recomputed.matches[idx];
+      view.dispatch({
+        selection: { anchor: nextTarget.from, head: nextTarget.to },
+        effects: [
+          setSearchQuery.of(recomputed.sq),
+          EditorView.scrollIntoView(nextTarget.from, { y: 'center' }),
+          setMobileFindMatchesEffect.of({
+            matches: recomputed.matches,
+            currentFrom: nextTarget.from,
+            currentTo: nextTarget.to,
+          }),
+        ],
+      });
+      emitMobileFindStats(recomputed.matches.length, idx, activeMobileQuery);
+    } else {
+      view.dispatch({
+        effects: [
+          setSearchQuery.of(recomputed.sq),
+          setMobileFindMatchesEffect.of(null),
+        ],
+      });
+      emitMobileFindStats(0, 0, activeMobileQuery);
+    }
+  } else if (action === 'replaceAll') {
+    if (typeof query === 'string') activeMobileQuery = query;
+    if (typeof caseSensitive === 'boolean') activeMobileCaseSensitive = caseSensitive;
+    const replacement = typeof replace === 'string' ? replace : '';
+    if (!activeMobileQuery) {
+      emitMobileFindStats(0, 0, '');
+      return;
+    }
+    const sq = new SearchQuery({
+      search: activeMobileQuery,
+      caseSensitive: activeMobileCaseSensitive,
+      literal: true,
+    });
+    const changes: Array<{ from: number; to: number; insert: string }> = [];
+    const cursor = sq.getCursor(view.state.doc);
+    let item = cursor.next();
+    while (!item.done) {
+      changes.push({ from: item.value.from, to: item.value.to, insert: replacement });
+      item = cursor.next();
+    }
+    if (changes.length === 0) {
+      activeMobileMatches = [];
+      mobileMatchDocument = view.state.doc;
+      view.dispatch({
+        effects: [
+          setSearchQuery.of(sq),
+          setMobileFindMatchesEffect.of(null),
+        ],
+      });
+      emitMobileFindStats(0, 0, activeMobileQuery);
+      return;
+    }
+    view.dispatch({ changes });
+    const recomputed = collectCmMobileMatches(view.state.doc, activeMobileQuery, activeMobileCaseSensitive);
+    activeMobileMatches = recomputed.matches;
+    mobileMatchDocument = view.state.doc;
+    if (recomputed.matches.length > 0) {
+      const first = recomputed.matches[0];
+      view.dispatch({
+        selection: { anchor: first.from, head: first.to },
+        effects: [
+          setSearchQuery.of(recomputed.sq),
+          EditorView.scrollIntoView(first.from, { y: 'center' }),
+          setMobileFindMatchesEffect.of({
+            matches: recomputed.matches,
+            currentFrom: first.from,
+            currentTo: first.to,
+          }),
+        ],
+      });
+      emitMobileFindStats(recomputed.matches.length, 0, activeMobileQuery);
+    } else {
+      view.dispatch({
+        effects: [
+          setSearchQuery.of(recomputed.sq),
+          setMobileFindMatchesEffect.of(null),
+        ],
+      });
+      emitMobileFindStats(0, 0, activeMobileQuery);
     }
   } else if (action === 'close') {
     mobileMatchDocument = null;
     activeMobileMatches = [];
+    activeMobileQuery = '';
     view.dispatch({
       effects: [
         setSearchQuery.of(new SearchQuery({ search: '' })),
@@ -3044,8 +3236,24 @@ function onMobileFindAction(e: Event) {
 // shown in two split panes keeps an independent position in each). Without
 // this, switching tabs dropped the position: the plain textarea's `el.value =`
 // re-sync moves the caret to the END of the document, and the CodeMirror
-// `setState` reset it to 0.
-const tabCaretMemory = new Map<string, { caret: number; scrollTop: number }>();
+// `setState` reset it to 0. We also store `line` so when ReadingView (or any
+// external navigator) advances `tabs.setTabScroll(tabId, newLine, ...)` while
+// Editor.vue is unmounted, returning to edit mode honours the newer line
+// instead of snapping back to the stale pre-reading `scrollTop`.
+const tabCaretMemory = new Map<string, { caret: number; scrollTop: number; line?: number }>();
+
+function offsetAtLineStart(content: string, line: number): number {
+  if (line <= 1 || !content) return 0;
+  let offset = 0;
+  let current = 1;
+  while (current < line && offset < content.length) {
+    const nl = content.indexOf('\n', offset);
+    if (nl < 0) return content.length;
+    offset = nl + 1;
+    current += 1;
+  }
+  return Math.min(offset, content.length);
+}
 
 // #169 (Windows) — one synchronous scrollTop assignment is not enough on the
 // plain paths: focusPlainEditor() focuses on nextTick, and the browser then
@@ -3054,18 +3262,28 @@ const tabCaretMemory = new Map<string, { caret: number; scrollTop: number }>();
 // The live block editor additionally re-renders its blocks asynchronously,
 // growing scrollHeight after the restore. Pin the saved position through that
 // settle window, backing off the moment the user scrolls themselves.
-function restorePlainScroll(saved?: { caret: number; scrollTop: number }) {
+function restorePlainScroll(
+  saved?: { caret: number; scrollTop: number; line?: number },
+  preferLine = false,
+) {
   const scroller = (): HTMLElement | null =>
     plainLiveEnabled.value ? plainLiveHost.value : plainEditor.value;
   const el = scroller();
   if (!el) return;
-  if (!plainLiveEnabled.value) {
-    const ta = el as HTMLTextAreaElement;
-    const pos = Math.min(saved?.caret ?? 0, ta.value.length);
-    ta.setSelectionRange(pos, pos);
+  const targetLine = preferLine && saved?.line != null && saved.line >= 1 ? Math.floor(saved.line) : undefined;
+  if (targetLine != null) {
+    const lineOffset = plainLineStartOffset(targetLine);
+    plainSetCaret(lineOffset);
+    plainScrollToLine(targetLine, false);
+  } else {
+    if (!plainLiveEnabled.value) {
+      const ta = el as HTMLTextAreaElement;
+      const pos = Math.min(saved?.caret ?? 0, ta.value.length);
+      ta.setSelectionRange(pos, pos);
+    }
+    el.scrollTop = saved?.scrollTop ?? 0;
   }
   const st = saved?.scrollTop ?? 0;
-  el.scrollTop = st;
   let cancelled = false;
   const cancel = () => {
     cancelled = true;
@@ -3074,7 +3292,19 @@ function restorePlainScroll(saved?: { caret: number; scrollTop: number }) {
   for (const ev of intentEvents) el.addEventListener(ev, cancel, { passive: true });
   const reassert = () => {
     const cur = scroller();
-    if (!cancelled && cur && Math.abs(cur.scrollTop - st) > 1) cur.scrollTop = st;
+    if (cancelled || !cur) return;
+    if (targetLine != null) {
+      plainScrollToLine(targetLine, false);
+      if (props.tab?.id) {
+        tabCaretMemory.set(props.tab.id, {
+          caret: plainLineStartOffset(targetLine),
+          scrollTop: cur.scrollTop,
+          line: targetLine,
+        });
+      }
+      return;
+    }
+    if (Math.abs(cur.scrollTop - st) > 1) cur.scrollTop = st;
   };
   nextTick(() => requestAnimationFrame(reassert));
   setTimeout(reassert, 120);
@@ -3104,9 +3334,23 @@ onMounted(() => {
 
   const tabSaved = props.tab?.id ? tabs.getTabScroll(props.tab.id) : undefined;
   const memSaved = props.tab?.id ? tabCaretMemory.get(props.tab.id) : undefined;
-  const savedCaret = memSaved?.caret ?? 0;
+  const tabLine =
+    tabSaved?.line != null && Number.isFinite(tabSaved.line) && tabSaved.line >= 1
+      ? Math.floor(tabSaved.line)
+      : undefined;
+  const memLine = memSaved?.line;
+  const useTabLine =
+    tabLine !== undefined &&
+    (!memSaved || memLine === undefined || Math.abs(tabLine - memLine) >= 2);
+  const savedCaret = useTabLine
+    ? offsetAtLineStart(props.tab.content, tabLine)
+    : (memSaved?.caret ?? 0);
   const savedScrollTop = memSaved?.scrollTop ?? tabSaved?.scrollTop ?? 0;
-  const saved = { caret: savedCaret, scrollTop: savedScrollTop };
+  const saved = {
+    caret: savedCaret,
+    scrollTop: savedScrollTop,
+    line: useTabLine ? tabLine : memLine,
+  };
   if (usePlainWindowsEditor) {
     syncPlainEditorFromStore(props.tab.content);
     maybeRestoreSession();
@@ -3119,48 +3363,62 @@ onMounted(() => {
       const text = plainSelectionText();
       return sel && text ? { selection: text, from: sel.from, to: sel.to } : null;
     });
-    restorePlainScroll(saved);
+    if (pendingGotoArgs) {
+      const args = pendingGotoArgs;
+      pendingGotoArgs = null;
+      nextTick(() => gotoLine(...args));
+    } else {
+      restorePlainScroll(saved, useTabLine);
+    }
     return;
   }
   if (!host.value) return;
-  const targetLine = tabSaved?.line && tabSaved.line > 1 ? tabSaved.line : undefined;
-  let initialCaret = Math.min(saved.caret, props.tab.content.length);
-  if (targetLine && (!initialCaret || initialCaret === 0)) {
-    // Estimate initial caret at targetLine start so CM's initial measure doesn't pin line 1
-    const lines = props.tab.content.split('\n');
-    let offset = 0;
-    for (let i = 0; i < Math.min(targetLine - 1, lines.length); i++) {
-      offset += lines[i].length + 1;
-    }
-    initialCaret = Math.min(offset, props.tab.content.length);
-  }
+  const initialCaret = Math.min(savedCaret, props.tab.content.length);
 
   view = new EditorView({
     state: EditorState.create({
       doc: props.tab.content,
-      extensions: [buildExtensions(), editorLayoutExtension],
+      extensions: [buildExtensions(), placeholderCompartment.of(placeholderExt()), editorLayoutExtension],
       selection: { anchor: initialCaret },
     }),
     parent: host.value,
   });
   maybeRestoreSession();
 
-  const targetSt = memSaved?.scrollTop ?? (tabSaved?.scrollTop && tabSaved.line <= 1 ? tabSaved.scrollTop : undefined);
-  const restoreScroll = () => {
-    if (!view) return;
-    if (targetLine && targetLine > 1) {
-      scrollToLine(targetLine, false);
-    } else if (targetSt != null && targetSt > 0) {
-      view.scrollDOM.scrollTop = targetSt;
-    }
-  };
-  requestAnimationFrame(restoreScroll);
-  cancelScrollRestoreTimers();
-  scrollRestoreTimers.push(
-    setTimeout(restoreScroll, 60),
-    setTimeout(restoreScroll, 180),
-    setTimeout(restoreScroll, 400),
-  );
+  if (pendingGotoArgs) {
+    const args = pendingGotoArgs;
+    pendingGotoArgs = null;
+    gotoLine(...args);
+  } else {
+    const targetSt = !useTabLine
+      ? (memSaved?.scrollTop ?? (tabSaved?.scrollTop && (tabLine ?? 1) <= 1 ? tabSaved.scrollTop : undefined))
+      : undefined;
+    const restoreScroll = () => {
+      if (!view) return;
+      if (useTabLine && tabLine !== undefined) {
+        const safeLine = Math.max(1, Math.min(tabLine, view.state.doc.lines));
+        const lineFrom = view.state.doc.line(safeLine).from;
+        if (view.state.selection.main.head !== lineFrom) {
+          view.dispatch({ selection: { anchor: lineFrom }, scrollIntoView: false });
+        }
+        scrollToLine(safeLine, false);
+        if (props.tab?.id) {
+          const curSt = view.scrollDOM.scrollTop;
+          tabCaretMemory.set(props.tab.id, { caret: lineFrom, scrollTop: curSt, line: safeLine });
+          tabs.setTabScroll(props.tab.id, safeLine, curSt);
+        }
+      } else if (targetSt != null && targetSt > 0) {
+        view.scrollDOM.scrollTop = targetSt;
+      }
+    };
+    requestAnimationFrame(restoreScroll);
+    cancelScrollRestoreTimers();
+    scrollRestoreTimers.push(
+      setTimeout(restoreScroll, 60),
+      setTimeout(restoreScroll, 180),
+      setTimeout(restoreScroll, 400),
+    );
+  }
   // Expose the focused EditorView on `window` for dev-bridge / self-test
   // harnesses. Vite injects `import.meta.env.DEV === true` only in dev
   // builds; production bundles dead-code-eliminate this entire block.
@@ -3450,16 +3708,16 @@ onBeforeUnmount(() => {
     if (usePlainWindowsEditor) {
       if (plainLiveEnabled.value) {
         st = plainLiveHost.value?.scrollTop ?? 0;
-        tabCaretMemory.set(props.tab.id, { caret: 0, scrollTop: st });
+        tabCaretMemory.set(props.tab.id, { caret: 0, scrollTop: st, line: curLine });
       } else if (plainEditor.value) {
         caret = plainEditor.value.selectionStart ?? 0;
         st = plainEditor.value.scrollTop;
-        tabCaretMemory.set(props.tab.id, { caret, scrollTop: st });
+        tabCaretMemory.set(props.tab.id, { caret, scrollTop: st, line: curLine });
       }
     } else if (view) {
       caret = view.state.selection.main.head;
       st = view.scrollDOM.scrollTop;
-      tabCaretMemory.set(props.tab.id, { caret, scrollTop: st });
+      tabCaretMemory.set(props.tab.id, { caret, scrollTop: st, line: curLine });
       setTabEditorState(props.tab.id, view.state, st);
     }
     tabs.setTabScroll(props.tab.id, curLine, st);
@@ -3500,22 +3758,28 @@ watch(
     // Snapshot the OUTGOING tab first — at this point the editor DOM/state
     // still holds the old document (re-sync happens below).
     if (oldId) {
+      const oldLine = typeof getViewLine === 'function'
+        ? Math.max(1, Math.floor(getViewLine() ?? 1))
+        : undefined;
       if (usePlainWindowsEditor) {
         if (plainLiveEnabled.value) {
           tabCaretMemory.set(oldId, {
             caret: 0,
             scrollTop: plainLiveHost.value?.scrollTop ?? 0,
+            line: oldLine,
           });
         } else if (plainEditor.value) {
           tabCaretMemory.set(oldId, {
             caret: plainEditor.value.selectionStart ?? 0,
             scrollTop: plainEditor.value.scrollTop,
+            line: oldLine,
           });
         }
       } else if (view) {
         tabCaretMemory.set(oldId, {
           caret: view.state.selection.main.head,
           scrollTop: view.scrollDOM.scrollTop,
+          line: oldLine,
         });
         if (typeof setTabEditorState === 'function') {
           setTabEditorState(oldId, view.state, view.scrollDOM.scrollTop);
@@ -3524,6 +3788,14 @@ watch(
     }
     if (typeof cancelScrollRestoreTimers === 'function') cancelScrollRestoreTimers();
     const saved = newId ? tabCaretMemory.get(newId) : undefined;
+    const tabSaved = newId && typeof tabs.getTabScroll === 'function' ? tabs.getTabScroll(newId) : undefined;
+    const tabLine =
+      tabSaved?.line != null && Number.isFinite(tabSaved.line) && tabSaved.line >= 1
+        ? Math.floor(tabSaved.line)
+        : undefined;
+    const useTabLine =
+      tabLine !== undefined &&
+      (!saved || saved.line === undefined || Math.abs(tabLine - saved.line) >= 2);
     if (usePlainWindowsEditor) {
       // The Editor component is reused across tabs (no :key), so switching to /
       // creating a document must re-sync content, reset per-document state, and
@@ -3542,7 +3814,16 @@ watch(
       // Restore the caret/scroll (default: document START, not end — the
       // `el.value =` assignment above parked it at the end). Block live-edit
       // restores the scroll container only; per-block focus is its own.
-      restorePlainScroll(saved);
+      restorePlainScroll(
+        useTabLine && tabLine !== undefined
+          ? {
+              caret: typeof offsetAtLineStart === 'function' ? offsetAtLineStart(props.tab.content, tabLine) : 0,
+              scrollTop: tabSaved?.scrollTop ?? 0,
+              line: tabLine,
+            }
+          : saved,
+        useTabLine,
+      );
       return;
     }
     if (!view) return;
@@ -3564,6 +3845,9 @@ watch(
         foldCompartment.reconfigure(foldExtensionFor(settings.foldingEnabled)),
         phrasesCompartment.reconfigure(getEditorPhrases()),
       ];
+      if (typeof placeholderCompartment !== 'undefined' && typeof placeholderExt === 'function' && placeholderCompartment.get(cachedTab.state) !== undefined) {
+        effects.push(placeholderCompartment.reconfigure(placeholderExt()));
+      }
       if (slashCompartment.get(cachedTab.state) !== undefined) {
         effects.push(slashCompartment.reconfigure(props.tab.language === 'markdown' ? slashExt() : []));
       }
@@ -3572,11 +3856,18 @@ watch(
       }
       view.dispatch({ effects });
     } else {
+      const anchor = useTabLine && tabLine !== undefined && typeof offsetAtLineStart === 'function'
+        ? offsetAtLineStart(props.tab.content, tabLine)
+        : Math.min(saved?.caret ?? 0, props.tab.content.length);
+      const placeholderExtension =
+        typeof placeholderCompartment !== 'undefined' && typeof placeholderExt === 'function'
+          ? placeholderCompartment.of(placeholderExt())
+          : [];
       view.setState(
         EditorState.create({
           doc: props.tab.content,
-          extensions: [buildExtensions(), editorLayoutExtension],
-          selection: { anchor: Math.min(saved?.caret ?? 0, props.tab.content.length) },
+          extensions: [buildExtensions(), placeholderExtension, editorLayoutExtension],
+          selection: { anchor },
         })
       );
     }
@@ -3584,7 +3875,30 @@ watch(
     // setState does not run update listeners. Publish the incoming state
     // after restoring its session, including a cleared outgoing selection.
     emitCmCursorAndSelection(view.state);
-    if (saved) {
+    if (useTabLine && tabLine !== undefined && typeof scrollToLine === 'function') {
+      const restoreTabLine = () => {
+        if (!view) return;
+        const safeLine = Math.max(1, Math.min(tabLine, view.state.doc.lines));
+        const lineFrom = view.state.doc.line(safeLine).from;
+        if (view.state.selection.main.head !== lineFrom) {
+          view.dispatch({ selection: { anchor: lineFrom }, scrollIntoView: false });
+        }
+        scrollToLine(safeLine, false);
+        if (newId) {
+          const curSt = view.scrollDOM.scrollTop;
+          tabCaretMemory.set(newId, { caret: lineFrom, scrollTop: curSt, line: safeLine });
+          if (typeof tabs.setTabScroll === 'function') {
+            tabs.setTabScroll(newId, safeLine, curSt);
+          }
+        }
+      };
+      requestAnimationFrame(restoreTabLine);
+      const t1 = setTimeout(restoreTabLine, 120);
+      const t2 = setTimeout(restoreTabLine, 320);
+      if (typeof scrollRestoreTimers !== 'undefined') {
+        scrollRestoreTimers.push(t1, t2);
+      }
+    } else if (saved) {
       // #169 — one synchronous assignment is not enough: async widget renders
       // (tables / images / mermaid) and CM's post-setState measure pass can
       // yank the viewport back to the caret, which sits on line 1 when the
@@ -3696,7 +4010,12 @@ watch(
 watch(
   () => settings.language,
   () => {
-    view?.dispatch({ effects: phrasesCompartment.reconfigure(getEditorPhrases()) });
+    view?.dispatch({
+      effects: [
+        phrasesCompartment.reconfigure(getEditorPhrases()),
+        placeholderCompartment.reconfigure(placeholderExt()),
+      ],
+    });
   }
 );
 
@@ -3777,6 +4096,7 @@ watch(
       effects: [
         langCompartment.reconfigure(l === 'markdown' ? [markdownExt()] : []),
         richCompartment.reconfigure(richExtensionsFor(props.tab)),
+        placeholderCompartment.reconfigure(placeholderExt()),
       ],
     });
   }
@@ -3880,6 +4200,15 @@ watch(
 );
 
 function gotoLine(line?: number, from?: number, to?: number, original?: string, isProofread = false, heading?: string, isAgentJump = false, endLine?: number, smooth = false, pulse = true) {
+  // Explicit navigation always supersedes mount-time scroll restoration timers.
+  cancelScrollRestoreTimers();
+
+  if (!usePlainWindowsEditor && !view) {
+    // Queue navigation dispatched right before onMounted finishes creating the CM view.
+    pendingGotoArgs = [line, from, to, original, isProofread, heading, isAgentJump, endLine, smooth, pulse];
+    return;
+  }
+
   if (heading && (!line || isNaN(line) || line < 1)) {
     // Heading resolution lives in lib/agent-jump (tested); both editor paths
     // use the same trim/lowercase/hyphenate matching as before.
@@ -3984,10 +4313,35 @@ function gotoLine(line?: number, from?: number, to?: number, original?: string, 
   });
   view.focus();
 
+  const landedLine = view.state.doc.lineAt(Math.min(finalFrom, view.state.doc.length)).number;
+  if (props.tab?.id) {
+    const curSt = view.scrollDOM.scrollTop;
+    tabCaretMemory.set(props.tab.id, { caret: finalFrom, scrollTop: curSt, line: landedLine });
+    tabs.setTabScroll(props.tab.id, landedLine, curSt);
+  }
+
   if (smooth) {
     smoothScrollToPos(finalFrom, pulse);
-  } else if (pulse) {
-    triggerJumpPulse();
+  } else {
+    // One-frame settle calibration for `solomd:outline-goto` dispatched right
+    // after mounting (e.g. exiting ReadingView while async widgets still measure).
+    cancelGotoCalibrateRaf();
+    gotoCalibrateRaf = requestAnimationFrame(() => {
+      gotoCalibrateRaf = null;
+      if (!view) return;
+      const safePos = Math.min(finalFrom, view.state.doc.length);
+      view.dispatch({
+        effects: EditorView.scrollIntoView(safePos, { y: 'center', yMargin: 60 }),
+      });
+      if (props.tab?.id) {
+        const curSt = view.scrollDOM.scrollTop;
+        tabCaretMemory.set(props.tab.id, { caret: safePos, scrollTop: curSt, line: landedLine });
+        tabs.setTabScroll(props.tab.id, landedLine, curSt);
+      }
+    });
+    if (pulse) {
+      triggerJumpPulse();
+    }
   }
 }
 
@@ -4311,19 +4665,52 @@ function scrollToLine(line: number, smooth = false): void {
 }
 
 /**
- * Insert markdown snippet at the current cursor. If `snippet` contains a
- * literal `$|$` marker, the cursor lands there after insert (marker stripped).
- * Otherwise the cursor is placed at the end of the inserted text.
+ * Insert markdown snippet at the current cursor, or replace an explicit
+ * `[replaceFrom, replaceTo]` document range when both bounds are provided.
+ * If `snippet` contains a literal `$|$` marker, the cursor lands there
+ * after insert (marker stripped). Otherwise the cursor is placed at the end
+ * of the inserted text.
  */
-function insertMarkdown(snippet: string): void {
-  if (usePlainWindowsEditor) {
-    plainInsertText(snippet);
-    return;
-  }
-  if (!view) return;
+function insertMarkdown(snippet: string, replaceFrom?: number, replaceTo?: number): void {
   const CURSOR = '$|$';
   const cursorIdx = snippet.indexOf(CURSOR);
   const finalText = cursorIdx >= 0 ? snippet.replace(CURSOR, '') : snippet;
+  const hasExplicitRange =
+    typeof replaceFrom === 'number' &&
+    typeof replaceTo === 'number' &&
+    Number.isFinite(replaceFrom) &&
+    Number.isFinite(replaceTo);
+
+  if (usePlainWindowsEditor) {
+    if (hasExplicitRange) {
+      const src = plainText.value || '';
+      const docLen = src.length;
+      const from = Math.max(0, Math.min(docLen, Math.trunc(replaceFrom!)));
+      const to = Math.max(from, Math.min(docLen, Math.trunc(replaceTo!)));
+      plainHistoryTs = 0;
+      recordPlainHistory();
+      const next = src.slice(0, from) + finalText + src.slice(to);
+      const caret = cursorIdx >= 0 ? from + cursorIdx : from + finalText.length;
+      applyPlainContent(next, caret);
+      return;
+    }
+    plainInsertText(finalText, cursorIdx >= 0 ? cursorIdx : undefined);
+    return;
+  }
+  if (!view) return;
+  if (hasExplicitRange) {
+    const docLen = view.state.doc.length;
+    const from = Math.max(0, Math.min(docLen, Math.trunc(replaceFrom!)));
+    const to = Math.max(from, Math.min(docLen, Math.trunc(replaceTo!)));
+    const anchor = cursorIdx >= 0 ? from + cursorIdx : from + finalText.length;
+    view.dispatch({
+      changes: { from, to, insert: finalText },
+      selection: { anchor },
+      scrollIntoView: true,
+    });
+    view.focus();
+    return;
+  }
   const sel = view.state.selection.main;
   // Add a leading newline if not already at the start of a line, for block-level snippets.
   const needsLeadingBreak = snippet.startsWith('\n') && sel.from > 0 &&
@@ -4335,8 +4722,49 @@ function insertMarkdown(snippet: string): void {
     selection: {
       anchor: cursorIdx >= 0 ? sel.from + cursorIdx + adjust : sel.from + insertText.length,
     },
+    scrollIntoView: true,
   });
   view.focus();
+}
+
+function applyPlainIndent(el: HTMLTextAreaElement, direction: 'indent' | 'outdent'): void {
+  const start = el.selectionStart ?? 0;
+  const end = el.selectionEnd ?? start;
+  const val = el.value;
+  const blockStart = start === 0 ? 0 : val.lastIndexOf('\n', start - 1) + 1;
+  const effectiveEnd = end > start && val[end - 1] === '\n' ? end - 1 : end;
+  const nextNewline = val.indexOf('\n', effectiveEnd);
+  const blockEnd = nextNewline === -1 ? val.length : nextNewline;
+  const blockText = val.slice(blockStart, blockEnd);
+  const lines = blockText.split('\n');
+  let firstLineDelta = 0;
+  let totalDelta = 0;
+  const newLines = lines.map((line, idx) => {
+    if (direction === 'indent') {
+      if (idx === 0) firstLineDelta = 2;
+      totalDelta += 2;
+      return `  ${line}`;
+    }
+    if (line.startsWith('\t')) {
+      if (idx === 0) firstLineDelta = -1;
+      totalDelta -= 1;
+      return line.slice(1);
+    }
+    const sp = line.match(/^ {1,2}/)?.[0].length ?? 0;
+    if (sp > 0) {
+      if (idx === 0) firstLineDelta = -sp;
+      totalDelta -= sp;
+      return line.slice(sp);
+    }
+    return line;
+  });
+  const newBlockText = newLines.join('\n');
+  if (newBlockText === blockText) return;
+  el.value = val.slice(0, blockStart) + newBlockText + val.slice(blockEnd);
+  const nextStart = Math.max(blockStart, start + firstLineDelta);
+  const nextEnd = Math.max(nextStart, end + totalDelta);
+  el.setSelectionRange(nextStart, nextEnd);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 function applyFormat(action: string, _options?: any): boolean {
@@ -4380,10 +4808,10 @@ function applyFormat(action: string, _options?: any): boolean {
       case 'table': plainInsertText('\n| Column 1 | Column 2 |\n| --- | --- |\n| Item 1 | Item 2 |\n'); break;
       case 'codeBlock':
       case 'codeblock':
-        plainInsertText('\n```\n\n```\n'); break;
+        plainInsertText('\n```\n\n```\n', 5); break;
       case 'mathBlock':
       case 'mathblock':
-        plainInsertText('\n$$\n\n$$\n'); break;
+        plainInsertText('\n$$\n\n$$\n', 4); break;
       case 'math':
       case 'inlineMath':
         applyPlainInlineFormat(el, '$'); break;
@@ -4400,7 +4828,45 @@ function applyFormat(action: string, _options?: any): boolean {
       case 'blockquote':
         applyPlainQuote(el); break;
       case 'highlight':
-        applyPlainInlineFormat(el, '=='); break;
+        applyPlainHighlight(el); break;
+      case 'callout':
+        applyPlainCallout(el, typeof _options === 'string' ? _options : _options?.type); break;
+      case 'cjkSpacing': {
+        const s = el.selectionStart ?? 0;
+        const e = el.selectionEnd ?? s;
+        if (s !== e) {
+          applyPlainCjkSpacing(el);
+        } else if (plainLiveEnabled.value) {
+          const prevDoc = plainText.value;
+          const nextDoc = formatCjkSpacing(prevDoc);
+          if (nextDoc !== prevDoc) {
+            const absCaret = plainCaretOffset();
+            const nextCaret = mapOffsetAfterSpacing(prevDoc, nextDoc, absCaret);
+            plainText.value = nextDoc;
+            tabs.setContent(props.tab.id, nextDoc);
+            selectPlainRange(nextCaret, nextCaret);
+          }
+        } else {
+          applyPlainCjkSpacing(el);
+        }
+        toasts.success(t('bubble.cjkSpaceDone'));
+        break;
+      }
+      case 'slashMenu': {
+        const s = el.selectionStart ?? 0;
+        const e = el.selectionEnd ?? s;
+        const val = el.value;
+        const prevCh = s > 0 ? val[s - 1] : '';
+        const needSpace = s > 0 && !/\s/.test(prevCh);
+        const ins = needSpace ? ' /' : '/';
+        el.value = val.slice(0, s) + ins + val.slice(e);
+        const caret = s + ins.length;
+        el.setSelectionRange(caret, caret);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.focus();
+        maybeOpenPlainAutocomplete(el);
+        break;
+      }
       case 'headingUp':
         applyPlainHeadingStep(el, 1); break;
       case 'headingDown':
@@ -4416,6 +4882,10 @@ function applyFormat(action: string, _options?: any): boolean {
         applyPlainSelectWord(el); break;
       case 'deleteWord':
         applyPlainDeleteWord(el); break;
+      case 'indent':
+        applyPlainIndent(el, 'indent'); break;
+      case 'outdent':
+        applyPlainIndent(el, 'outdent'); break;
     }
     try {
       el.focus();
@@ -4467,7 +4937,41 @@ function applyFormat(action: string, _options?: any): boolean {
     case 'blockquote':
       return applyCmQuote(view);
     case 'highlight':
-      return applyCmInlineFormat(view, '==');
+      return applyCmHighlight(view);
+    case 'callout':
+      return applyCmCallout(view, typeof _options === 'string' ? _options : _options?.type);
+    case 'cjkSpacing': {
+      applyCmCjkSpacing(view);
+      toasts.success(t('bubble.cjkSpaceDone'));
+      return true;
+    }
+    case 'slashMenu': {
+      const sel = view.state.selection.main;
+      const line = view.state.doc.lineAt(sel.from);
+      const atLineStart = sel.from === line.from;
+      const prevCh = sel.from > 0 ? view.state.doc.sliceString(sel.from - 1, sel.from) : '';
+      const needSpace = !atLineStart && prevCh !== '' && !/\s/.test(prevCh);
+      if (needSpace) {
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: ' ' },
+          selection: { anchor: sel.from + 1 },
+        });
+        const slashPos = view.state.selection.main.from;
+        view.dispatch({
+          changes: { from: slashPos, to: slashPos, insert: '/' },
+          selection: { anchor: slashPos + 1 },
+          userEvent: 'input.type',
+        });
+      } else {
+        view.dispatch({
+          changes: { from: sel.from, to: sel.to, insert: '/' },
+          selection: { anchor: sel.from + 1 },
+          userEvent: 'input.type',
+        });
+      }
+      view.focus();
+      return true;
+    }
     case 'headingUp':
       return applyCmHeadingStep(view, 1);
     case 'headingDown':
@@ -4483,6 +4987,16 @@ function applyFormat(action: string, _options?: any): boolean {
       return applyCmSelectWord(view);
     case 'deleteWord':
       return applyCmDeleteWord(view);
+    case 'indent': {
+      const ok = indentMore(view);
+      view.focus();
+      return ok;
+    }
+    case 'outdent': {
+      const ok = indentLess(view);
+      view.focus();
+      return ok;
+    }
   }
   return false;
 }
@@ -4553,6 +5067,7 @@ const editorHostStyle = computed(() => ({
           :ref="(el) => setPlainBlockEditor(index, el as HTMLTextAreaElement | null)"
           class="plain-block__textarea"
           :class="{ 'plain-textarea--wrap': settings.wordWrap }"
+          :placeholder="index === 0 && plainBlocks.length === 1 && !plainText ? t('editor.emptyPlaceholder') : ''"
           :spellcheck="props.spellCheck"
           :wrap="settings.wordWrap ? 'soft' : 'off'"
           @keydown="(event) => handlePlainBlockKeydown(index, event)"
@@ -4604,6 +5119,7 @@ const editorHostStyle = computed(() => ({
         :ref="(el) => setPlainEditor(el as HTMLTextAreaElement | null)"
         class="plain-editor"
         :class="{ 'plain-textarea--wrap': settings.wordWrap }"
+        :placeholder="props.tab.language === 'markdown' ? t('editor.emptyPlaceholder') : ''"
         :spellcheck="props.spellCheck"
         :wrap="settings.wordWrap ? 'soft' : 'off'"
         @keydown="handlePlainEditorKeydown"
@@ -4720,7 +5236,7 @@ const editorHostStyle = computed(() => ({
     :left="selectionBubbleState.left"
     :selected-text="selectionBubbleState.selectedText"
     :ai-enabled="settings.aiRewriteEnabled !== false"
-    @action="onBubbleAction"
+    @action="handleSelectionBubbleAction"
     @ai-action="onBubbleAiAction"
     @close="selectionBubbleState.visible = false"
   />

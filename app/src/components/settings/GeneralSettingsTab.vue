@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { useSettingsStore } from '../../stores/settings';
+import { useSettingsStore, buildEditorFontStack } from '../../stores/settings';
 import { useThemesStore, resolveThemeTone } from '../../stores/themes';
 import { useToastsStore } from '../../stores/toasts';
 import { useI18n } from '../../i18n';
@@ -19,7 +19,44 @@ const themesStore = useThemesStore();
 const toasts = useToastsStore();
 const { isNarrow } = useViewport();
 const isMobilePlatform = isMobile();
-const isZh = computed(() => (settings.language || 'zh').startsWith('zh'));
+
+const livePreviewFontStack = computed(() => buildEditorFontStack(settings.fontFamily));
+const livePreviewCodeFont = computed(() =>
+  settings.codeFontFamily?.trim()
+    ? `${settings.codeFontFamily.trim()}, "JetBrains Mono", Menlo, Consolas, monospace`
+    : 'var(--font-mono, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace)'
+);
+const livePreviewHeadingFont = computed(() =>
+  settings.headingFontSerif
+    ? 'Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif'
+    : livePreviewFontStack.value
+);
+
+interface PreviewSegment {
+  type: 'text' | 'code' | 'mark';
+  text: string;
+}
+
+function parseSampleInline(raw: string): PreviewSegment[] {
+  const out: PreviewSegment[] = [];
+  const re = /(`[^`]+`|==[^=]+==)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) out.push({ type: 'text', text: raw.slice(last, m.index) });
+    const tok = m[0];
+    if (tok.startsWith('`')) {
+      out.push({ type: 'code', text: tok.slice(1, -1) });
+    } else {
+      out.push({ type: 'mark', text: tok.slice(2, -2) });
+    }
+    last = m.index + tok.length;
+  }
+  if (last < raw.length) out.push({ type: 'text', text: raw.slice(last) });
+  return out;
+}
+
+const sampleBodySegments = computed(() => parseSampleInline(t('settingsPreview.sampleBody')));
 
 const bgOpacitySliderRef = ref<InstanceType<typeof SettingSlider>>();
 const bgBlurSliderRef = ref<InstanceType<typeof SettingSlider>>();
@@ -449,7 +486,7 @@ onMounted(() => {
                 <span
                   class="setting-val-badge"
                   :class="{ 'setting-val-badge--modified': settings.bgOpacity !== 25 }"
-                  :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (25%)' : 'Click or press Enter on slider to reset (25%)'"
+                  :title="t('settingsPreview.sliderResetHint', { value: '25%' })"
                   @click="bgOpacitySliderRef?.resetToDefault(); settings.setBgOpacity(25)"
                 >
                   {{ settings.bgOpacity }}%
@@ -480,7 +517,7 @@ onMounted(() => {
                 <span
                   class="setting-val-badge"
                   :class="{ 'setting-val-badge--modified': settings.bgBlur !== 0 }"
-                  :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (0px)' : 'Click or press Enter on slider to reset (0px)'"
+                  :title="t('settingsPreview.sliderResetHint', { value: '0px' })"
                   @click="bgBlurSliderRef?.resetToDefault(); settings.setBgBlur(0)"
                 >
                   {{ settings.bgBlur }}px
@@ -550,6 +587,53 @@ onMounted(() => {
     <div class="settings-group">
       <div class="settings-group__title">{{ t('settings.groupTypography') }}</div>
       <div class="settings-group__card">
+        <!-- Live Typography Micro-Preview Card -->
+        <div class="live-typo-preview" data-testid="general-live-typo-preview">
+          <div class="live-typo-preview__bar">
+            <span class="live-typo-preview__label">
+              <span class="live-typo-preview__dot" aria-hidden="true"></span>
+              {{ t('settingsPreview.liveCardTitle') }}
+            </span>
+            <div class="live-typo-preview__chips">
+              <span class="live-typo-chip">{{ settings.fontSize }}px</span>
+              <span class="live-typo-chip">LH {{ settings.lineHeight }}</span>
+              <span class="live-typo-chip live-typo-chip--font">{{ settings.fontFamily || 'System' }}</span>
+            </div>
+          </div>
+          <div
+            class="live-typo-preview__stage"
+            :style="{
+              fontFamily: livePreviewFontStack,
+              fontSize: `${settings.fontSize}px`,
+              lineHeight: String(settings.lineHeight),
+            }"
+          >
+            <div class="live-typo-line">
+              <span class="live-typo-gutter" aria-hidden="true">01</span>
+              <div
+                class="live-typo-heading"
+                :style="{ fontFamily: livePreviewHeadingFont, marginBottom: `${Math.max(0.25, settings.paragraphSpacing * 0.45)}em` }"
+              >
+                {{ t('settingsPreview.sampleHeading') }}
+              </div>
+            </div>
+            <div class="live-typo-line">
+              <span class="live-typo-gutter" aria-hidden="true">02</span>
+              <p class="live-typo-body">
+                <template v-for="(seg, idx) in sampleBodySegments" :key="idx">
+                  <code
+                    v-if="seg.type === 'code'"
+                    class="live-typo-code"
+                    :style="{ fontFamily: livePreviewCodeFont }"
+                  >{{ seg.text }}</code>
+                  <mark v-else-if="seg.type === 'mark'" class="live-typo-highlight">{{ seg.text }}</mark>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </p>
+            </div>
+          </div>
+        </div>
+
         <!-- Typography Metrics 2x2 Grid -->
         <div class="settings-typography-grid">
           <!-- Cell 1: Editor Font Size -->
@@ -565,7 +649,7 @@ onMounted(() => {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.fontSize !== 14 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (14px)' : 'Click or press Enter on slider to reset (14px)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '14px' })"
                 @click="fontSizeSliderRef?.resetToDefault(); settings.setFontSize(14)"
               >
                 {{ settings.fontSize }}px
@@ -597,7 +681,7 @@ onMounted(() => {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.lineHeight !== 1.75 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (1.75)' : 'Click or press Enter on slider to reset (1.75)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '1.75' })"
                 @click="lineHeightSliderRef?.resetToDefault(); settings.setLineHeight(1.75)"
               >
                 {{ settings.lineHeight }}
@@ -628,7 +712,7 @@ onMounted(() => {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.uiFontSize !== 13 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (13px)' : 'Click or press Enter on slider to reset (13px)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '13px' })"
                 @click="uiFontSizeSliderRef?.resetToDefault(); settings.setUiFontSize(13)"
               >
                 {{ settings.uiFontSize }}px
@@ -660,7 +744,7 @@ onMounted(() => {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': settings.paragraphSpacing !== 1.0 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (1.0em)' : 'Click or press Enter on slider to reset (1.0em)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '1.0em' })"
                 @click="paragraphSpacingSliderRef?.resetToDefault(); settings.setParagraphSpacing(1.0)"
               >
                 {{ settings.paragraphSpacing }}em
@@ -722,7 +806,7 @@ onMounted(() => {
               <span
                 class="setting-val-badge"
                 :class="{ 'setting-val-badge--modified': (settings.globalZoom || 1) !== 1 }"
-                :title="isZh ? '点击或聚焦滑块按 Enter 恢复默认 (100%)' : 'Click or press Enter on slider to reset (100%)'"
+                :title="t('settingsPreview.sliderResetHint', { value: '100%' })"
                 @click="globalZoomSliderRef?.resetToDefault(); settings.resetZoom()"
               >
                 {{ Math.round((settings.globalZoom || 1) * 100) }}%
@@ -770,5 +854,156 @@ onMounted(() => {
 .settings-tab-pane {
   display: flex;
   flex-direction: column;
+}
+
+.live-typo-preview {
+  position: relative;
+  padding: 12px 14px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  background:
+    radial-gradient(ellipse at top right, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 65%),
+    color-mix(in srgb, var(--bg) 52%, var(--bg-elev));
+  overflow: hidden;
+}
+
+.live-typo-preview::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 35%, #f59e0b), transparent);
+  opacity: 0.72;
+}
+
+.live-typo-preview__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.live-typo-preview__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.live-typo-preview__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.live-typo-preview__chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.live-typo-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 999px;
+  padding: 1px 7px;
+  line-height: 1.45;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-typo-chip--font {
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-hover) 65%, var(--bg));
+  border-color: color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.live-typo-preview__stage {
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: 10px;
+  padding: 11px 14px;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+  transition: font-size 0.14s ease, line-height 0.14s ease;
+  overflow-x: auto;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.live-typo-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.live-typo-gutter {
+  flex-shrink: 0;
+  width: 20px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  color: var(--text-faint);
+  user-select: none;
+  opacity: 0.72;
+}
+
+.live-typo-heading {
+  font-size: 1.18em;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+  min-width: 0;
+}
+
+.live-typo-body {
+  margin: 0;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.live-typo-code {
+  font-size: 0.88em;
+  padding: 1px 5px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
+  color: var(--accent);
+}
+
+.live-typo-highlight {
+  background: linear-gradient(180deg, transparent 15%, rgba(245, 158, 11, 0.28) 15%, rgba(245, 158, 11, 0.34) 92%, transparent 92%);
+  color: var(--text);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+</style>
+
+<style>
+:root.narrow-viewport .live-typo-preview {
+  padding: 10px 12px 12px;
+}
+
+:root.narrow-viewport .live-typo-preview__stage {
+  padding: 10px 11px;
+}
+
+:root.narrow-viewport .live-typo-chip--font {
+  max-width: 120px;
 }
 </style>

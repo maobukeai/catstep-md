@@ -26,6 +26,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { aiCancel, aiHasKey, aiRewrite } from '../lib/commands';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ACTIONS, providerById, type AIAction, type ProviderId } from '../lib/ai-providers';
+import { REWRITE_TONES, type RewriteTone, type RewriteToneId } from '../lib/agent-personas';
 import {
   promptLang,
   resolveActionPrompt,
@@ -84,6 +85,7 @@ const open = ref(false);
 const range = ref<Range | null>(null);
 const action = ref<AIAction | null>(null);
 const customPrompt = ref('');
+const activeToneId = ref<RewriteToneId | null>(null);
 const proposed = ref('');
 const streaming = ref(false);
 const streamingError = ref<string | null>(null);
@@ -91,6 +93,7 @@ const requestId = ref<string | null>(null);
 const sentBanner = ref(false);
 
 const proposedRef = ref<HTMLDivElement | null>(null);
+const customTextareaRef = ref<HTMLTextAreaElement | null>(null);
 
 /**
  * Local mirror of "does this provider have a key in keychain?". The
@@ -143,7 +146,28 @@ function close(): void {
   range.value = null;
   action.value = null;
   customPrompt.value = '';
+  activeToneId.value = null;
   reset();
+}
+
+function applyToneChip(tone: RewriteTone): void {
+  const customAction = ACTIONS.find((a) => a.custom) ?? null;
+  if (customAction) {
+    action.value = customAction;
+  }
+  activeToneId.value = tone.id;
+  customPrompt.value = tone.buildPrompt(promptLang(lang.value));
+  void nextTick(() => {
+    const el = customTextareaRef.value;
+    if (el) {
+      el.focus();
+      try {
+        el.setSelectionRange(customPrompt.value.length, customPrompt.value.length);
+      } catch {
+        /* ignore */
+      }
+    }
+  });
 }
 
 function onOpenEvent(ev: Event): void {
@@ -156,6 +180,7 @@ function onOpenEvent(ev: Event): void {
   range.value = { ...ce.detail };
   action.value = null;
   customPrompt.value = '';
+  activeToneId.value = null;
   reset();
   open.value = true;
   // Authoritative key check now, in case the prop is stale.
@@ -252,8 +277,7 @@ async function startAction(a: AIAction): Promise<void> {
   const cfg = providerById(props.provider);
   const targetModel = (props.model || cfg?.defaultModel || '').trim();
   if (!targetModel) {
-    streamingError.value =
-      '未配置模型型号。请在“设置 → AI 大模型”中为你使用的服务商输入模型名称（例如 deepseek-chat 或 gpt-4o）。';
+    streamingError.value = t('ai.needModelBeforeSave');
     streaming.value = true;
     sentBanner.value = false;
     action.value = a;
@@ -410,32 +434,57 @@ onBeforeUnmount(() => {
            once the rewrite has actually produced a `proposed` block to
            display; until then keep the picker. -->
       <div v-else-if="!action || (action.custom && !proposed)" class="ai-overlay__picker">
-        <button
-          v-for="a in ACTIONS"
-          :key="a.id"
-          class="ai-overlay__action"
-          :class="{ 'ai-overlay__action--active': action?.id === a.id }"
-          @click="startAction(a)"
-        >
-          {{ t(a.labelKey) }}
-        </button>
+        <div class="ai-overlay__actions-row">
+          <button
+            v-for="a in ACTIONS"
+            :key="a.id"
+            type="button"
+            class="ai-overlay__action"
+            :class="{ 'ai-overlay__action--active': action?.id === a.id }"
+            @click="startAction(a)"
+          >
+            {{ t(a.labelKey) }}
+          </button>
+        </div>
+
+        <!-- 6 Quick Tone Chips: 1-click populate professional rewrite instructions -->
+        <div class="ai-overlay__tones">
+          <button
+            v-for="tone in REWRITE_TONES"
+            :key="tone.id"
+            type="button"
+            class="ai-overlay__tone-chip"
+            :class="{ 'is-active': activeToneId === tone.id }"
+            :data-tone="tone.id"
+            @click="applyToneChip(tone)"
+          >
+            <span>{{ t(tone.labelKey) }}</span>
+          </button>
+        </div>
+
         <div v-if="action?.custom" class="ai-overlay__custom">
           <label class="ai-overlay__label">{{ t('ai.customPrompt') }}</label>
           <textarea
+            ref="customTextareaRef"
             v-model="customPrompt"
             class="ai-overlay__textarea"
             rows="3"
             :placeholder="t('ai.customPrompt')"
+            @input="activeToneId = null"
             @keydown.meta.enter.prevent="action && startAction(action)"
             @keydown.ctrl.enter.prevent="action && startAction(action)"
           ></textarea>
-          <button
-            class="ai-overlay__btn ai-overlay__btn--primary"
-            :disabled="!customPrompt.trim()"
-            @click="action && startAction(action)"
-          >
-            {{ t('ai.rewrite') }}
-          </button>
+          <div class="ai-overlay__custom-foot">
+            <button
+              type="button"
+              class="ai-overlay__btn ai-overlay__btn--primary"
+              :disabled="!customPrompt.trim()"
+              @click="action && startAction(action)"
+            >
+              <span>{{ t('ai.rewrite') }}</span>
+              <span class="ai-overlay__kbd">⌘↵</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -506,34 +555,43 @@ onBeforeUnmount(() => {
 .ai-overlay__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.36);
+  background: rgba(8, 10, 18, 0.42);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 12vh;
+  padding: 11vh 14px 16px;
+  box-sizing: border-box;
   z-index: 1100;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 .ai-overlay {
-  background: var(--glass-popover, var(--bg-elev));
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  width: min(720px, 92vw);
-  max-height: 76vh;
-  border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, var(--border));
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.42), 0 0 0 1px color-mix(in srgb, var(--accent, #6366f1) 12%, transparent);
+  background:
+    radial-gradient(ellipse 85% 42% at 50% 0%, color-mix(in srgb, var(--accent, #6366f1) 12%, transparent), transparent 72%),
+    var(--glass-popover, var(--bg-elev));
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  width: min(720px, calc(100vw - 28px));
+  max-width: 100%;
+  max-height: 78vh;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 28%, var(--border));
+  box-shadow:
+    0 28px 80px rgba(0, 0, 0, 0.42),
+    0 0 0 1px color-mix(in srgb, var(--accent, #6366f1) 14%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #ffffff 18%, transparent);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  box-sizing: border-box;
 }
 .ai-overlay__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  padding: 11px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent, #6366f1) 14%, var(--border));
+  background: color-mix(in srgb, var(--bg-elev) 65%, transparent);
 }
 .ai-overlay__title {
   font-weight: 600;
@@ -562,10 +620,51 @@ onBeforeUnmount(() => {
 }
 
 .ai-overlay__picker {
-  padding: 14px;
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.ai-overlay__actions-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.ai-overlay__tones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 7px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 72%, transparent);
+}
+.ai-overlay__tone-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 23px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.ai-overlay__tone-chip:hover {
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 42%, var(--border));
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+}
+.ai-overlay__tone-chip.is-active {
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 48%, transparent);
+  background: color-mix(in srgb, var(--accent, #6366f1) 11%, transparent);
+  color: var(--accent, #6366f1);
+  font-weight: 600;
 }
 .ai-overlay__action {
   padding: 6px 13px;
@@ -608,14 +707,26 @@ onBeforeUnmount(() => {
 }
 .ai-overlay__textarea {
   width: 100%;
+  box-sizing: border-box;
   resize: vertical;
   font: inherit;
-  font-size: 12px;
-  background: var(--bg);
+  font-size: 12.5px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
   color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 20%, var(--border));
+  border-radius: 10px;
+  padding: 9px 11px;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.ai-overlay__textarea:focus {
+  border-color: var(--accent, #6366f1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, #6366f1) 16%, transparent);
+}
+.ai-overlay__custom-foot {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .ai-overlay__diff {
@@ -783,15 +894,68 @@ onBeforeUnmount(() => {
 
 @media (max-width: 640px) {
   .ai-overlay__backdrop {
-    padding-top: 4vh;
-    align-items: flex-start;
+    align-items: center;
+    padding: max(12px, env(safe-area-inset-top, 12px), var(--android-safe-top, 12px)) 10px max(12px, env(safe-area-inset-bottom, 12px));
   }
   .ai-overlay {
-    width: 95vw;
-    max-height: 88vh;
+    width: min(100%, calc(100vw - 20px));
+    max-width: calc(100vw - 20px);
+    max-height: 86dvh;
+    border-radius: 18px;
   }
-  .ai-overlay__actions {
+  .ai-overlay__head {
+    padding: 12px 14px;
+  }
+  .ai-overlay__close {
+    width: 34px;
+    height: 34px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+  }
+  .ai-overlay__picker {
+    padding: 12px 14px 16px;
+    gap: 10px;
+  }
+  .ai-overlay__action {
+    min-height: 36px;
+    padding: 7px 14px;
+    font-size: 13px;
+  }
+  .ai-overlay__tone-chip {
+    min-height: 34px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+  }
+  .ai-overlay__columns {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .ai-overlay__col {
+    min-height: 110px;
+  }
+  .ai-overlay__buttons {
     flex-wrap: wrap;
+    padding-bottom: 4px;
+  }
+  .ai-overlay__btn {
+    min-height: 38px;
+    padding: 8px 15px;
+    font-size: 13px;
+  }
+  .ai-overlay__kbd {
+    display: none;
+  }
+}
+
+@media (max-height: 500px) {
+  .ai-overlay__backdrop {
+    align-items: center;
+    padding: 8px 12px;
+  }
+  .ai-overlay {
+    max-height: 92dvh;
   }
 }
 
@@ -853,5 +1017,62 @@ onBeforeUnmount(() => {
   .ai-overlay__btn {
     transition-duration: 0.01ms !important;
   }
+}
+</style>
+
+<style>
+:root.narrow-viewport .ai-overlay__backdrop {
+  align-items: center;
+  padding: max(12px, env(safe-area-inset-top, 12px), var(--android-safe-top, 12px)) 10px max(12px, env(safe-area-inset-bottom, 12px));
+}
+:root.narrow-viewport .ai-overlay {
+  width: min(100%, calc(100vw - 20px));
+  max-width: calc(100vw - 20px);
+  max-height: 86dvh;
+  border-radius: 18px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__head {
+  padding: 12px 14px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__close {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__picker {
+  padding: 12px 14px 16px;
+  gap: 10px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__action {
+  min-height: 36px;
+  padding: 7px 14px;
+  font-size: 13px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__tone-chip {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__columns {
+  grid-template-columns: 1fr;
+  overflow-y: auto;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__col {
+  min-height: 110px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__buttons {
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__btn {
+  min-height: 38px;
+  padding: 8px 15px;
+  font-size: 13px;
+}
+:root.narrow-viewport .ai-overlay .ai-overlay__kbd {
+  display: none;
 }
 </style>

@@ -2,18 +2,24 @@
 /**
  * MobileAccessoryBar.vue
  *
- * Markdown formatting bar docked at the top (under toolbar/tabs) on mobile devices.
- * Provides fast one-touch formatting, cursor controls, and AI Rewrite (catstepPolish,
- * catstepExpand, catstepFix, catstepDeAI, custom) matching desktop functionality.
+ * Markdown formatting bar docked below the toolbar/tabs on mobile devices.
+ * Provides one-touch formatting, list/indent controls, wikilink, code block,
+ * horizontal rule, image insertion menu (local/web), context-aware table &
+ * formula editing, cursor nudging, and AI Rewrite parity with desktop.
  */
 
 import { ref, onMounted, onBeforeUnmount } from 'vue';
 import { EditorView } from '@codemirror/view';
 import { useSettingsStore } from '../stores/settings';
 import { useTabsStore } from '../stores/tabs';
+import { useTilesStore } from '../stores/tiles';
 import { useToastsStore } from '../stores/toasts';
 import { useI18n } from '../i18n';
 import { getPlainSelection } from '../lib/plain-selection';
+import { IS_APP_STORE_BUILD } from '../lib/app-build';
+import { pickFile } from '../lib/user-pick';
+import { findTableSpan } from '../lib/markdown-table';
+import { findMathSpanAt } from '../lib/equations';
 
 const emit = defineEmits<{
   (e: 'dismiss'): void;
@@ -22,33 +28,131 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const settings = useSettingsStore();
 const tabs = useTabsStore();
+const tiles = useTilesStore();
 const toasts = useToastsStore();
 
 const aiMenuOpen = ref(false);
 const aiBtnRef = ref<HTMLElement | null>(null);
 const menuPos = ref({ top: 0, left: 0 });
 
+const imageMenuOpen = ref(false);
+const imageBtnRef = ref<HTMLElement | null>(null);
+const imageMenuPos = ref({ top: 0, left: 0 });
+
+const cursorInTable = ref(false);
+const cursorInFormula = ref(false);
+const isCollapsed = ref(false);
+
+function computePopoverPos(
+  anchorEl: HTMLElement,
+  popoverWidth: number,
+  estimatedHeight: number,
+): { top: number; left: number } {
+  const rect = anchorEl.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 8;
+  const width = Math.min(popoverWidth, vw - margin * 2);
+  const left = Math.max(margin, Math.min(vw - width - margin, rect.left));
+  const maxAllowedHeight = Math.max(100, vh - margin * 2);
+  const desiredTop = rect.bottom + 6;
+  let top: number;
+  if (desiredTop + estimatedHeight <= vh - margin) {
+    top = desiredTop;
+  } else if (rect.top - 6 - estimatedHeight >= margin) {
+    top = rect.top - 6 - estimatedHeight;
+  } else {
+    top = Math.max(margin, vh - margin - Math.min(estimatedHeight, maxAllowedHeight));
+  }
+  return { top, left };
+}
+
 function toggleAiMenu() {
+  if (IS_APP_STORE_BUILD) return;
+  imageMenuOpen.value = false;
   if (!aiMenuOpen.value && aiBtnRef.value) {
-    const rect = aiBtnRef.value.getBoundingClientRect();
-    const menuWidth = Math.min(242, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, rect.left));
-    menuPos.value = {
-      top: rect.bottom + 6,
-      left,
-    };
+    menuPos.value = computePopoverPos(aiBtnRef.value, 242, 268);
   }
   aiMenuOpen.value = !aiMenuOpen.value;
 }
 
-function closeAiMenu() {
+function toggleImageMenu() {
   aiMenuOpen.value = false;
+  if (!imageMenuOpen.value && imageBtnRef.value) {
+    imageMenuPos.value = computePopoverPos(imageBtnRef.value, 188, 96);
+  }
+  imageMenuOpen.value = !imageMenuOpen.value;
+}
+
+function closePopovers() {
+  aiMenuOpen.value = false;
+  imageMenuOpen.value = false;
 }
 
 function onDocClick(e: MouseEvent) {
   const target = e.target as HTMLElement | null;
   if (!target?.closest('.accessory-ai-wrap') && !target?.closest('.mobile-ai-popover')) {
     aiMenuOpen.value = false;
+  }
+  if (!target?.closest('.accessory-image-wrap') && !target?.closest('.mobile-image-popover')) {
+    imageMenuOpen.value = false;
+  }
+}
+
+function getEditorDocAndCaret(): { doc: string; caret: number } | null {
+  const editors = [
+    document.querySelector<HTMLElement>('.cm-editor.cm-focused'),
+    ...Array.from(document.querySelectorAll<HTMLElement>('.cm-editor')),
+  ].filter((e): e is HTMLElement => e != null);
+
+  for (const el of editors) {
+    const view = EditorView.findFromDOM(el);
+    if (!view) continue;
+    return {
+      doc: view.state.doc.toString(),
+      caret: view.state.selection.main.head,
+    };
+  }
+
+  const textareas = Array.from(
+    document.querySelectorAll<HTMLTextAreaElement>('textarea.plain-editor__textarea'),
+  );
+  for (const ta of textareas) {
+    return {
+      doc: ta.value,
+      caret: ta.selectionStart ?? 0,
+    };
+  }
+
+  return null;
+}
+
+function isCaretInTable(doc: string, caret: number): boolean {
+  if (!doc) return false;
+  const lines = doc.split('\n');
+  let off = 0;
+  let caretLine = 0;
+  for (let i = 0; i < lines.length; i++) {
+    if (off <= caret) caretLine = i;
+    else break;
+    off += lines[i].length + 1;
+  }
+  return findTableSpan(lines, caretLine) !== null;
+}
+
+function refreshContextualState() {
+  try {
+    const ctx = getEditorDocAndCaret();
+    if (!ctx) {
+      cursorInTable.value = false;
+      cursorInFormula.value = false;
+      return;
+    }
+    cursorInTable.value = isCaretInTable(ctx.doc, ctx.caret);
+    cursorInFormula.value = findMathSpanAt(ctx.doc, ctx.caret) !== null;
+  } catch {
+    cursorInTable.value = false;
+    cursorInFormula.value = false;
   }
 }
 
@@ -69,7 +173,7 @@ function getTargetTextRange(): { selection: string; from: number; to: number } |
         return { selection: text, from: main.from, to: main.to };
       }
     }
-    // Fallback: If no selection, grab the current line at caret
+    // Fallback: if no selection, grab the current line at caret
     const head = main.head;
     const line = view.state.doc.lineAt(head);
     if (line.text.trim()) {
@@ -115,6 +219,7 @@ function getTargetTextRange(): { selection: string; from: number; to: number } |
 
 function handleAiAction(actionId: 'catstepPolish' | 'catstepExpand' | 'catstepFix' | 'catstepDeAI' | 'custom') {
   aiMenuOpen.value = false;
+  if (IS_APP_STORE_BUILD) return;
 
   if (!settings.aiEnabled) {
     toasts.info(t('toast.aiNotConfigured'));
@@ -143,55 +248,209 @@ function handleAiAction(actionId: 'catstepPolish' | 'catstepExpand' | 'catstepFi
 }
 
 function applyFormat(action: string) {
+  closePopovers();
   window.dispatchEvent(
     new CustomEvent('solomd:format-action', {
-      detail: { action },
+      detail: { action, paneId: tiles.focusedPaneId },
     }),
   );
 }
 
 function insertSnippet(snippet: string) {
+  closePopovers();
   window.dispatchEvent(
     new CustomEvent('solomd:insert-markdown', {
-      detail: { snippet },
+      detail: { snippet, paneId: tiles.focusedPaneId },
+    }),
+  );
+}
+
+function onTableAction() {
+  closePopovers();
+  const ctx = getEditorDocAndCaret();
+  if (ctx && isCaretInTable(ctx.doc, ctx.caret)) {
+    window.dispatchEvent(
+      new CustomEvent('solomd:edit-table', {
+        detail: { paneId: tiles.focusedPaneId },
+      }),
+    );
+    return;
+  }
+  applyFormat('table');
+}
+
+function onFormulaAction() {
+  closePopovers();
+  const ctx = getEditorDocAndCaret();
+  if (ctx && findMathSpanAt(ctx.doc, ctx.caret)) {
+    window.dispatchEvent(
+      new CustomEvent('solomd:edit-formula', {
+        detail: { paneId: tiles.focusedPaneId },
+      }),
+    );
+    return;
+  }
+  applyFormat('mathBlock');
+}
+
+async function onInsertLocalImage() {
+  imageMenuOpen.value = false;
+  const sel = await pickFile({
+    filters: [
+      { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif', 'tiff'] },
+    ],
+  });
+  if (!sel) return;
+  window.dispatchEvent(
+    new CustomEvent('solomd:insert-image-path', {
+      detail: { path: sel, paneId: tiles.focusedPaneId },
+    }),
+  );
+}
+
+function onInsertWebImage() {
+  imageMenuOpen.value = false;
+  window.dispatchEvent(
+    new CustomEvent('solomd:open-image-url-dialog', {
+      detail: { paneId: tiles.focusedPaneId },
     }),
   );
 }
 
 function moveCursor(delta: number) {
+  closePopovers();
   window.dispatchEvent(
     new CustomEvent('solomd:move-cursor', {
-      detail: { delta },
+      detail: { delta, paneId: tiles.focusedPaneId },
     }),
   );
 }
 
+function toggleCollapsed() {
+  closePopovers();
+  isCollapsed.value = !isCollapsed.value;
+}
+
+function blurActiveElement() {
+  const active = document.activeElement as HTMLElement | null;
+  if (active && typeof active.blur === 'function') {
+    active.blur();
+  }
+}
+
+function switchToReading() {
+  closePopovers();
+  blurActiveElement();
+  settings.setTripleMode('reading');
+  emit('dismiss');
+}
+
+function doneKeyboard() {
+  blurActiveElement();
+  dismissBar();
+}
+
 function dismissBar() {
-  aiMenuOpen.value = false;
+  closePopovers();
   emit('dismiss');
 }
 
 onMounted(() => {
   document.addEventListener('mousedown', onDocClick, true);
-  window.addEventListener('resize', closeAiMenu);
+  document.addEventListener('selectionchange', refreshContextualState);
+  document.addEventListener('keyup', refreshContextualState, true);
+  window.addEventListener('resize', closePopovers);
+  refreshContextualState();
 });
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocClick, true);
-  window.removeEventListener('resize', closeAiMenu);
+  document.removeEventListener('selectionchange', refreshContextualState);
+  document.removeEventListener('keyup', refreshContextualState, true);
+  window.removeEventListener('resize', closePopovers);
 });
 </script>
 
 <template>
-  <div class="mobile-accessory-bar" role="toolbar" aria-label="Markdown 快捷排版栏">
-    <div class="mobile-accessory-bar__scroll">
-      <!-- 撤销 (Undo) -->
+  <div
+    class="mobile-accessory-bar"
+    :class="{ 'mobile-accessory-bar--collapsed': isCollapsed }"
+    role="toolbar"
+    :aria-label="t('mobileUi.toolbarLabel')"
+  >
+    <!-- Collapsed floating mini-capsule: [Expand | Undo | Redo | Quick Read] -->
+    <div v-if="isCollapsed" class="mobile-accessory-capsule">
+      <button
+        type="button"
+        class="capsule-btn capsule-btn--expand"
+        @mousedown.prevent
+        @click="toggleCollapsed"
+        :aria-expanded="false"
+        :title="t('mobileUi.toolbarLabel')"
+        :aria-label="t('mobileUi.toolbarLabel')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+
+      <div class="capsule-sep" aria-hidden="true"></div>
+
+      <button
+        type="button"
+        class="capsule-btn"
+        @mousedown.prevent
+        @click="applyFormat('undo')"
+        :title="t('menubar.undo')"
+        :aria-label="t('menubar.undo')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7v6h6" />
+          <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        class="capsule-btn"
+        @mousedown.prevent
+        @click="applyFormat('redo')"
+        :title="t('menubar.redo')"
+        :aria-label="t('menubar.redo')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 7v6h-6" />
+          <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
+        </svg>
+      </button>
+
+      <div class="capsule-sep" aria-hidden="true"></div>
+
+      <button
+        type="button"
+        class="capsule-btn capsule-btn--read"
+        @mousedown.prevent
+        @click="switchToReading"
+        :title="t('mobileUi.quickRead')"
+        :aria-label="t('mobileUi.quickRead')"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+        </svg>
+        <span>{{ t('mobileUi.quickRead') }}</span>
+      </button>
+    </div>
+
+    <div v-else class="mobile-accessory-bar__scroll">
+      <!-- Undo -->
       <button
         type="button"
         class="accessory-btn accessory-btn--history"
         @mousedown.prevent
         @click="applyFormat('undo')"
-        title="撤销 (Ctrl+Z)"
+        :title="t('menubar.undo')"
+        :aria-label="t('menubar.undo')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 7v6h6" />
@@ -199,13 +458,14 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 重做 (Redo) -->
+      <!-- Redo -->
       <button
         type="button"
         class="accessory-btn accessory-btn--history"
         @mousedown.prevent
         @click="applyFormat('redo')"
-        title="重做 (Ctrl+Y)"
+        :title="t('menubar.redo')"
+        :aria-label="t('menubar.redo')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 7v6h-6" />
@@ -215,46 +475,74 @@ onBeforeUnmount(() => {
 
       <div class="accessory-sep"></div>
 
-      <!-- 标题 (H#) -->
+      <!-- Slash Block Insert -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--slash"
+        @mousedown.prevent
+        @click="applyFormat('slashMenu')"
+        :title="t('bubble.slashInsert')"
+        :aria-label="t('bubble.slashInsert')"
+      >
+        <span class="glyph-slash">/</span>
+      </button>
+
+      <!-- Heading -->
       <button
         type="button"
         class="accessory-btn accessory-btn--h"
         @mousedown.prevent
         @click="applyFormat('headingUp')"
-        title="标题 (H#)"
+        :title="t('editorCtx.promoteHeading')"
+        :aria-label="t('editorCtx.promoteHeading')"
       >
         <span class="glyph-h">H</span><span class="glyph-hash">#</span>
       </button>
 
-      <!-- 粗体 (B) -->
+      <!-- Bold -->
       <button
         type="button"
         class="accessory-btn accessory-btn--bold"
         @mousedown.prevent
         @click="applyFormat('bold')"
-        title="粗体 (**)"
+        :title="t('menubar.bold')"
+        :aria-label="t('menubar.bold')"
       >
         B
       </button>
 
-      <!-- 斜体 (I) -->
+      <!-- Italic -->
       <button
         type="button"
         class="accessory-btn accessory-btn--italic"
         @mousedown.prevent
         @click="applyFormat('italic')"
-        title="斜体 (*)"
+        :title="t('menubar.italic')"
+        :aria-label="t('menubar.italic')"
       >
         I
       </button>
 
-      <!-- 删除线 (S) -->
+      <!-- Underline -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--underline"
+        @mousedown.prevent
+        @click="applyFormat('underline')"
+        :title="t('menubar.underline')"
+        :aria-label="t('menubar.underline')"
+      >
+        U
+      </button>
+
+      <!-- Strikethrough -->
       <button
         type="button"
         class="accessory-btn accessory-btn--strike"
         @mousedown.prevent
         @click="applyFormat('strikethrough')"
-        title="删除线 (~~)"
+        :title="t('menubar.strikethrough')"
+        :aria-label="t('menubar.strikethrough')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M16 4H9a3 3 0 0 0-2.83 4" />
@@ -263,21 +551,46 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- ✨ AI 润色胶囊按钮 (与电脑端对齐) -->
-      <div class="accessory-ai-wrap">
+      <!-- Highlight -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--highlight"
+        @mousedown.prevent
+        @click="applyFormat('highlight')"
+        :title="t('bubble.highlight')"
+        :aria-label="t('bubble.highlight')"
+      >
+        <span class="glyph-highlight">==</span>
+      </button>
+
+      <!-- CJK Spacing -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--cjk"
+        @mousedown.prevent
+        @click="applyFormat('cjkSpacing')"
+        :title="t('bubble.cjkSpace')"
+        :aria-label="t('bubble.cjkSpace')"
+      >
+        <span class="glyph-cjk">&#x5B57;A</span>
+      </button>
+
+      <!-- AI Polish capsule (hidden in App Store builds) -->
+      <div v-if="!IS_APP_STORE_BUILD" class="accessory-ai-wrap">
         <button
           ref="aiBtnRef"
           type="button"
           class="accessory-btn accessory-btn--ai"
           :class="{ 'is-active': aiMenuOpen }"
+          :aria-expanded="aiMenuOpen"
           @mousedown.prevent
           @click="toggleAiMenu"
-          title="AI 润色与改写"
+          :title="t('bubble.aiTitle')"
         >
           <svg class="ai-sparkle-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>
           </svg>
-          <span class="ai-label">AI 润色</span>
+          <span class="ai-label">{{ t('mobileUi.aiPolishShort') }}</span>
           <svg class="ai-caret" :class="{ 'is-rotated': aiMenuOpen }" width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="m6 9 6 6 6-6"/>
           </svg>
@@ -286,13 +599,14 @@ onBeforeUnmount(() => {
 
       <div class="accessory-sep"></div>
 
-      <!-- 待办清单 -->
+      <!-- Task List -->
       <button
         type="button"
         class="accessory-btn accessory-btn--task"
         @mousedown.prevent
         @click="applyFormat('task')"
-        title="待办清单 (- [ ])"
+        :title="t('menubar.taskList')"
+        :aria-label="t('menubar.taskList')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="3" />
@@ -300,13 +614,14 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 无序列表 -->
+      <!-- Bullet List -->
       <button
         type="button"
         class="accessory-btn accessory-btn--list"
         @mousedown.prevent
         @click="applyFormat('ul')"
-        title="无序列表 (-)"
+        :title="t('menubar.bulletList')"
+        :aria-label="t('menubar.bulletList')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="9" y1="6" x2="20" y2="6" />
@@ -318,13 +633,14 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 有序列表 -->
+      <!-- Ordered List -->
       <button
         type="button"
         class="accessory-btn accessory-btn--ol"
         @mousedown.prevent
         @click="applyFormat('ol')"
-        title="有序列表 (1.)"
+        :title="t('menubar.numberedList')"
+        :aria-label="t('menubar.numberedList')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="10" y1="6" x2="21" y2="6" />
@@ -335,13 +651,50 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 插入链接 (Link) -->
+      <!-- Outdent -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--outdent"
+        @mousedown.prevent
+        @click="applyFormat('outdent')"
+        :title="t('mobileUi.outdent')"
+        :aria-label="t('mobileUi.outdent')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="7 8 3 12 7 16" />
+          <line x1="21" y1="12" x2="11" y2="12" />
+          <line x1="21" y1="6" x2="11" y2="6" />
+          <line x1="21" y1="18" x2="11" y2="18" />
+        </svg>
+      </button>
+
+      <!-- Indent -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--indent"
+        @mousedown.prevent
+        @click="applyFormat('indent')"
+        :title="t('mobileUi.indent')"
+        :aria-label="t('mobileUi.indent')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 8 7 12 3 16" />
+          <line x1="21" y1="12" x2="11" y2="12" />
+          <line x1="21" y1="6" x2="11" y2="6" />
+          <line x1="21" y1="18" x2="11" y2="18" />
+        </svg>
+      </button>
+
+      <div class="accessory-sep"></div>
+
+      <!-- Link -->
       <button
         type="button"
         class="accessory-btn accessory-btn--link"
         @mousedown.prevent
         @click="applyFormat('link')"
-        title="插入链接 (Ctrl+K)"
+        :title="t('menubar.insertLink')"
+        :aria-label="t('menubar.insertLink')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
@@ -349,13 +702,50 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 行内代码 / 代码块 -->
+      <!-- Wikilink -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--wikilink"
+        @mousedown.prevent
+        @click="insertSnippet('[[$|$]]')"
+        :title="t('mobileUi.insertWikilink')"
+        :aria-label="t('mobileUi.insertWikilink')"
+      >
+        <span class="glyph-wiki">[[]]</span>
+      </button>
+
+      <!-- Image dropdown trigger -->
+      <div class="accessory-image-wrap">
+        <button
+          ref="imageBtnRef"
+          type="button"
+          class="accessory-btn accessory-btn--image"
+          :class="{ 'is-active': imageMenuOpen }"
+          :aria-expanded="imageMenuOpen"
+          @mousedown.prevent
+          @click="toggleImageMenu"
+          :title="t('toolbar.insertImage')"
+          :aria-label="t('toolbar.insertImage')"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
+          <svg class="ai-caret" :class="{ 'is-rotated': imageMenuOpen }" width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m6 9 6 6 6-6"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Inline Code -->
       <button
         type="button"
         class="accessory-btn accessory-btn--code"
         @mousedown.prevent
         @click="applyFormat('code')"
-        title="代码"
+        :title="t('menubar.inlineCode')"
+        :aria-label="t('menubar.inlineCode')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="16 18 22 12 16 6" />
@@ -363,13 +753,31 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 引用块 -->
+      <!-- Fenced Code Block -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--codeblock"
+        @mousedown.prevent
+        @click="applyFormat('codeBlock')"
+        :title="t('menubar.codeBlock')"
+        :aria-label="t('menubar.codeBlock')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5" />
+          <polyline points="9 10 7 12 9 14" />
+          <polyline points="15 10 17 12 15 14" />
+          <line x1="13" y1="9" x2="11" y2="15" />
+        </svg>
+      </button>
+
+      <!-- Blockquote -->
       <button
         type="button"
         class="accessory-btn accessory-btn--quote"
         @mousedown.prevent
         @click="applyFormat('quote')"
-        title="引用 (>)"
+        :title="t('menubar.blockquote')"
+        :aria-label="t('menubar.blockquote')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
@@ -377,13 +785,41 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 插入表格 (Table) -->
+      <!-- Callout Box -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--callout"
+        @mousedown.prevent
+        @click="applyFormat('callout')"
+        :title="t('bubble.callout')"
+        :aria-label="t('bubble.callout')"
+      >
+        <span class="glyph-callout">[!]</span>
+      </button>
+
+      <!-- Horizontal Rule -->
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--hr"
+        @mousedown.prevent
+        @click="insertSnippet('\n---\n')"
+        :title="t('menubar.horizontalRule')"
+        :aria-label="t('menubar.horizontalRule')"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <line x1="3" y1="12" x2="21" y2="12" />
+        </svg>
+      </button>
+
+      <!-- Table (insert or open interactive table editor when caret is inside a table) -->
       <button
         type="button"
         class="accessory-btn accessory-btn--table"
+        :class="{ 'is-contextual': cursorInTable }"
         @mousedown.prevent
-        @click="applyFormat('table')"
-        title="插入表格"
+        @click="onTableAction"
+        :title="cursorInTable ? t('editorCtx.openTableEditor') : t('menubar.insertTable')"
+        :aria-label="cursorInTable ? t('editorCtx.openTableEditor') : t('menubar.insertTable')"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -394,54 +830,28 @@ onBeforeUnmount(() => {
         </svg>
       </button>
 
-      <!-- 插入数学公式 (Math) -->
+      <!-- Math / Formula (insert math block or open interactive formula editor when caret is in formula) -->
       <button
         type="button"
         class="accessory-btn accessory-btn--math"
+        :class="{ 'is-contextual': cursorInFormula }"
         @mousedown.prevent
-        @click="applyFormat('mathBlock')"
-        title="插入数学公式 ($$)"
+        @click="onFormulaAction"
+        :title="cursorInFormula ? t('editorCtx.editFormula') : t('menubar.mathBlock')"
+        :aria-label="cursorInFormula ? t('editorCtx.editFormula') : t('menubar.mathBlock')"
       >
         <span class="glyph-math">∑</span>
       </button>
 
-      <!-- 高亮 (Highlight) -->
-      <button
-        type="button"
-        class="accessory-btn accessory-btn--highlight"
-        @mousedown.prevent
-        @click="applyFormat('highlight')"
-        title="高亮文本 (==)"
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="m9 11-6 6v3h3l6-6" />
-          <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-        </svg>
-      </button>
-
-      <!-- 缩进 / Tab -->
-      <button
-        type="button"
-        class="accessory-btn accessory-btn--tab"
-        @mousedown.prevent
-        @click="insertSnippet('  ')"
-        title="缩进空格 (Tab)"
-      >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polyline points="13 17 18 12 13 7" />
-          <line x1="6" y1="12" x2="18" y2="12" />
-          <line x1="18" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
-
-      <!-- 光标左右微调胶囊 -->
+      <!-- Cursor navigation pill -->
       <div class="accessory-cursor-group">
         <button
           type="button"
           class="accessory-cursor-btn"
           @mousedown.prevent
           @click="moveCursor(-1)"
-          title="光标左移"
+          :title="t('mobileUi.cursorLeft')"
+          :aria-label="t('mobileUi.cursorLeft')"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="15 18 9 12 15 6" />
@@ -453,7 +863,8 @@ onBeforeUnmount(() => {
           class="accessory-cursor-btn"
           @mousedown.prevent
           @click="moveCursor(1)"
-          title="光标右移"
+          :title="t('mobileUi.cursorRight')"
+          :aria-label="t('mobileUi.cursorRight')"
         >
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 18 15 12 9 6" />
@@ -462,34 +873,115 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 右侧分隔线与收起工具栏按钮 -->
-    <div class="mobile-accessory-bar__right">
+    <!-- Right quick actions: Collapse, Quick Read, Done -->
+    <div v-if="!isCollapsed" class="mobile-accessory-bar__right">
       <button
         type="button"
         class="accessory-btn accessory-btn--dismiss"
-        @click="dismissBar"
-        title="收起排版工具栏"
+        @mousedown.prevent
+        @click="toggleCollapsed"
+        :aria-expanded="true"
+        :title="t('mobileUi.dismissKeyboardBar')"
+        :aria-label="t('mobileUi.dismissKeyboardBar')"
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="18 15 12 9 6 15" />
         </svg>
       </button>
+
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--read"
+        @mousedown.prevent
+        @click="switchToReading"
+        :title="t('mobileUi.quickRead')"
+        :aria-label="t('mobileUi.quickRead')"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+        </svg>
+        <span class="accessory-pill-label">{{ t('mobileUi.quickRead') }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="accessory-btn accessory-btn--done"
+        @click="doneKeyboard"
+        :title="t('mobileUi.doneKeyboard')"
+        :aria-label="t('mobileUi.doneKeyboard')"
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+        <span class="accessory-pill-label">{{ t('mobileUi.doneKeyboard') }}</span>
+      </button>
     </div>
 
-    <!-- 移动端 AI 润色快捷气泡菜单 (与电脑端 100% 对齐) -->
+    <!-- Image insert popover menu -->
     <Teleport to="body">
       <Transition name="bubble-fade">
         <div
-          v-if="aiMenuOpen"
-          ref="aiMenuRef"
-          class="mobile-ai-popover"
-          :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
+          v-if="imageMenuOpen"
+          class="mobile-image-popover"
+          role="menu"
+          :style="{ top: `${imageMenuPos.top}px`, left: `${imageMenuPos.left}px` }"
           @click.stop
         >
-          <!-- 1. 猫步润色 -->
           <button
             type="button"
             class="mobile-ai-item"
+            role="menuitem"
+            @click="onInsertLocalImage"
+          >
+            <div class="ai-item-icon-wrap">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+            </div>
+            <div class="ai-item-text">
+              <span class="ai-item-title">{{ t('mobileUi.insertImageLocal') }}</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            class="mobile-ai-item"
+            role="menuitem"
+            @click="onInsertWebImage"
+          >
+            <div class="ai-item-icon-wrap">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="2" y1="12" x2="22" y2="12" />
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+              </svg>
+            </div>
+            <div class="ai-item-text">
+              <span class="ai-item-title">{{ t('mobileUi.insertImageUrl') }}</span>
+            </div>
+          </button>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- Mobile AI Rewrite popover menu -->
+    <Teleport to="body">
+      <Transition name="bubble-fade">
+        <div
+          v-if="!IS_APP_STORE_BUILD && aiMenuOpen"
+          class="mobile-ai-popover"
+          role="menu"
+          :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
+          @click.stop
+        >
+          <!-- 1. CatStep Polish -->
+          <button
+            type="button"
+            class="mobile-ai-item"
+            role="menuitem"
             @click="handleAiAction('catstepPolish')"
           >
             <div class="ai-item-icon-wrap">
@@ -501,15 +993,16 @@ onBeforeUnmount(() => {
               </svg>
             </div>
             <div class="ai-item-text">
-              <span class="ai-item-title">{{ t('ai.catstepPolish') || '猫步润色' }}</span>
-              <span class="ai-item-desc">{{ t('ai.catstepPolishDesc') || '优化文采辞藻与节奏韵律，典雅生动' }}</span>
+              <span class="ai-item-title">{{ t('ai.catstepPolish') }}</span>
+              <span class="ai-item-desc">{{ t('ai.catstepPolishDesc') }}</span>
             </div>
           </button>
 
-          <!-- 2. 扩展内容 -->
+          <!-- 2. Expand Content -->
           <button
             type="button"
             class="mobile-ai-item"
+            role="menuitem"
             @click="handleAiAction('catstepExpand')"
           >
             <div class="ai-item-icon-wrap">
@@ -521,15 +1014,16 @@ onBeforeUnmount(() => {
               </svg>
             </div>
             <div class="ai-item-text">
-              <span class="ai-item-title">{{ t('ai.catstepExpand') || '扩展内容' }}</span>
-              <span class="ai-item-desc">{{ t('ai.catstepExpandDesc') || '深度丰富论据与阐述细节，自然连贯' }}</span>
+              <span class="ai-item-title">{{ t('ai.catstepExpand') }}</span>
+              <span class="ai-item-desc">{{ t('ai.catstepExpandDesc') }}</span>
             </div>
           </button>
 
-          <!-- 3. 语法纠错 -->
+          <!-- 3. Grammar Fix -->
           <button
             type="button"
             class="mobile-ai-item"
+            role="menuitem"
             @click="handleAiAction('catstepFix')"
           >
             <div class="ai-item-icon-wrap">
@@ -540,15 +1034,16 @@ onBeforeUnmount(() => {
               </svg>
             </div>
             <div class="ai-item-text">
-              <span class="ai-item-title">{{ t('ai.catstepFix') || '语法纠错' }}</span>
-              <span class="ai-item-desc">{{ t('ai.catstepFixDesc') || '严谨修正错别字、语病与标点格式' }}</span>
+              <span class="ai-item-title">{{ t('ai.catstepFix') }}</span>
+              <span class="ai-item-desc">{{ t('ai.catstepFixDesc') }}</span>
             </div>
           </button>
 
-          <!-- 4. 去 AI 味 -->
+          <!-- 4. Remove AI Tone -->
           <button
             type="button"
             class="mobile-ai-item"
+            role="menuitem"
             @click="handleAiAction('catstepDeAI')"
           >
             <div class="ai-item-icon-wrap">
@@ -559,15 +1054,16 @@ onBeforeUnmount(() => {
               </svg>
             </div>
             <div class="ai-item-text">
-              <span class="ai-item-title">{{ t('ai.catstepDeAI') || '去 AI 味' }}</span>
-              <span class="ai-item-desc">{{ t('ai.catstepDeAIDesc') || '去机械化套话与排比，回归自然真诚有温度' }}</span>
+              <span class="ai-item-title">{{ t('ai.catstepDeAI') }}</span>
+              <span class="ai-item-desc">{{ t('ai.catstepDeAIDesc') }}</span>
             </div>
           </button>
 
-          <!-- 5. 自由指令 / 自定义改写… -->
+          <!-- 5. Custom instruction -->
           <button
             type="button"
             class="mobile-ai-item mobile-ai-item--custom"
+            role="menuitem"
             @click="handleAiAction('custom')"
           >
             <div class="ai-item-icon-wrap">
@@ -577,8 +1073,8 @@ onBeforeUnmount(() => {
               </svg>
             </div>
             <div class="ai-item-text">
-              <span class="ai-item-title">{{ t('ai.custom') || '自定义指令…' }}</span>
-              <span class="ai-item-desc">输入自由提示词润色改写</span>
+              <span class="ai-item-title">{{ t('ai.custom') }}</span>
+              <span class="ai-item-desc">{{ t('mobileUi.aiCustomDesc') }}</span>
             </div>
           </button>
         </div>
@@ -604,6 +1100,79 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
 }
 
+.mobile-accessory-bar--collapsed {
+  height: auto;
+  padding: 5px 10px 3px;
+  justify-content: flex-end;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+
+.mobile-accessory-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  box-shadow: 0 6px 18px -4px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  pointer-events: auto;
+}
+
+.capsule-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.capsule-btn:active {
+  background: var(--bg-hover);
+  transform: scale(0.92);
+}
+
+.capsule-btn--expand {
+  color: var(--text-muted);
+}
+
+.capsule-btn--read {
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.capsule-btn--read:active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.capsule-sep {
+  width: 1px;
+  height: 15px;
+  background: color-mix(in srgb, var(--border) 75%, transparent);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .mobile-accessory-bar__scroll {
   display: flex;
   align-items: center;
@@ -623,7 +1192,8 @@ onBeforeUnmount(() => {
 .mobile-accessory-bar__right {
   display: flex;
   align-items: center;
-  padding: 0 8px 0 4px;
+  gap: 4px;
+  padding: 0 6px;
   border-left: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   flex-shrink: 0;
 }
@@ -653,6 +1223,12 @@ onBeforeUnmount(() => {
   background: var(--bg-hover);
   transform: scale(0.92);
   border-color: var(--accent);
+}
+
+.accessory-btn.is-contextual {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 
 /* Specific button styles */
@@ -689,6 +1265,13 @@ onBeforeUnmount(() => {
   font-family: 'Times New Roman', Times, serif;
 }
 
+.accessory-btn--underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+
 .accessory-btn--strike {
   color: var(--text-muted);
 }
@@ -697,7 +1280,38 @@ onBeforeUnmount(() => {
   color: var(--accent, #3b82f6);
 }
 
-.accessory-btn--code {
+.accessory-btn--wikilink {
+  color: var(--accent);
+  padding: 0 7px;
+}
+
+.glyph-wiki {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+
+.accessory-image-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.accessory-btn--image {
+  gap: 3px;
+  padding: 0 8px;
+}
+
+.accessory-btn--image.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.accessory-btn--code,
+.accessory-btn--codeblock {
   color: var(--accent);
 }
 
@@ -716,8 +1330,58 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 
+.accessory-btn--slash {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+}
+
+.glyph-slash {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+}
+
 .accessory-btn--highlight {
-  color: #eab308;
+  padding: 0 7px;
+}
+
+.glyph-highlight {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+  background: rgba(245, 158, 11, 0.24);
+  color: color-mix(in srgb, #b45309 78%, var(--text));
+  box-shadow: inset 0 -1px 0 rgba(245, 158, 11, 0.45);
+}
+
+.accessory-btn--callout {
+  color: var(--accent, #3b82f6);
+  padding: 0 7px;
+}
+
+.glyph-callout {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+
+.accessory-btn--cjk {
+  padding: 0 7px;
+}
+
+.glyph-cjk {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 /* Cursor navigation pill */
@@ -761,15 +1425,15 @@ onBeforeUnmount(() => {
   background: var(--border);
 }
 
-/* Keyboard dismiss button */
+/* Collapse, Quick Read & Done buttons */
 .accessory-btn--dismiss {
-  height: 40px;
-  width: 40px;
-  min-width: 40px;
+  height: 36px;
+  width: 32px;
+  min-width: 32px;
   background: var(--bg-hover);
   border-color: transparent;
   color: var(--text-muted);
-  border-radius: 10px;
+  border-radius: 9px;
   padding: 0;
 }
 
@@ -777,6 +1441,46 @@ onBeforeUnmount(() => {
   background: var(--border);
   color: var(--text);
   transform: scale(0.92);
+}
+
+.accessory-btn--read {
+  height: 36px;
+  min-width: 0;
+  padding: 0 8px;
+  gap: 4px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.accessory-btn--read:active {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bg));
+  transform: scale(0.93);
+}
+
+.accessory-btn--done {
+  height: 36px;
+  min-width: 0;
+  padding: 0 9px;
+  gap: 3px;
+  border-radius: 9px;
+  background: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  color: var(--accent-fg, #ffffff);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.accessory-btn--done:active {
+  opacity: 0.9;
+  transform: scale(0.93);
+}
+
+.accessory-pill-label {
+  line-height: 1;
 }
 
 /* AI Button & Capsule */
@@ -831,12 +1535,14 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* Mobile AI Popover Menu */
-.mobile-ai-popover {
+/* Mobile Popover Menus (AI & Image) */
+.mobile-ai-popover,
+.mobile-image-popover {
   position: fixed;
-  width: 242px;
-  max-width: min(242px, 88vw);
-  background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
   box-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.28), 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 0 color-mix(in srgb, #ffffff 14%, transparent);
   border-radius: 14px;
@@ -848,6 +1554,17 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(24px) saturate(175%);
   -webkit-backdrop-filter: blur(24px) saturate(175%);
   user-select: none;
+  box-sizing: border-box;
+}
+
+.mobile-ai-popover {
+  width: 242px;
+  max-width: min(242px, calc(100vw - 16px));
+}
+
+.mobile-image-popover {
+  width: 188px;
+  max-width: min(188px, calc(100vw - 16px));
 }
 
 .mobile-ai-item {
@@ -917,6 +1634,43 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Compact bar height in landscape (e.g. 844x390) */
+@media (max-height: 440px) {
+  .mobile-accessory-bar {
+    height: 40px;
+  }
+
+  .accessory-btn,
+  .accessory-cursor-group,
+  .accessory-btn--dismiss,
+  .accessory-btn--read,
+  .accessory-btn--done {
+    height: 30px;
+  }
+
+  .accessory-btn {
+    min-width: 34px;
+  }
+
+  .accessory-btn--dismiss {
+    width: 30px;
+    min-width: 30px;
+  }
+
+  .accessory-btn--read,
+  .accessory-btn--done {
+    min-width: 0;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+
+  .accessory-cursor-btn {
+    width: 32px;
+    height: 30px;
+    min-width: 32px;
+  }
 }
 
 /* Animations */

@@ -71,7 +71,10 @@ function onSelection(text: string) {
   <div
     class="pane-host"
     :data-pane-id="paneId"
-    :class="{ 'pane-host--focused': tiles.focusedPaneId === paneId }"
+    :class="{
+      'pane-host--focused': tiles.focusedPaneId === paneId,
+      'pane-host--empty': !activeTab,
+    }"
     @focusin="onFocusIn"
     @click="tiles.setFocusedPane(paneId)"
   >

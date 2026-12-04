@@ -119,7 +119,9 @@ export function useCommands(): Command[] {
     );
   }
 
-
+  function dispatchMenuAction(id: string) {
+    window.dispatchEvent(new CustomEvent('solomd:menu-action', { detail: id }));
+  }
 
   const all: Command[] = [
     // ---- Typora Formatting ----
@@ -127,6 +129,9 @@ export function useCommands(): Command[] {
     { id: 'format.italic', title: 'Format: Italic', shortcut: kb('format.italic'), run: () => dispatchFormat('italic') },
     { id: 'format.underline', title: 'Format: Underline', shortcut: kb('format.underline'), run: () => dispatchFormat('underline') },
     { id: 'format.strikethrough', title: 'Format: Strikethrough', shortcut: kb('format.strikethrough'), run: () => dispatchFormat('strikethrough') },
+    { id: 'format.highlight', title: 'Format: Highlight', hint: 'Wrap selection with ==highlight==', run: () => dispatchFormat('highlight') },
+    { id: 'format.callout', title: 'Format: Callout Box', hint: 'Wrap selection or line in a > [!NOTE] callout', run: () => dispatchFormat('callout') },
+    { id: 'format.cjkSpacing', title: 'Format: CJK Spacing', hint: 'Insert spaces between CJK characters and Latin/digits', run: () => dispatchFormat('cjkSpacing') },
     { id: 'format.inlineCode', title: 'Format: Inline Code', shortcut: kb('format.inlineCode'), run: () => dispatchFormat('inlineCode') },
     { id: 'format.link', title: 'Format: Insert Link', shortcut: kb('format.link'), run: () => dispatchFormat('link') },
     { id: 'format.image', title: 'Format: Insert Image', shortcut: kb('format.image'), run: () => dispatchFormat('image') },
@@ -167,6 +172,68 @@ export function useCommands(): Command[] {
       run: () => files.openFolder(),
     },
     { id: 'file.closeTab', title: 'Close Tab', shortcut: kb('file.closeTab'), run: () => tabs.activeId && files.closeTabSafe(tabs.activeId) },
+
+    // ---- Wave 3: Tab Pinning, Batch Tab Ops, Starred Notes & Templates ----
+    {
+      id: 'tabs.togglePin',
+      title: 'File: Pin / Unpin Tab',
+      hint: 'Keep the active tab pinned to the left and protect it from accidental close',
+      run: () => dispatchMenuAction('tabs.togglePin'),
+    },
+    {
+      id: 'tabs.closeOthers',
+      title: 'File: Close Other Tabs',
+      hint: 'Close all unpinned tabs except the active one',
+      run: () => dispatchMenuAction('tabs.closeOthers'),
+    },
+    {
+      id: 'tabs.closeSaved',
+      title: 'File: Close Saved Tabs',
+      hint: 'Close all unpinned tabs without unsaved changes',
+      run: () => dispatchMenuAction('tabs.closeSaved'),
+    },
+    {
+      id: 'tabs.reopenClosed',
+      title: 'File: Reopen Closed Tab',
+      hint: 'Restore the most recently closed tab',
+      run: () => dispatchMenuAction('tabs.reopenClosed'),
+    },
+    {
+      id: 'workspace.toggleStar',
+      title: 'File: Star / Unstar Active Note',
+      hint: 'Add or remove the active note from your Starred favorites',
+      run: () => dispatchMenuAction('workspace.toggleStar'),
+    },
+    {
+      id: 'note.fromTemplate:meeting',
+      title: 'File: New from Template — Meeting Notes',
+      hint: 'Attendees, agenda, decisions & action items',
+      run: () => dispatchMenuAction('note.fromTemplate:meeting'),
+    },
+    {
+      id: 'note.fromTemplate:spec',
+      title: 'File: New from Template — Project Spec',
+      hint: 'Goals, architecture, milestones & risks',
+      run: () => dispatchMenuAction('note.fromTemplate:spec'),
+    },
+    {
+      id: 'note.fromTemplate:reading',
+      title: 'File: New from Template — Reading Notes',
+      hint: 'Summary, key quotes & personal takeaways',
+      run: () => dispatchMenuAction('note.fromTemplate:reading'),
+    },
+    {
+      id: 'note.fromTemplate:weekly',
+      title: 'File: New from Template — Weekly Review',
+      hint: 'Highlights, progress, blockers & next week',
+      run: () => dispatchMenuAction('note.fromTemplate:weekly'),
+    },
+    {
+      id: 'note.fromTemplate:article',
+      title: 'File: New from Template — Tech / Essay Draft',
+      hint: 'Structured outline, body sections & references',
+      run: () => dispatchMenuAction('note.fromTemplate:article'),
+    },
 
     // v4.0.3 — Open active document in system default editor
     {

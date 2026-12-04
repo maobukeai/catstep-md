@@ -1,12 +1,6 @@
 <script setup lang="ts">
 /**
- * v2.5 / v4.12 — Pomodoro countdown & resident focus pill.
- *
- * Mounted in StatusBar.vue permanently (resident button).
- * - When idle/closed: shows a clean capsule pill "🍅 猫步专注", click to open popover, right click for quick start.
- * - When active: shows live countdown "🍅 12:55" in signature blue capsule, click to toggle popover, right click for controls.
- * - When break: green capsule "☕ 04:59".
- * - When flashing: green completion animation "✅ 完成".
+ * v4.14 — Pomodoro countdown & resident focus pill (100% i18n, zero hardcoded CJK).
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import { usePomodoroStore } from '../stores/pomodoro';
@@ -17,38 +11,37 @@ import { openPipFocusTimer } from '../lib/pip-window';
 
 const pomodoro = usePomodoroStore();
 const settings = useSettingsStore();
-const { t, lang } = useI18n();
+const { t } = useI18n();
 
-const isZh = computed(() => (lang.value || '').startsWith('zh'));
 const isDark = computed(() => isDarkTheme(settings.theme));
 
 const menuOpen = ref(false);
 const menuX = ref(0);
 const menuY = ref(0);
 
-
 const pillTitle = computed(() => {
   if (!pomodoro.active) {
-    return isZh.value
-      ? '猫步专注（左键展开面板，右键快捷开始）'
-      : 'Catstep Focus (Click to open panel, right-click for quick actions)';
+    return t('pomo.pillIdleTitle');
   }
-  if (pomodoro.flashing) return t('pomodoro.complete');
-  if (pomodoro.isPaused) return t('pomodoro.pillPaused');
-  if (pomodoro.isBreak) return t('pomodoro.pillBreak');
-  return t('pomodoro.pillFocus');
+  const base = pomodoro.flashing
+    ? t('pomodoro.complete')
+    : pomodoro.isPaused
+      ? t('pomodoro.pillPaused')
+      : pomodoro.isBreak
+        ? t('pomodoro.pillBreak')
+        : t('pomodoro.pillFocus');
+  return pomodoro.focusGoal ? `${base} · ${pomodoro.focusGoal}` : base;
 });
 
 function onClick() {
   if (pomodoro.flashing) return;
-  // Dispatches solomd:toggle-pomodoro to open/close the in-app focus panel
   window.dispatchEvent(new CustomEvent('solomd:toggle-pomodoro'));
 }
 
 function onContextMenu(e: MouseEvent) {
   e.preventDefault();
-  const menuWidth = 160;
-  const menuHeight = pomodoro.active ? 170 : 160;
+  const menuWidth = 176;
+  const menuHeight = pomodoro.active ? 176 : 196;
   menuX.value = Math.max(8, Math.min(window.innerWidth - menuWidth - 8, e.clientX - 60));
   menuY.value = Math.max(8, e.clientY - menuHeight - 6);
   menuOpen.value = true;
@@ -124,7 +117,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
       {{ pomodoro.flashing ? t('pomodoro.done') : pomodoro.countdown }}
     </span>
     <span v-else class="pomo-pill__label">
-      {{ isZh ? '猫步专注' : 'Focus' }}
+      {{ t('pomo.brandTitle') }}
     </span>
   </button>
 
@@ -139,48 +132,101 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
     >
       <template v-if="pomodoro.active">
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onTogglePause">
-          <span class="pomo-pill__menu-icon">{{ pomodoro.isPaused ? '▶' : '⏸' }}</span>
-          <span>{{ pomodoro.isPaused ? (isZh ? '继续专注' : 'Resume') : (isZh ? '暂停专注' : 'Pause') }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg v-if="pomodoro.isPaused" width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="4" width="4" height="16" rx="1" />
+              <rect x="14" y="4" width="4" height="16" rx="1" />
+            </svg>
+          </span>
+          <span>{{ pomodoro.isPaused ? t('pomo.resumeFocus') : t('pomo.pauseFocus') }}</span>
         </button>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onAddFiveMinutes">
-          <span class="pomo-pill__menu-icon">⚡</span>
-          <span>{{ isZh ? '延长 5 分钟 (+5m)' : '+5 Minutes' }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <line x1="12" y1="8" x2="12" y2="16" />
+              <line x1="8" y1="12" x2="16" y2="12" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.addFiveMenu') }}</span>
         </button>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onOpenPiP">
-          <span class="pomo-pill__menu-icon">🪟</span>
-          <span>{{ isZh ? '转为桌面画中画' : 'Desktop PiP' }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <rect x="11" y="9" width="9" height="7" rx="1.5" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.pillPipSwitch') }}</span>
         </button>
         <div class="pomo-pill__menu-divider"></div>
         <button class="pomo-pill__menu-item pomo-pill__menu-item--danger" type="button" @mousedown.prevent="onStop">
-          <span class="pomo-pill__menu-icon">⏹</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+            </svg>
+          </span>
           <span>{{ t('pomodoro.stop') }}</span>
         </button>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onReset">
-          <span class="pomo-pill__menu-icon">🔄</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="1 4 1 10 7 10" />
+              <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+            </svg>
+          </span>
           <span>{{ t('pomodoro.reset') }}</span>
         </button>
       </template>
       <template v-else>
-        <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onStartPreset(25)">
-          <span class="pomo-pill__menu-icon">⚡</span>
-          <span>{{ isZh ? '开始 25 分钟专注' : 'Start 25m Focus' }}</span>
-        </button>
-        <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onStartPreset(50)">
-          <span class="pomo-pill__menu-icon">⚡</span>
-          <span>{{ isZh ? '开始 50 分钟专注' : 'Start 50m Focus' }}</span>
-        </button>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onStartPreset(15)">
-          <span class="pomo-pill__menu-icon">⚡</span>
-          <span>{{ isZh ? '开始 15 分钟专注' : 'Start 15m Focus' }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.startPresetMin', { n: 15 }) }}</span>
+        </button>
+        <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onStartPreset(25)">
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.startPresetMin', { n: 25 }) }}</span>
+        </button>
+        <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onStartPreset(45)">
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.startPresetMin', { n: 45 }) }}</span>
         </button>
         <div class="pomo-pill__menu-divider"></div>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onOpenPiP">
-          <span class="pomo-pill__menu-icon">🪟</span>
-          <span>{{ isZh ? '打开桌面画中画' : 'Desktop PiP' }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2" />
+              <rect x="11" y="9" width="9" height="7" rx="1.5" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.pillPipOpen') }}</span>
         </button>
         <button class="pomo-pill__menu-item" type="button" @mousedown.prevent="onOpenPopover">
-          <span class="pomo-pill__menu-icon">📋</span>
-          <span>{{ isZh ? '打开猫步专注面板' : 'Open Focus Panel' }}</span>
+          <span class="pomo-pill__menu-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="3" y1="9" x2="21" y2="9" />
+            </svg>
+          </span>
+          <span>{{ t('pomo.pillOpenPanel') }}</span>
         </button>
       </template>
     </div>
@@ -285,47 +331,46 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
 .pomo-pill__menu {
   position: fixed;
   z-index: calc(var(--z-toast, 15000) + 100);
-  min-width: 166px;
-  background: color-mix(in srgb, var(--bg-elev) 94%, var(--bg));
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  border-radius: 12px;
-  box-shadow: var(--glass-shadow-pop, 0 12px 28px -4px rgba(0, 0, 0, 0.2));
-  padding: 5px;
+  min-width: 168px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.18);
+  padding: 4px;
   user-select: none;
   font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
 }
 .pomo-pill__menu.is-dark {
-  background: color-mix(in srgb, var(--bg-elev) 92%, #000000);
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+  background: var(--bg-elev);
+  border-color: var(--border);
   color: var(--text);
-  box-shadow: var(--glass-shadow-pop, 0 16px 36px -4px rgba(0, 0, 0, 0.5));
+  box-shadow: 0 12px 28px -4px rgba(0, 0, 0, 0.48);
 }
 .pomo-pill__menu-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   width: 100%;
+  height: 26px;
   text-align: left;
-  padding: 6px 10px;
+  padding: 0 8px;
   font-size: 12px;
   color: var(--text);
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: 5px;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 .pomo-pill__menu.is-dark .pomo-pill__menu-item {
   color: var(--text);
 }
 .pomo-pill__menu-item:hover {
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+  background: var(--bg-hover);
   color: var(--accent);
 }
 .pomo-pill__menu.is-dark .pomo-pill__menu-item:hover {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg-hover));
+  background: var(--bg-hover);
   color: var(--accent);
 }
 .pomo-pill__menu-item--danger:hover {
@@ -333,17 +378,23 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick, true));
   color: #dc2626 !important;
 }
 .pomo-pill__menu-icon {
-  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 14px;
-  text-align: center;
+  height: 14px;
+  color: var(--text-muted);
   flex-shrink: 0;
+}
+.pomo-pill__menu-item:hover .pomo-pill__menu-icon {
+  color: currentColor;
 }
 .pomo-pill__menu-divider {
   height: 1px;
-  background: rgba(0, 0, 0, 0.08);
-  margin: 4px 0;
+  background: var(--border);
+  margin: 3px 4px;
 }
 .pomo-pill__menu.is-dark .pomo-pill__menu-divider {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--border);
 }
 </style>

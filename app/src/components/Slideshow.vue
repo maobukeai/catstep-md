@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import yaml from 'js-yaml';
 import { renderMarkdown, extractImageRoot } from '../lib/markdown';
 import { rewriteImageUrls, resolveImageSrc } from '../lib/image-resolve';
 import { getMermaid } from '../lib/mermaid-lazy';
-import { readPersistedSettings } from '../lib/settings-storage';
+import { useI18n } from '../i18n';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { toggleFullscreen } from '../lib/fullscreen';
 import Reveal from 'reveal.js';
@@ -14,77 +14,198 @@ const STORAGE_KEY = 'solomd:slideshow:content';
 const TITLE_KEY = 'solomd:slideshow:title';
 const FILE_PATH_KEY = 'solomd:slideshow:filePath';
 
-// ---------------------------------------------------------------------------
-// v3.5: full reveal.js migration. The previous slideshow was a hand-rolled
-// `\n---\n` splitter + v-html. That worked but couldn't handle backgrounds,
-// fragments, speaker notes, transitions — every additional ask was another
-// patch. Switching to reveal.js gives all of those for free; the cost is a
-// ~140 KB minified runtime, which is the right trade vs maintaining a
-// home-grown presentation engine forever.
-//
-// Markdown rendering still goes through OUR markdown-it + KaTeX + Mermaid
-// + highlight.js pipeline (so all existing in-doc features keep working);
-// reveal only handles layout / transitions / backgrounds / navigation.
-//
-// Slide separator: a line with `---` (horizontal) or `--` (vertical sub-slide).
-// Reveal's native conventions, applied here as input syntax.
-// ---------------------------------------------------------------------------
+const { t } = useI18n();
 
 const containerRef = ref<HTMLDivElement | null>(null);
 const slidesRef = ref<HTMLDivElement | null>(null);
-const total = ref(0);
+const total = ref(1);
 const idx = ref(0);
 const showHelp = ref(false);
 const title = ref('');
+const isOverview = ref(false);
 
-function getLocale(): 'zh' | 'en' {
-  // Shared pre-hydration read (new key with legacy fallback) — the inline
-  // legacy-key read here kept returning the default locale after the
-  // settings blob moved to `catstep.settings.v1`.
-  const persisted = readPersistedSettings();
-  const language = persisted?.language;
-  if (typeof language === 'string') {
-    if (language.startsWith('en')) return 'en';
-    if (language.startsWith('zh')) return 'zh';
+// ── Presenter Timer ──────────────────────────────────────────────────────────
+const elapsedSeconds = ref(0);
+const timerRunning = ref(false);
+let timerInterval: ReturnType<typeof setInterval> | null = null;
+
+const formattedTimer = computed(() => {
+  const s = elapsedSeconds.value;
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+});
+
+function toggleTimer() {
+  if (timerRunning.value) {
+    pauseTimer();
+  } else {
+    startTimer();
   }
-  const nav = typeof navigator !== 'undefined' ? navigator.language : '';
-  return nav.startsWith('zh') ? 'zh' : 'en';
 }
-const isZh = ref(getLocale() === 'zh');
 
+function startTimer() {
+  if (timerRunning.value) return;
+  timerRunning.value = true;
+  timerInterval = setInterval(() => {
+    elapsedSeconds.value += 1;
+  }, 1000);
+}
+
+function pauseTimer() {
+  timerRunning.value = false;
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+}
+
+function resetTimer() {
+  pauseTimer();
+  elapsedSeconds.value = 0;
+}
+
+// ── Laser Pointer Overlay (Shortcut: L) ──────────────────────────────────────
+const laserActive = ref(false);
+const laserVisible = ref(false);
+const laserX = ref(-100);
+const laserY = ref(-100);
+let targetLaserX = -100;
+let targetLaserY = -100;
+let laserRafId: number | null = null;
+
+function stepLaser() {
+  if (!laserActive.value) {
+    laserRafId = null;
+    return;
+  }
+  const dx = targetLaserX - laserX.value;
+  const dy = targetLaserY - laserY.value;
+  if (Math.abs(dx) > 0.35 || Math.abs(dy) > 0.35) {
+    laserX.value += dx * 0.38;
+    laserY.value += dy * 0.38;
+  } else {
+    laserX.value = targetLaserX;
+    laserY.value = targetLaserY;
+  }
+  laserRafId = requestAnimationFrame(stepLaser);
+}
+
+function toggleLaser() {
+  laserActive.value = !laserActive.value;
+  if (laserActive.value) {
+    if (targetLaserX >= 0 && targetLaserY >= 0) {
+      laserX.value = targetLaserX;
+      laserY.value = targetLaserY;
+      laserVisible.value = true;
+    }
+    if (laserRafId === null) {
+      laserRafId = requestAnimationFrame(stepLaser);
+    }
+  } else {
+    laserVisible.value = false;
+    if (laserRafId !== null) {
+      cancelAnimationFrame(laserRafId);
+      laserRafId = null;
+    }
+  }
+}
+
+// ── Auto-Dim Presenter HUD ───────────────────────────────────────────────────
+const hudIdle = ref(false);
+const hudHovered = ref(false);
+let hudIdleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function bumpHudActivity() {
+  hudIdle.value = false;
+  if (hudIdleTimer) clearTimeout(hudIdleTimer);
+  hudIdleTimer = setTimeout(() => {
+    if (!hudHovered.value && !showHelp.value) {
+      hudIdle.value = true;
+    }
+  }, 3600);
+}
+
+function onHudEnter() {
+  hudHovered.value = true;
+  hudIdle.value = false;
+  if (hudIdleTimer) clearTimeout(hudIdleTimer);
+}
+
+function onHudLeave() {
+  hudHovered.value = false;
+  bumpHudActivity();
+}
+
+function onPointerMove(e: PointerEvent) {
+  targetLaserX = e.clientX;
+  targetLaserY = e.clientY;
+  if (laserActive.value) {
+    if (!laserVisible.value) {
+      laserX.value = e.clientX;
+      laserY.value = e.clientY;
+      laserVisible.value = true;
+    }
+  }
+  bumpHudActivity();
+}
+
+function onTouchMove(e: TouchEvent) {
+  const touch = e.touches[0];
+  if (!touch) return;
+  targetLaserX = touch.clientX;
+  targetLaserY = touch.clientY;
+  if (laserActive.value) {
+    if (!laserVisible.value) {
+      laserX.value = touch.clientX;
+      laserY.value = touch.clientY;
+      laserVisible.value = true;
+    }
+  }
+  bumpHudActivity();
+}
+
+function onPointerLeaveWindow() {
+  if (laserActive.value) {
+    laserVisible.value = false;
+  }
+}
+
+// ── Reveal Deck Controls ─────────────────────────────────────────────────────
 type RevealDeck = InstanceType<typeof Reveal>;
 let deck: RevealDeck | null = null;
 
-interface SlideMeta {
-  body: string;
-  /** A single CSS color, gradient, or image URL. */
-  bg?: string;
-  /** Distinguishes URL-style backgrounds from color/gradient. */
-  bgIsImage?: boolean;
-  bgSize?: string;     // e.g. 'cover' (default), 'contain', '100% 100%'
-  bgPosition?: string; // e.g. 'center', 'top left'
-  bgOpacity?: string;  // 0–1
+function goPrev() {
+  deck?.prev();
+  bumpHudActivity();
 }
 
-/**
- * Parse a single slide's leading HTML comments for background directives.
- * Recognised forms:
- *
- *   <!-- bg: ./assets/cover.jpg -->
- *   <!-- bg: #ff9f40 -->
- *   <!-- bg: linear-gradient(135deg,#ff9f40,#ffd166) -->
- *   <!-- bg-size: cover -->
- *   <!-- bg-position: center -->
- *   <!-- bg-opacity: 0.6 -->
- *
- * The directive line(s) are stripped from the slide body before rendering.
- */
+function goNext() {
+  deck?.next();
+  bumpHudActivity();
+}
+
+function toggleOverview() {
+  deck?.toggleOverview();
+  bumpHudActivity();
+}
+
+interface SlideMeta {
+  body: string;
+  bg?: string;
+  bgIsImage?: boolean;
+  bgSize?: string;
+  bgPosition?: string;
+  bgOpacity?: string;
+}
+
 function extractMeta(raw: string): SlideMeta {
   const meta: SlideMeta = { body: raw };
   const lines = raw.split(/\r?\n/);
   const kept: string[] = [];
-  // Only consume directives at the *top* of the slide. Once we see a
-  // non-directive non-empty line, the rest is the slide body verbatim.
   let inHeader = true;
   for (const line of lines) {
     if (inHeader) {
@@ -117,18 +238,6 @@ function extractMeta(raw: string): SlideMeta {
   return meta;
 }
 
-/**
- * Split the source markdown into slide blocks. Reveal-style:
-/**
- * Detect standard CommonMark horizontal rules and presentation breaks:
- * - 3 or more hyphens, asterisks, or underscores (with optional 0~3 leading spaces and spaces between symbols)
- *   e.g. `---`, `----`, `***`, `****`, `___`, `- - -`, `* * *`, `_ _ _`
- * - HTML `<hr>` / `<hr/>` / `<hr />`
- * - Marp / Remark slide break comments: `<!-- slide -->`, `<!-- pagebreak -->`
- * - Chinese em-dashes: `——` or `———`
- *
- * Excludes `--` which is reserved for vertical slides.
- */
 function isVerticalSeparator(line: string): boolean {
   return /^(?:[ ]{0,3}--[ ]*|<!--\s*vertical\s*-->)$/i.test(line);
 }
@@ -138,12 +247,6 @@ function isHorizontalSeparator(line: string): boolean {
   return /^(?:[ ]{0,3}(?:(?:-[ ]*){3,}|(?:\*[ ]*){3,}|(?:_[ ]*){3,})\s*|<hr\s*\/?>|<!--\s*(?:slide|pagebreak)\s*-->|(?:——+|———+)\s*)$/i.test(line);
 }
 
-/**
- * Split the source markdown into slide blocks. Reveal-style:
- *   Horizontal separator (`---`, `***`, `___`, `<hr>`, etc.) → next horizontal slide
- *   Vertical separator (`--`) → next vertical sub-slide (within the current horizontal stack)
- * Fence-aware: separators inside ``` blocks are content, not slide breaks.
- */
 function splitSlides(src: string): string[][] {
   if (!src) return [['']];
   const lines = src.split(/\r?\n/);
@@ -179,8 +282,6 @@ function splitSlides(src: string): string[][] {
   }
   pushHorizontal();
 
-  // Drop a leading empty horizontal slide (front-matter is also stripped
-  // upstream but be defensive).
   if (decks.length > 1 && decks[0].every((s) => s.trim() === '')) {
     decks.shift();
   }
@@ -208,12 +309,11 @@ function buildSection(meta: SlideMeta, imageRoot: string | null, filePath?: stri
 }
 
 function buildDeck(src: string, host: HTMLElement, imageRoot: string | null, filePath?: string) {
-  // Clear any prior content (re-init path).
   while (host.firstChild) host.removeChild(host.firstChild);
   const decks = splitSlides(src);
   for (const stack of decks) {
     const horiz = stack.length > 1
-      ? document.createElement('section') // wraps a vertical sub-stack
+      ? document.createElement('section')
       : null;
     if (horiz) host.appendChild(horiz);
     for (const slideSrc of stack) {
@@ -267,8 +367,8 @@ async function exitShow() {
 }
 
 function onKey(e: KeyboardEvent) {
-  // If current slide has overflowing content, ArrowDown / j and ArrowUp / k
-  // scroll the slide smoothly first, rather than instantly jumping slides.
+  bumpHudActivity();
+
   if (e.key === 'ArrowDown' || e.key === 'j') {
     const curSlide = (deck as any)?.getCurrentSlide?.();
     if (curSlide && curSlide.scrollHeight - curSlide.scrollTop - curSlide.clientHeight > 15) {
@@ -287,10 +387,13 @@ function onKey(e: KeyboardEvent) {
     }
   }
 
-  // Reveal handles arrow keys / space / page-up/down natively. We only
-  // need our own escape-hatch shortcuts: F (fullscreen), Esc (exit),
-  // ? (help overlay).
-  if (e.key === 'f' || e.key === 'F') {
+  if (e.key === 'l' || e.key === 'L') {
+    e.preventDefault();
+    toggleLaser();
+  } else if (e.key === 'o' || e.key === 'O') {
+    e.preventDefault();
+    toggleOverview();
+  } else if (e.key === 'f' || e.key === 'F') {
     e.preventDefault();
     toggleFullscreen();
   } else if (e.key === '?') {
@@ -298,7 +401,13 @@ function onKey(e: KeyboardEvent) {
     showHelp.value = !showHelp.value;
   } else if (e.key === 'Escape') {
     if (showHelp.value) {
+      e.preventDefault();
       showHelp.value = false;
+      return;
+    }
+    if (isOverview.value) {
+      e.preventDefault();
+      deck?.toggleOverview(false);
       return;
     }
     e.preventDefault();
@@ -315,7 +424,6 @@ onMounted(async () => {
     filePath = localStorage.getItem(FILE_PATH_KEY) || '';
   } catch {}
   const imageRoot = extractImageRoot(source);
-  // Strip front matter ONLY if it parses as a YAML key-value object.
   const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
   if (fmMatch) {
     try {
@@ -325,10 +433,8 @@ onMounted(async () => {
       }
     } catch {}
   }
-  document.title = `${title.value} — 猫步 MD Slideshow`;
+  document.title = `${title.value} — ${t('cmd.view.slideshow')}`;
 
-  // Build the DOM once into the .slides container, then init Reveal on
-  // the wrapper. Reveal expects the structure to be present at init time.
   if (slidesRef.value) {
     buildDeck(source, slidesRef.value, imageRoot, filePath || undefined);
     await renderSlideshowMermaid(slidesRef.value);
@@ -338,10 +444,10 @@ onMounted(async () => {
     deck = new Reveal(containerRef.value, {
       embedded: false,
       hash: false,
-      controls: false,           // we draw a minimal HUD ourselves
+      controls: false,
       progress: true,
       slideNumber: false,
-      keyboard: true,            // Reveal handles arrow / space / pgup
+      keyboard: true,
       transition: 'slide',
       backgroundTransition: 'fade',
       autoSlide: 0,
@@ -351,26 +457,31 @@ onMounted(async () => {
       minScale: 0.2,
       maxScale: 2.0,
       center: false,
-      // Plugins are intentionally NOT loaded — our markdown is already
-      // rendered (with KaTeX, Mermaid, highlight.js). Reveal's own
-      // markdown / highlight plugins would just duplicate work.
       plugins: [],
     });
     await deck.initialize();
     deck.on('slidechanged', (event: any) => {
       idx.value = deck?.getSlidePastCount(event?.currentSlide) ?? 0;
-      total.value = deck?.getTotalSlides() ?? 0;
-      // Reset scroll position on newly active slide so it starts from top
+      total.value = Math.max(1, deck?.getTotalSlides() ?? 1);
       if (event?.currentSlide) {
         event.currentSlide.scrollTop = 0;
       }
     });
-    total.value = deck.getTotalSlides();
+    deck.on('overviewshown', () => {
+      isOverview.value = true;
+    });
+    deck.on('overviewhidden', () => {
+      isOverview.value = false;
+    });
+    total.value = Math.max(1, deck.getTotalSlides());
   }
 
   window.addEventListener('keydown', onKey, true);
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('touchmove', onTouchMove, { passive: true });
+  document.addEventListener('mouseleave', onPointerLeaveWindow);
+  bumpHudActivity();
 
-  // Try to enter fullscreen on launch via Tauri.
   try {
     const win = getCurrentWindow();
     await new Promise((r) => setTimeout(r, 100));
@@ -379,7 +490,19 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  pauseTimer();
+  if (hudIdleTimer) {
+    clearTimeout(hudIdleTimer);
+    hudIdleTimer = null;
+  }
+  if (laserRafId !== null) {
+    cancelAnimationFrame(laserRafId);
+    laserRafId = null;
+  }
   window.removeEventListener('keydown', onKey, true);
+  window.removeEventListener('pointermove', onPointerMove);
+  window.removeEventListener('touchmove', onTouchMove);
+  document.removeEventListener('mouseleave', onPointerLeaveWindow);
   if (deck) {
     deck.destroy();
     deck = null;
@@ -388,41 +511,181 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="reveal solomd-slideshow">
+  <div
+    ref="containerRef"
+    class="reveal solomd-slideshow"
+    :class="{ 'is-laser-active': laserActive }"
+  >
     <div ref="slidesRef" class="slides" />
 
-    <!-- Interactive Glass Capsule HUD in Bottom Right -->
-    <div class="slide__hud" @click.stop>
+    <!-- Laser Pointer Overlay Layer (pointer-events: none) -->
+    <div
+      v-if="laserActive"
+      class="slide__laser-layer"
+      aria-hidden="true"
+    >
+      <div
+        v-show="laserVisible"
+        class="slide__laser-halo"
+        :style="{ transform: `translate3d(${laserX}px, ${laserY}px, 0)` }"
+      />
+      <div
+        v-show="laserVisible"
+        class="slide__laser-dot"
+        :style="{ transform: `translate3d(${laserX}px, ${laserY}px, 0)` }"
+      />
+    </div>
+
+    <!-- Bottom-Centered Aurora Glass Presenter HUD -->
+    <div
+      class="slide__hud"
+      :class="{ 'is-idle': hudIdle }"
+      @click.stop
+      @pointerenter="onHudEnter"
+      @pointerleave="onHudLeave"
+    >
       <div class="slide__hud-capsule">
-        <span class="slide__pos">
-          <span class="slide__pos-cur">{{ idx + 1 }}</span>
-          <span class="slide__pos-sep">/</span>
-          <span class="slide__pos-total">{{ total }}</span>
-        </span>
+        <!-- Prev / Slide Counter / Next -->
+        <div class="slide__hud-group slide__hud-nav">
+          <button
+            class="slide__hud-icon-btn"
+            :disabled="idx <= 0"
+            :title="t('slideshowHud.prev')"
+            :aria-label="t('slideshowHud.prev')"
+            @click.stop="goPrev"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+          </button>
+
+          <span class="slide__pos">
+            <span class="slide__pos-cur">{{ idx + 1 }}</span>
+            <span class="slide__pos-sep">/</span>
+            <span class="slide__pos-total">{{ total }}</span>
+          </span>
+
+          <button
+            class="slide__hud-icon-btn"
+            :disabled="idx >= total - 1"
+            :title="t('slideshowHud.next')"
+            :aria-label="t('slideshowHud.next')"
+            @click.stop="goNext"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </button>
+        </div>
+
         <span class="slide__hud-divider" />
+
+        <!-- Presenter Timer -->
+        <div class="slide__hud-group slide__hud-timer-wrap">
+          <button
+            class="slide__hud-btn slide__hud-timer"
+            :class="{ 'is-running': timerRunning }"
+            :title="timerRunning ? t('slideshowHud.timerPause') : t('slideshowHud.timerStart')"
+            :aria-label="timerRunning ? t('slideshowHud.timerPause') : t('slideshowHud.timerStart')"
+            @click.stop="toggleTimer"
+            @dblclick.stop="resetTimer"
+          >
+            <span class="slide__timer-dot" :class="{ 'is-running': timerRunning }" />
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8" />
+              <polyline points="12 9 12 13 15 15" />
+              <line x1="9" y1="2" x2="15" y2="2" />
+            </svg>
+            <span class="slide__timer-val">{{ formattedTimer }}</span>
+          </button>
+
+          <button
+            v-if="elapsedSeconds > 0"
+            class="slide__hud-icon-btn slide__hud-reset"
+            :title="t('slideshowHud.timerReset')"
+            :aria-label="t('slideshowHud.timerReset')"
+            @click.stop="resetTimer"
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <polyline points="3 3 3 8 8 8" />
+            </svg>
+          </button>
+        </div>
+
+        <span class="slide__hud-divider" />
+
+        <!-- Laser Pointer Toggle (L) -->
+        <button
+          class="slide__hud-btn slide__hud-laser"
+          :class="{ 'is-active': laserActive }"
+          :title="laserActive ? t('slideshowHud.laserOn') : t('slideshowHud.laserOff')"
+          :aria-label="laserActive ? t('slideshowHud.laserOn') : t('slideshowHud.laserOff')"
+          :aria-pressed="laserActive"
+          @click.stop="toggleLaser"
+        >
+          <span class="slide__laser-indicator" :class="{ 'is-active': laserActive }" />
+          <kbd>L</kbd>
+        </button>
+
+        <!-- Overview Grid Toggle (O) -->
         <button
           class="slide__hud-btn"
-          :title="isZh ? '全屏放映 (F)' : 'Toggle Fullscreen (F)'"
+          :class="{ 'is-active': isOverview }"
+          :title="t('slideshowHud.overview')"
+          :aria-label="t('slideshowHud.overview')"
+          :aria-pressed="isOverview"
+          @click.stop="toggleOverview"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+        </button>
+
+        <!-- Fullscreen Toggle (F) -->
+        <button
+          class="slide__hud-btn"
+          :title="t('slideshowHud.fullscreen')"
+          :aria-label="t('slideshowHud.fullscreen')"
           @click.stop="toggleFullscreen"
         >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9" />
+            <polyline points="9 21 3 21 3 15" />
+            <line x1="21" y1="3" x2="14" y2="10" />
+            <line x1="3" y1="21" x2="10" y2="14" />
+          </svg>
           <kbd>F</kbd>
-          <span>{{ isZh ? '全屏' : 'Full' }}</span>
         </button>
+
+        <!-- Shortcuts Help (?) -->
         <button
           class="slide__hud-btn"
-          :title="isZh ? '快捷键帮助 (?)' : 'Shortcuts Help (?)'"
+          :class="{ 'is-active': showHelp }"
+          :title="t('slideshowHud.help')"
+          :aria-label="t('slideshowHud.help')"
           @click.stop="showHelp = !showHelp"
         >
           <kbd>?</kbd>
-          <span>{{ isZh ? '帮助' : 'Help' }}</span>
         </button>
+
+        <span class="slide__hud-divider" />
+
+        <!-- Exit Slideshow (Esc) -->
         <button
           class="slide__hud-btn slide__hud-btn--exit"
-          :title="isZh ? '退出放映 (Esc)' : 'Exit Slideshow (Esc)'"
+          :title="t('slideshowHud.exit')"
+          :aria-label="t('slideshowHud.exit')"
           @click.stop="exitShow"
         >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
           <kbd>Esc</kbd>
-          <span>{{ isZh ? '退出' : 'Exit' }}</span>
         </button>
       </div>
     </div>
@@ -430,49 +693,61 @@ onBeforeUnmount(() => {
     <!-- Localized Shortcuts Help Modal -->
     <Transition name="slide-help-pop">
       <div v-if="showHelp" class="slide__help" @click.self="showHelp = false">
-      <div class="slide__help-card">
-        <div class="slide__help-head">
-          <h2>{{ isZh ? '幻灯片放映快捷键指南' : 'Slideshow Shortcuts' }}</h2>
-          <button class="slide__help-close" @click="showHelp = false">✕</button>
+        <div class="slide__help-card">
+          <div class="slide__help-head">
+            <h2>{{ t('slideshowHud.help') }}</h2>
+            <button
+              class="slide__help-close"
+              :aria-label="t('common.close')"
+              @click="showHelp = false"
+            >
+              ✕
+            </button>
+          </div>
+          <table>
+            <tbody>
+              <tr>
+                <td>{{ t('slideshowHud.next') }}</td>
+                <td><kbd>→</kbd> <kbd>↓</kbd> <kbd>Space</kbd> <kbd>PageDown</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.prev') }}</td>
+                <td><kbd>←</kbd> <kbd>↑</kbd> <kbd>PageUp</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.firstLast') }}</td>
+                <td><kbd>Home</kbd> / <kbd>End</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.laserOff') }}</td>
+                <td><kbd>L</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.overview') }}</td>
+                <td><kbd>O</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.fullscreen') }}</td>
+                <td><kbd>F</kbd> / <kbd>F11</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.help') }}</td>
+                <td><kbd>?</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.exit') }}</td>
+                <td><kbd>Esc</kbd></td>
+              </tr>
+              <tr>
+                <td>{{ t('slideshowHud.verticalSlides') }}</td>
+                <td><code>--</code> {{ t('slideshowHud.separator') }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="slide__help-foot">
+            {{ t('slideshowHud.helpTip') }}
+          </p>
         </div>
-        <table>
-          <tbody>
-            <tr>
-              <td>{{ isZh ? '下一页幻灯片' : 'Next slide' }}</td>
-              <td><kbd>→</kbd> <kbd>↓</kbd> <kbd>Space</kbd> <kbd>PageDown</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '上一页幻灯片' : 'Previous slide' }}</td>
-              <td><kbd>←</kbd> <kbd>↑</kbd> <kbd>PageUp</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '第一页 / 最后一页' : 'First / last slide' }}</td>
-              <td><kbd>Home</kbd> / <kbd>End</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '切换全屏模式' : 'Toggle fullscreen' }}</td>
-              <td><kbd>F</kbd> / <kbd>F11</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '显示 / 隐藏帮助' : 'Show / hide help' }}</td>
-              <td><kbd>?</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '退出放映模式' : 'Exit slideshow' }}</td>
-              <td><kbd>Esc</kbd></td>
-            </tr>
-            <tr>
-              <td>{{ isZh ? '垂直下级幻灯片' : 'Vertical sub-slides' }}</td>
-              <td><code>--</code> {{ isZh ? '分页标记' : 'separator' }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="slide__help-foot">
-          {{ isZh
-            ? '💡 提示：支持使用单独一行的 ---、***、___、---- 或 HTML <hr> 水平分页，使用 -- 垂直子分页。顶部支持 <!-- bg: 图片URL或颜色代码 --> 自定义每页背景。'
-            : '💡 Tip: Split slides with a line containing ---, ***, ___, or <hr>. Add <!-- bg: ./image.jpg --> at the top of a slide to customize its background.' }}
-        </p>
-      </div>
       </div>
     </Transition>
   </div>
@@ -488,6 +763,15 @@ onBeforeUnmount(() => {
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+.solomd-slideshow.is-laser-active {
+  cursor: none;
+}
+
+.solomd-slideshow.is-laser-active .slide__hud,
+.solomd-slideshow.is-laser-active .slide__help {
+  cursor: default;
 }
 
 /* Reveal progress bar in Catstep MD brand theme */
@@ -512,7 +796,7 @@ onBeforeUnmount(() => {
   top: 0 !important;
   font-size: clamp(17px, 1.8vw, 24px);
   line-height: 1.68;
-  padding: 24px 44px 36px;
+  padding: 24px 44px 72px;
   text-align: left;
   letter-spacing: 0.005em;
   word-break: normal;
@@ -712,92 +996,267 @@ onBeforeUnmount(() => {
   margin: 1.5em 0;
 }
 
-/* Glass Capsule HUD in Bottom Right */
+/* ── Laser Pointer Overlay ───────────────────────────────────────────────── */
+.slide__laser-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 160;
+  overflow: hidden;
+}
+
+.slide__laser-halo {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  margin-top: -17px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 59, 48, 0.52) 0%, rgba(255, 45, 85, 0.18) 48%, transparent 74%);
+  filter: blur(2px);
+  will-change: transform;
+}
+
+.slide__laser-dot {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  margin-top: -5.5px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff5f5 0%, #ff3b30 48%, #dc2626 100%);
+  box-shadow:
+    0 0 8px 2px rgba(255, 59, 48, 0.92),
+    0 0 20px 6px rgba(255, 45, 85, 0.55);
+  will-change: transform;
+}
+
+/* ── Bottom-Centered Aurora Glass Presenter HUD ──────────────────────────── */
 .slide__hud {
   position: fixed;
-  bottom: 20px;
-  right: 24px;
-  z-index: 100;
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 170;
+  max-width: calc(100vw - 24px);
+  transition: opacity 0.36s ease, transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+.slide__hud.is-idle {
+  opacity: 0.24;
+  transform: translateX(-50%) translateY(5px);
+}
+
+.slide__hud:hover,
+.slide__hud:focus-within {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
 .slide__hud-capsule {
   display: flex;
   align-items: center;
-  gap: 10px;
-  background: rgba(22, 25, 32, 0.82);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 26%, rgba(255, 255, 255, 0.14));
+  gap: 6px;
+  background:
+    linear-gradient(135deg, rgba(30, 35, 48, 0.86) 0%, rgba(18, 21, 30, 0.88) 100%);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid rgba(255, 165, 77, 0.28);
   border-radius: 9999px;
-  padding: 5px 14px;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  padding: 5px 10px;
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
   user-select: none;
-  transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  white-space: nowrap;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
+
 .slide__hud-capsule:hover {
-  background: rgba(26, 30, 40, 0.92);
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 165, 77, 0.45);
+  box-shadow:
+    0 16px 42px rgba(0, 0, 0, 0.58),
+    0 0 18px rgba(255, 159, 64, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
+
+.slide__hud-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .slide__pos {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.85);
-  display: flex;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-flex;
   align-items: center;
   gap: 3px;
+  padding: 0 5px;
+  min-width: 42px;
+  justify-content: center;
 }
 .slide__pos-cur {
   color: #ff9f40;
   font-weight: 700;
 }
 .slide__pos-sep {
-  color: rgba(255, 255, 255, 0.3);
+  color: rgba(255, 255, 255, 0.32);
   font-size: 11px;
 }
 .slide__pos-total {
-  color: rgba(255, 255, 255, 0.55);
+  color: rgba(255, 255, 255, 0.6);
 }
+
 .slide__hud-divider {
   width: 1px;
-  height: 14px;
-  background: rgba(255, 255, 255, 0.15);
+  height: 15px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
+
+.slide__hud-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  outline: none;
+  cursor: pointer;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.78);
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.slide__hud-icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+.slide__hud-icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.slide__hud-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
 .slide__hud-btn {
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   outline: none;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 9999px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.7);
-  transition: all 0.15s ease;
+  color: rgba(255, 255, 255, 0.76);
+  transition: all 0.16s ease;
 }
 .slide__hud-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
-.slide__hud-btn kbd {
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+.slide__hud-btn:active {
+  transform: scale(0.95);
 }
+.slide__hud-btn.is-active {
+  background: rgba(255, 159, 64, 0.2);
+  border-color: rgba(255, 159, 64, 0.42);
+  color: #fed7aa;
+}
+
+.slide__hud-btn kbd {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  padding: 0px 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  line-height: 1.45;
+}
+
+/* Presenter Timer styling */
+.slide__hud-timer {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 10px;
+}
+.slide__hud-timer.is-running {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: #a7f3d0;
+}
+.slide__timer-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.35);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.slide__timer-dot.is-running {
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+  animation: slidePulse 1.6s ease-in-out infinite;
+}
+.slide__timer-val {
+  letter-spacing: 0.02em;
+}
+.slide__hud-reset {
+  width: 22px;
+  height: 22px;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+/* Laser Toggle Button */
+.slide__laser-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(248, 113, 113, 0.72);
+  box-shadow: 0 0 6px rgba(248, 113, 113, 0.45);
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+.slide__hud-laser.is-active {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(248, 113, 113, 0.56);
+  color: #fecaca;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.28);
+}
+.slide__laser-indicator.is-active {
+  background: #ff3b30;
+  transform: scale(1.15);
+  box-shadow: 0 0 10px 2px rgba(255, 59, 48, 0.92);
+}
+
 .slide__hud-btn--exit:hover {
-  background: rgba(239, 68, 68, 0.2);
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.38);
   color: #fca5a5;
 }
 .slide__hud-btn--exit:hover kbd {
   border-color: rgba(239, 68, 68, 0.4);
   color: #fca5a5;
+}
+
+@keyframes slidePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }
 
 /* Help Modal Card */
@@ -813,14 +1272,16 @@ onBeforeUnmount(() => {
   z-index: 200;
 }
 .slide__help-card {
-  background: rgba(24, 28, 38, 0.88);
+  background: rgba(24, 28, 38, 0.9);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid color-mix(in srgb, var(--accent, #ff9f40) 28%, rgba(255, 255, 255, 0.16));
-  padding: 28px 36px;
+  border: 1px solid rgba(255, 165, 77, 0.3);
+  padding: 26px 32px;
   border-radius: 17px;
   max-width: 600px;
-  width: 90%;
+  width: min(92vw, 600px);
+  max-height: 86vh;
+  overflow-y: auto;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62);
   color: #f1f5f9;
 }
@@ -828,11 +1289,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 .slide__help-head h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   color: #ff9f40;
 }
@@ -857,12 +1318,12 @@ onBeforeUnmount(() => {
 .slide__help-card table {
   width: 100%;
   border-collapse: collapse;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 .slide__help-card td {
-  padding: 9px 0;
+  padding: 8px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .slide__help-card td:first-child {
   color: #94a3b8;
@@ -883,7 +1344,7 @@ onBeforeUnmount(() => {
   margin-left: 4px;
 }
 .slide__help-foot {
-  margin: 14px 0 0;
+  margin: 12px 0 0;
   font-size: 12.5px;
   color: #94a3b8;
   line-height: 1.6;
@@ -918,15 +1379,75 @@ onBeforeUnmount(() => {
   transform: scale(0.98) translateY(4px);
 }
 
+@media (max-width: 768px) {
+  .slide__hud {
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  .slide__hud-capsule {
+    gap: 3px;
+    padding: 4px 7px;
+  }
+  .slide__hud-btn {
+    padding: 0 7px;
+    height: 26px;
+  }
+  .slide__hud-btn kbd {
+    display: none;
+  }
+  .slide__hud-divider {
+    margin: 0 1px;
+  }
+  .slide__pos {
+    min-width: 34px;
+    font-size: 11.5px;
+    padding: 0 2px;
+  }
+  .slide__hud-timer {
+    padding: 0 6px;
+    font-size: 11.5px;
+  }
+  .slide__help-card {
+    padding: 20px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .slide-help-pop-enter-active,
   .slide-help-pop-leave-active,
   .slide-help-pop-enter-active .slide__help-card,
   .slide-help-pop-leave-active .slide__help-card,
+  .slide__hud,
   .slide__hud-capsule,
   .slide__hud-btn,
-  .slide__help-close {
+  .slide__help-close,
+  .slide__timer-dot.is-running {
     transition-duration: 0.01ms !important;
+    animation: none !important;
   }
+}
+</style>
+
+<style>
+/* Narrow-viewport & landscape phone overrides (unscoped to avoid :global inside scoped) */
+:root.narrow-viewport .solomd-slideshow .slide__hud {
+  bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  max-width: calc(100vw - 16px);
+}
+:root.narrow-viewport .solomd-slideshow .slide__hud-capsule {
+  gap: 2px;
+  padding: 4px 6px;
+}
+:root.narrow-viewport .solomd-slideshow .slide__hud-btn {
+  padding: 0 6px;
+  height: 26px;
+}
+:root.narrow-viewport .solomd-slideshow .slide__hud-btn kbd {
+  display: none;
+}
+:root.narrow-viewport .solomd-slideshow .slide__hud-timer svg {
+  display: none;
+}
+:root.narrow-viewport .solomd-slideshow .slide__help-card {
+  padding: 18px 16px;
 }
 </style>

@@ -1766,8 +1766,8 @@ export const liveBlocksTheme = EditorView.theme({
   },
   '.cm-live-block--table table, .cm-interactive-table': {
     borderCollapse: 'collapse',
-    margin: '1.2em 0',
-    fontSize: '1em',
+    margin: '0.6em 0',
+    fontSize: '0.96em',
     width: '100%',
     maxWidth: 'none',
     tableLayout: 'auto',
@@ -1777,7 +1777,7 @@ export const liveBlocksTheme = EditorView.theme({
   },
   '.cm-live-block--table th, .cm-live-block--table td, .cm-interactive-table th, .cm-interactive-table td': {
     border: '1px solid var(--border)',
-    padding: '6px 13px',
+    padding: '7px 13px',
     textAlign: 'left',
     minWidth: '64px',
     outline: 'none',

@@ -20,123 +20,34 @@ const settings = useSettingsStore();
 const toasts = useToastsStore();
 
 const isPhoneOrTablet = isMobile();
-const isZh = computed(() => settings.language === 'zh');
 
 const recordingAction = ref<string | null>(null);
 const recordError = ref<string | null>(null);
 const macKeys = isMacOS();
 
-const keyGroups = computed(() =>
-  (['file', 'edit', 'view', 'navigate', 'tools'] as const)
-    .map((key) => ({ key, items: activeKeyActions().filter((a) => a.category === key) }))
-    .filter((g) => g.items.length > 0),
-);
+type ShortcutCategoryFilter = 'all' | KeyActionDef['category'];
+const CATEGORY_KEYS: readonly KeyActionDef['category'][] = [
+  'file',
+  'edit',
+  'view',
+  'navigate',
+  'tools',
+];
 
-const ACTION_LABELS_ZH: Record<string, string> = {
-  // File
-  'file.new': '新建 Markdown 文件',
-  'file.newText': '新建纯文本文件',
-  'file.open': '打开文件…',
-  'file.import': '导入文档…',
-  'file.save': '保存',
-  'file.saveAs': '另存为…',
-  'file.closeTab': '关闭标签页',
-  'tab.reopenClosed': '重新打开关闭的标签页',
-  'file.openExternal': '在默认应用中打开',
-  'window.new': '新建窗口',
-  'file.exit': '退出应用',
+const searchQuery = ref('');
+const selectedCategory = ref<ShortcutCategoryFilter>('all');
+const modifiedOnly = ref(false);
+const conflictsOnly = ref(false);
 
-  // Edit / Format (Typora 核心排版)
-  'format.bold': '加粗 (Bold)',
-  'format.italic': '斜体 (Italic)',
-  'format.underline': '下划线 (Underline)',
-  'format.strikethrough': '删除线 (Strikethrough)',
-  'format.inlineCode': '行内代码 (Inline Code)',
-  'format.link': '插入超链接',
-  'format.image': '插入图片',
-  'format.h1': '1 级标题 (H1)',
-  'format.h2': '2 级标题 (H2)',
-  'format.h3': '3 级标题 (H3)',
-  'format.h4': '4 级标题 (H4)',
-  'format.h5': '5 级标题 (H5)',
-  'format.h6': '6 级标题 (H6)',
-  'format.paragraph': '正文段落 (Normal Text)',
-  'format.headingUp': '提升标题级别 (H2 ➔ H1)',
-  'format.headingDown': '降低标题级别 (H1 ➔ H2)',
-  'format.table': '插入就地表格',
-  'format.codeBlock': '插入代码块',
-  'format.mathBlock': '插入独立公式块',
-  'format.quote': '引用块 (Blockquote)',
-  'format.orderedList': '有序列表 (Ordered List)',
-  'format.bulletList': '无序列表 (Bullet List)',
-  'format.taskList': '任务列表 (Task List)',
-  'format.clear': '清除格式 (Clear Formatting)',
-  'format.highlight': '高亮文本 (Highlight)',
-  'editor.selectLine': '选中当前行 (Select Line)',
-  'editor.selectWord': '选中当前词 (Select Word)',
-  'editor.deleteWord': '删除当前词 (Delete Word)',
-  'editor.replace': '查找与替换 (Find & Replace)',
-  'editor.caseCycle': '字母大小写循环转换',
-  'format.markdown': '格式化 Markdown (Prettier)',
-  'editor.tableEditor': '表格可视化编辑',
-  'editor.formulaEditor': '数学公式编辑',
-  'editor.aiRewrite': 'AI 改写所选文本',
-  'export.copyHtml': '复制为 HTML',
-  'export.copyMd': '复制为 Markdown',
-  'export.pdfPrint': '打印 / 导出 PDF',
-
-  // View / Modes (视图与模式)
-  'view.toggleSourceMode': '源代码模式 / 实时预览',
-  'view.toggleSidebar': '切换侧边栏抽屉',
-  'view.sidebarOutline': '侧边栏：大纲目录',
-  'view.sidebarFiles': '侧边栏：文件列表',
-  'view.sidebarSearch': '侧边栏：全局搜索',
-  'view.toggleFocusMode': '切换专注模式 (Focus Mode)',
-  'view.toggleTypewriter': '切换打字机模式 (Typewriter Mode)',
-  'view.toggleFullscreen': '切换全屏模式',
-  'view.toggleAgentPanel': '切换猫步 AI 助手面板',
-  'view.cycleView': '视图模式循环切换',
-  'view.toggleReading': '切换纯净阅读模式',
-  // C23 — toggleFileTree / toggleOutline previously repeated the
-  // sidebarFiles / sidebarOutline labels verbatim, but the pairs do
-  // different things (switch the sidebar tab vs toggle panel visibility),
-  // so the labels must say so.
-  'view.toggleFileTree': '左侧边栏整体显隐',
-  'view.toggleOutline': '当前文档大纲面板显隐',
-  'view.toggleRightSidebar': '切换右侧工具抽屉',
-  'view.toggleInspector': '切换属性检查器',
-  'view.slideshow': '开始幻灯片演示',
-  'fold.toggle': '折叠 / 展开当前小节',
-  'fold.all': '折叠全部标题小节',
-  'fold.none': '展开全部标题小节',
-
-  // Navigate
-  'palette.open': '命令面板 (Command Palette)',
-  'quickSwitcher.open': '快速切换最近文件',
-  'search.global': '在文件夹中搜索',
-  'editor.find': '在笔记中查找',
-  'tab.prev': '上一个标签页',
-  'tab.next': '下一个标签页',
-  'tile.splitRight': '向右拆分编辑器',
-  'tile.splitDown': '向下拆分编辑器',
-  'tile.focusNext': '聚焦下一个窗格',
-  'tile.focusPrev': '聚焦上一个窗格',
-
-  // Tools
-  'settings.open': '打开设置偏好',
-  'help.markdown': 'Markdown 语法与快捷键速查',
-  'proofread.cjk': '中英文排版规范校对',
-  'daily.openToday': '打开今日日记',
-  'inbox.toggle': '待整理',
-  'pomodoro.startLast': '猫步专注',
-};
+const allActions = computed(() => activeKeyActions());
 
 function actionLabel(action: KeyActionDef): string {
-  if (settings.language === 'zh' && ACTION_LABELS_ZH[action.id]) {
-    return ACTION_LABELS_ZH[action.id];
-  }
-  const translated = t(`cmd.${action.id}`);
-  return translated && translated !== `cmd.${action.id}` ? translated : action.label;
+  const flatKey = `shortcutActions.${action.id.replace(/\./g, '_')}`;
+  const localized = t(flatKey);
+  if (localized && localized !== flatKey) return localized;
+  const cmdKey = `cmd.${action.id}`;
+  const translated = t(cmdKey);
+  return translated && translated !== cmdKey ? translated : action.label;
 }
 
 function actionCombos(action: KeyActionDef): string[] {
@@ -145,6 +56,113 @@ function actionCombos(action: KeyActionDef): string[] {
 
 function isCustomised(action: KeyActionDef): boolean {
   return action.id in settings.keybindings;
+}
+
+const modifiedCount = computed(() => allActions.value.filter(isCustomised).length);
+
+/** Normalize a combo string so equivalent chords always map to the same key. */
+function normalizeChordKey(combo: string): string {
+  return combo.trim().toLowerCase().replace(/\s+/g, '');
+}
+
+/** Real-time conflict analysis across every active action binding. */
+const conflictSummary = computed(() => {
+  const comboToActions = new Map<string, KeyActionDef[]>();
+  for (const action of allActions.value) {
+    const combos = combosFor(action.id, settings.keybindings);
+    const seenForAction = new Set<string>();
+    for (const combo of combos) {
+      const norm = normalizeChordKey(combo);
+      if (!norm || seenForAction.has(norm)) continue;
+      seenForAction.add(norm);
+      const list = comboToActions.get(norm);
+      if (list) list.push(action);
+      else comboToActions.set(norm, [action]);
+    }
+  }
+
+  let conflictComboCount = 0;
+  const actionConflicts = new Map<string, Set<string>>();
+
+  for (const actions of comboToActions.values()) {
+    if (actions.length < 2) continue;
+    conflictComboCount += 1;
+    for (const act of actions) {
+      let others = actionConflicts.get(act.id);
+      if (!others) {
+        others = new Set<string>();
+        actionConflicts.set(act.id, others);
+      }
+      for (const peer of actions) {
+        if (peer.id !== act.id) others.add(peer.id);
+      }
+    }
+  }
+
+  return {
+    comboCount: conflictComboCount,
+    actionConflicts,
+  };
+});
+
+function conflictCountFor(actionId: string): number {
+  return conflictSummary.value.actionConflicts.get(actionId)?.size ?? 0;
+}
+
+function conflictTooltipFor(actionId: string): string {
+  const peerIds = conflictSummary.value.actionConflicts.get(actionId);
+  if (!peerIds || peerIds.size === 0) return '';
+  const names = [...peerIds].map((id) => {
+    const found = allActions.value.find((a) => a.id === id);
+    return found ? actionLabel(found) : id;
+  });
+  return t('shortcutsPro.conflictWith', { others: names.join(', ') });
+}
+
+const hasActiveFilter = computed(
+  () =>
+    searchQuery.value.trim().length > 0 ||
+    selectedCategory.value !== 'all' ||
+    modifiedOnly.value ||
+    conflictsOnly.value,
+);
+
+function resetFilters(): void {
+  searchQuery.value = '';
+  selectedCategory.value = 'all';
+  modifiedOnly.value = false;
+  conflictsOnly.value = false;
+}
+
+const keyGroups = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  const cats =
+    selectedCategory.value === 'all' ? CATEGORY_KEYS : [selectedCategory.value];
+
+  return cats
+    .map((key) => {
+      const items = allActions.value.filter((a) => {
+        if (a.category !== key) return false;
+        if (modifiedOnly.value && !isCustomised(a)) return false;
+        if (conflictsOnly.value && conflictCountFor(a.id) === 0) return false;
+        if (!q) return true;
+        const label = actionLabel(a).toLowerCase();
+        const chords = actionCombos(a).join(' ').toLowerCase();
+        const rawChords = combosFor(a.id, settings.keybindings).join(' ').toLowerCase();
+        return (
+          label.includes(q) ||
+          a.id.toLowerCase().includes(q) ||
+          chords.includes(q) ||
+          rawChords.includes(q)
+        );
+      });
+      return { key, items };
+    })
+    .filter((g) => g.items.length > 0);
+});
+
+function categoryTitle(cat: KeyActionDef['category']): string {
+  return t('settings.keysCat' + cat.charAt(0).toUpperCase() + cat.slice(1));
 }
 
 function startRecording(actionId: string): void {
@@ -188,6 +206,7 @@ function onRecordKey(e: KeyboardEvent): void {
 function onResetAllKeybindings() {
   if (!window.confirm(t('settings.keysResetAllConfirm'))) return;
   settings.resetKeybindings();
+  conflictsOnly.value = false;
   toasts.success(t('settings.keysResetAllDone'));
 }
 
@@ -196,18 +215,18 @@ onUnmounted(stopRecording);
 
 <template>
   <div class="settings-tab-pane" data-setting-anchor="shortcuts">
-    <!-- 全局系统快捷键 (Desktop Only) -->
+    <!-- Global System Hotkeys (Desktop Only) -->
     <div v-if="!isPhoneOrTablet" class="settings-group global-hotkeys-group">
-      <div class="settings-group__title">{{ t('settings.quickCaptureSectionTitle') || (isZh ? '全局系统快捷键' : 'Global System Hotkeys') }}</div>
+      <div class="settings-group__title">{{ t('settings.quickCaptureSectionTitle') }}</div>
       <div class="settings-group__card global-hotkey-card">
         <!-- Main Quick Capture Row -->
         <label class="setting-row setting-row--clickable">
           <div class="setting-row__info">
             <div class="global-hotkey-title-wrap">
-              <span class="setting-row__title">{{ t('settings.quickCapture') || (isZh ? '全局速记浮窗 (快速捕获)' : 'Global Quick Capture') }}</span>
-              <span class="global-badge">{{ isZh ? '系统全局' : 'System-Wide' }}</span>
+              <span class="setting-row__title">{{ t('settings.quickCapture') }}</span>
+              <span class="global-badge">{{ t('shortcutsPro.systemWide') }}</span>
             </div>
-            <p class="setting-row__hint">{{ t('settings.quickCaptureHint') || (isZh ? '在任何应用中按下热键唤出极简速记窗口，按回车快速记录灵感至待整理箱。' : 'Press hotkey anywhere to open scratchpad and save directly to Inbox.') }}</p>
+            <p class="setting-row__hint">{{ t('settings.quickCaptureHint') }}</p>
           </div>
           <div class="setting-row__control" @click.stop>
             <input
@@ -221,8 +240,8 @@ onUnmounted(stopRecording);
         <!-- Hotkey Recorder Sub-row -->
         <div v-if="settings.quickCaptureEnabled" class="global-hotkey-config-row">
           <div class="global-hotkey-config-label">
-            <span class="config-label-text">{{ isZh ? '唤出快捷键' : 'Activation Hotkey' }}</span>
-            <span class="config-sub-hint">{{ isZh ? '点击按键卡片可随时在键盘上录制新组合' : 'Click the keycaps to record a new key chord' }}</span>
+            <span class="config-label-text">{{ t('shortcutsPro.activationHotkey') }}</span>
+            <span class="config-sub-hint">{{ t('shortcutsPro.activationHint') }}</span>
           </div>
           <div class="global-hotkey-config-control">
             <ShortcutRecorder
@@ -243,28 +262,135 @@ onUnmounted(stopRecording);
           <div class="error-text-wrap">
             <span class="error-main-msg">{{ t('settings.quickCaptureFailed', { error: quickCaptureError }) }}</span>
             <span class="error-guide-msg">
-              {{ isZh ? '该按键组合可能已被系统或其它后台软件占用，请点击上方快捷键更换（如 Ctrl+Shift+C 或 Alt+Space）。' : 'This chord may be in use by another app. Click above to try another combo.' }}
+              {{ t('shortcutsPro.chordOccupiedGuide') }}
             </span>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 应用内快捷键列表 -->
+    <!-- In-App Shortcuts Workbench -->
     <div class="settings-group">
-      <div class="settings-group__title">{{ isZh ? '应用内操作快捷键' : 'In-App Shortcuts' }}</div>
+      <div class="kb-section-header">
+        <div class="settings-group__title">{{ t('shortcutsPro.inAppTitle') }}</div>
+        <button
+          v-if="conflictSummary.comboCount > 0"
+          type="button"
+          class="kb-conflict-summary"
+          :class="{ 'is-active': conflictsOnly }"
+          @click="conflictsOnly = !conflictsOnly"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span>{{ t('shortcutsPro.conflictWarning', { n: conflictSummary.comboCount }) }}</span>
+        </button>
+      </div>
+
       <section class="settings-section" style="margin-top: 0;">
-        <p class="setting-hint" style="margin-top:0;">{{ t('settings.keysHint') }}</p>
+        <p class="setting-hint" style="margin-top: 0;">{{ t('settings.keysHint') }}</p>
+
+        <!-- Search + Modified-Only Toggle + Category Filter Bar -->
+        <div class="kb-toolbar">
+          <div class="kb-search-box">
+            <svg class="kb-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input
+              v-model="searchQuery"
+              type="text"
+              class="kb-search-input"
+              :placeholder="t('shortcutsPro.searchPlaceholder')"
+            />
+            <button
+              v-if="searchQuery"
+              type="button"
+              class="kb-search-clear"
+              aria-label="Clear shortcut filter"
+              @click="searchQuery = ''"
+            >
+              ×
+            </button>
+          </div>
+          <button
+            type="button"
+            class="kb-toggle-pill"
+            :class="{ 'is-active': modifiedOnly }"
+            :aria-pressed="modifiedOnly"
+            @click="modifiedOnly = !modifiedOnly"
+          >
+            {{ t('shortcutsPro.modifiedOnly', { n: modifiedCount }) }}
+          </button>
+        </div>
+
+        <div class="kb-category-chips" role="tablist">
+          <button
+            type="button"
+            class="kb-cat-chip"
+            :class="{ 'is-active': selectedCategory === 'all' }"
+            @click="selectedCategory = 'all'"
+          >
+            {{ t('shortcutsPro.allCategories') }}
+          </button>
+          <button
+            v-for="cat in CATEGORY_KEYS"
+            :key="cat"
+            type="button"
+            class="kb-cat-chip"
+            :class="{ 'is-active': selectedCategory === cat }"
+            @click="selectedCategory = cat"
+          >
+            {{ categoryTitle(cat) }}
+          </button>
+        </div>
+
+        <div v-if="keyGroups.length === 0" class="kb-empty-state">
+          <p>{{ t('shortcutsPro.noMatches') }}</p>
+          <button
+            v-if="hasActiveFilter"
+            type="button"
+            class="kb-btn"
+            @click="resetFilters"
+          >
+            {{ t('shortcutsPro.resetFilters') }}
+          </button>
+        </div>
+
         <div v-for="group in keyGroups" :key="group.key" class="kb-group">
-          <h4 class="kb-group__title">{{ t('settings.keysCat' + group.key.charAt(0).toUpperCase() + group.key.slice(1)) }}</h4>
-          <div v-for="action in group.items" :key="action.id" class="kb-row">
-            <span class="kb-row__label">{{ actionLabel(action) }}</span>
+          <h4 class="kb-group__title">{{ categoryTitle(group.key) }}</h4>
+          <div
+            v-for="action in group.items"
+            :key="action.id"
+            class="kb-row"
+            :class="{
+              'kb-row--conflict': conflictCountFor(action.id) > 0,
+              'kb-row--modified': isCustomised(action),
+            }"
+          >
+            <span class="kb-row__label">
+              <span>{{ actionLabel(action) }}</span>
+              <span
+                v-if="conflictCountFor(action.id) > 0"
+                class="kb-conflict-badge"
+                :title="conflictTooltipFor(action.id)"
+              >
+                {{ t('shortcutsPro.conflictBadge', { n: conflictCountFor(action.id) }) }}
+              </span>
+            </span>
             <span class="kb-row__combos">
               <template v-if="recordingAction === action.id">
                 <kbd class="kb-chip kb-chip--recording">{{ t('settings.keysRecording') }}</kbd>
               </template>
               <template v-else-if="actionCombos(action).length">
-                <kbd v-for="c in actionCombos(action)" :key="c" class="kb-chip">{{ c }}</kbd>
+                <kbd
+                  v-for="c in actionCombos(action)"
+                  :key="c"
+                  class="kb-chip"
+                  :class="{ 'kb-chip--conflict': conflictCountFor(action.id) > 0 }"
+                >{{ c }}</kbd>
               </template>
               <span v-else class="kb-row__unbound">{{ t('settings.keysUnbound') }}</span>
             </span>
@@ -296,10 +422,11 @@ onUnmounted(stopRecording);
 .settings-tab-pane {
   display: flex;
   flex-direction: column;
+  gap: 8px;
 }
 
 .global-hotkeys-group {
-  margin-bottom: 12px;
+  margin-bottom: 0;
 }
 
 .global-hotkey-card {
@@ -389,5 +516,215 @@ onUnmounted(stopRecording);
 .error-guide-msg {
   font-size: 11px;
   opacity: 0.85;
+}
+
+/* Workbench Header & Conflict Summary */
+.kb-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+  flex-wrap: wrap;
+}
+.kb-section-header .settings-group__title {
+  margin-bottom: 4px;
+}
+.settings-section .setting-hint {
+  margin: 0 0 6px;
+}
+
+.kb-conflict-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--danger, #e5484d) 38%, transparent);
+  background: color-mix(in srgb, var(--danger, #e5484d) 12%, var(--bg-elev));
+  color: var(--danger, #e5484d);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.kb-conflict-summary:hover,
+.kb-conflict-summary.is-active {
+  background: color-mix(in srgb, var(--danger, #e5484d) 20%, var(--bg-elev));
+  border-color: var(--danger, #e5484d);
+}
+
+/* Search + Modified-only Toolbar */
+.kb-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  flex-wrap: wrap;
+}
+
+.kb-search-box {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 4%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.kb-search-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 16%, transparent);
+  background: var(--bg-elev);
+}
+
+.kb-search-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.kb-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  outline: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.kb-search-clear {
+  border: none;
+  background: color-mix(in srgb, var(--text-muted) 20%, transparent);
+  color: var(--text);
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.kb-toggle-pill {
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.kb-toggle-pill:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+
+.kb-toggle-pill.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elev));
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Category Chips */
+.kb-category-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.kb-cat-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.kb-cat-chip:hover {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.kb-cat-chip.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+/* Conflict Row & Badge */
+.kb-row--conflict {
+  background: color-mix(in srgb, var(--danger, #e5484d) 7%, transparent);
+  border-radius: 7px;
+  padding-left: 8px;
+  padding-right: 8px;
+  margin-left: -8px;
+  margin-right: -8px;
+}
+
+.kb-row__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kb-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--danger, #e5484d);
+  background: color-mix(in srgb, var(--danger, #e5484d) 14%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--danger, #e5484d) 36%, transparent);
+}
+
+.kb-chip--conflict {
+  border-color: color-mix(in srgb, var(--danger, #e5484d) 65%, var(--border));
+  color: var(--danger, #e5484d);
+}
+
+.kb-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 26px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  border: 1px dashed color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+
+.kb-empty-state p {
+  margin: 0;
 }
 </style>

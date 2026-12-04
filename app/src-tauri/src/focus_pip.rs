@@ -35,8 +35,8 @@ pub fn pip_timer_open(app: AppHandle) -> Result<(), String> {
             WebviewUrl::App("index.html?pipTimer=1".into()),
         )
         .title("猫步 MD — 猫步专注")
-        .inner_size(294.0, 164.0)
-        .min_inner_size(200.0, 50.0)
+        .inner_size(268.0, 132.0)
+        .min_inner_size(200.0, 48.0)
         .resizable(false)
         .decorations(false)
         .always_on_top(true)
@@ -69,12 +69,12 @@ pub fn pip_timer_close(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Resize the desktop PiP window between normal card (270x140) and mini capsule (220x44).
+/// Resize the desktop PiP window between normal card (268x132) and mini capsule (224x48).
 #[tauri::command]
 pub fn pip_timer_resize(app: AppHandle, mini: bool) -> Result<(), String> {
     #[cfg(desktop)]
     if let Some(win) = app.get_webview_window(PIP_LABEL) {
-        let (w, h) = if mini { (244.0, 68.0) } else { (294.0, 164.0) };
+        let (w, h) = if mini { (224.0, 48.0) } else { (268.0, 132.0) };
         let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize { width: w, height: h }));
     }
     #[cfg(not(desktop))]
