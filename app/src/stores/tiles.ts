@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import type { SplitDirection, TileBranch, TileLeaf, TileNode } from '../types';
 import { useTabsStore } from './tabs';
-import { readPersistedSettings } from '../lib/settings-storage';
+import { shouldRestoreSessionOnBoot } from '../lib/settings-storage';
 
 const LS_KEY = 'solomd.tiles.v1';
 
@@ -30,9 +30,7 @@ interface DragState {
  *  (the inline read here used to hit the renamed legacy key and miss
  *  changed toggles). */
 function restoreSessionEnabled(): boolean {
-  const s = readPersistedSettings();
-  if (s && typeof s.restoreSession === 'boolean') return s.restoreSession;
-  return true;
+  return shouldRestoreSessionOnBoot();
 }
 
 function loadPersisted(): PersistedState | null {

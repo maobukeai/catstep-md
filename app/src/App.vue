@@ -160,6 +160,13 @@ const appContentRef = ref<HTMLElement | null>(null);
 const updateInstallOverlay = ref<HTMLElement | null>(null);
 let updatePreviousFocus: HTMLElement | null = null;
 let updatePreviousInert = false;
+let lastUpdateEditorInputAt = 0;
+
+function recordUpdateEditorInput() {
+  if (!updateInteractionLocked.value) lastUpdateEditorInputAt = Date.now();
+}
+window.addEventListener('keydown', recordUpdateEditorInput, { capture: true, passive: true });
+window.addEventListener('beforeinput', recordUpdateEditorInput, { capture: true, passive: true });
 
 function blockUpdateInteraction(event: Event) {
   if (!updateInteractionLocked.value) return;
@@ -187,6 +194,7 @@ async function lockUpdateInteraction() {
 
 function unlockUpdateInteraction() {
   if (!updateInteractionLocked.value) return;
+  try { localStorage.removeItem?.('catstep.updateSessionRestore.v1'); } catch {}
   if (appContentRef.value) appContentRef.value.inert = updatePreviousInert;
   updateInteractionLocked.value = false;
   if (updatePreviousFocus?.isConnected) updatePreviousFocus.focus({ preventScroll: true });
@@ -619,23 +627,40 @@ function flushPendingPersist() {
 
 async function prepareUpdateInstall({ automatic }: UpdateInstallContext): Promise<boolean> {
   if (automatic) {
-    if (!flushNoteEditors() || tabs.tabs.some((tab) => tab.content !== tab.savedContent)) return false;
-  } else {
-    // A single click during composition waits for the real commit. It never
-    // turns the partial IME draft into a persisted, supposedly clean note.
-    await waitForNoteEditors();
-    if (tabs.tabs.some((tab) => tab.content !== tab.savedContent)) {
-      throw new Error(t('settings.updateSaveBeforeInstall'));
+    // Never interrupt active IME composition or live typing within the last 4s;
+    // once idle, preserve all open tabs and unsaved/untitled drafts seamlessly.
+    if (!flushNoteEditors()) return false;
+    if (
+      typeof lastUpdateEditorInputAt === 'number' &&
+      lastUpdateEditorInputAt > 0 &&
+      Date.now() - lastUpdateEditorInputAt < 4000
+    ) {
+      return false;
     }
+  } else {
+    // Wait for any active IME composition to commit before snapshotting buffers.
+    await waitForNoteEditors();
+  }
+  if (
+    settings.autoSaveOnBlur &&
+    typeof files !== 'undefined' &&
+    files &&
+    typeof files.autoSaveDirtyTabs === 'function'
+  ) {
+    try {
+      await files.autoSaveDirtyTabs();
+    } catch {}
   }
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = null;
-  // Force a fresh, strict session write even if the debounce already ran and
-  // reported a failure. Updates must not exit after a swallowed storage error.
+  // Force a fresh, strict session write (including any unsaved edits and untitled
+  // scratch notes) plus a one-shot boot flag so post-update launch restores 100%
+  // of open tabs and panes even if restoreSession is disabled in Settings.
+  // Storage failures (QuotaExceededError / SecurityError) throw here and abort
+  // installation before locking or exiting, preventing any data loss.
   tabs.persist(true);
   tiles.persist(true);
-  // Native integrity verification/staging may take seconds. Freeze only after
-  // IME commit and successful persistence, then keep the backed-up draft stable.
+  localStorage.setItem('catstep.updateSessionRestore.v1', '1');
   await lockUpdateInteraction();
   return true;
 }
@@ -1937,9 +1962,12 @@ onMounted(async () => {
           enabled: () => mainWindow && settings.autoInstallUpdate,
           onStarting: () => { toasts.info(t('settings.updateInstalling')); },
           onError: (error) => {
+            const wasOpen = updateModalOpen.value;
             updateModalOpen.value = true;
-            toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(error) }), 8000,
-              () => { updateModalOpen.value = true; });
+            if (!wasOpen) {
+              toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(error) }), 8000,
+                () => { updateModalOpen.value = true; });
+            }
           },
         });
       }
@@ -2159,6 +2187,8 @@ onBeforeUnmount(() => {
   disposeUpdatePreparation?.();
   unlockUpdateInteraction();
   for (const name of updateBlockedEvents) window.removeEventListener(name, blockUpdateInteraction, true);
+  window.removeEventListener('keydown', recordUpdateEditorInput, true);
+  window.removeEventListener('beforeinput', recordUpdateEditorInput, true);
   flushPendingPersist();
   window.removeEventListener('beforeunload', flushPendingPersist);
   window.removeEventListener('keydown', onEsc);

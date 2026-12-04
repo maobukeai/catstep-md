@@ -25,6 +25,55 @@ export const SETTINGS_LS_KEY = 'catstep.settings.v1';
  *  never written. */
 export const LEGACY_SETTINGS_LS_KEY = 'solomd.settings.v1';
 
+/** One-shot flag written right before an in-app update restarts the app so the
+ *  post-update launch always restores open tabs, split panes and unsaved drafts
+ *  even when the user disabled `restoreSession` in Settings. */
+export const UPDATE_RESTORE_LS_KEY = 'catstep.updateSessionRestore.v1';
+
+let bootUpdateRestoreCached: boolean | null = null;
+
+function isAuxWindow(): boolean {
+  try {
+    const label = (globalThis as any).window?.__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+    return typeof label === 'string' && label.startsWith('solomd-window-');
+  } catch {
+    return false;
+  }
+}
+
+/** Consume the one-shot post-update session restore flag once per main-window boot.
+ *  Cached in memory so both `tabs` and `tiles` stores observe the same result
+ *  during startup initialization, while subsequent normal launches return false. */
+export function consumeBootUpdateRestore(): boolean {
+  if (isAuxWindow()) return false;
+  if (bootUpdateRestoreCached === null) {
+    let matched = false;
+    try {
+      matched = localStorage.getItem(UPDATE_RESTORE_LS_KEY) === '1';
+      if (matched) {
+        localStorage.removeItem?.(UPDATE_RESTORE_LS_KEY);
+      }
+    } catch {}
+    bootUpdateRestoreCached = matched;
+  }
+  return bootUpdateRestoreCached;
+}
+
+/** Whether startup should restore persisted tabs and split panes. Always
+ *  consumes any pending post-update restore flag first so it never lingers. */
+export function shouldRestoreSessionOnBoot(): boolean {
+  const forcedByUpdate = consumeBootUpdateRestore();
+  if (forcedByUpdate) return true;
+  const s = readPersistedSettings();
+  if (s && typeof s.restoreSession === 'boolean') return s.restoreSession;
+  return true;
+}
+
+/** Test-only helper to clear the per-boot cache between simulated launches. */
+export function resetBootUpdateRestoreForTests(): void {
+  bootUpdateRestoreCached = null;
+}
+
 /** Parsed persisted settings blob for pre-hydration readers, or null
  *  when nothing readable is stored. New key first, legacy key as
  *  fallback — the same lookup the settings store's `load()` performs —

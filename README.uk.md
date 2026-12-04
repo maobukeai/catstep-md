@@ -6,7 +6,7 @@
 
 **Тихі кроки, вільні думки. Легкий Markdown-редактор у стилі Typora, де живуть агенти.**
 
-[![Version](https://img.shields.io/badge/version-v1.0.17-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.18-2ea043.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-blue.svg)](https://github.com/maobukeai/catstep-md/releases)
 [![Bundle Size](https://img.shields.io/badge/installer-~16%20MB-0ea5e9.svg)](https://github.com/maobukeai/catstep-md/releases)
@@ -24,7 +24,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/catstep-hero-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/catstep-hero-light.png" />
-    <img src="docs/screenshots/catstep-hero-light.png" width="100%" alt="Catstep MD v1.0.17 Aurora Glass UI (adapts to GitHub theme)" />
+    <img src="docs/screenshots/catstep-hero-light.png" width="100%" alt="Catstep MD v1.0.18 Aurora Glass UI (adapts to GitHub theme)" />
   </picture>
 </p>
 
@@ -64,7 +64,7 @@ Your notes should simply be transparent Markdown files in a local folder.
 
 ---
 
-## 📸 Real Screenshots Gallery (v1.0.17)
+## 📸 Real Screenshots Gallery (v1.0.18)
 
 <table>
   <tr>

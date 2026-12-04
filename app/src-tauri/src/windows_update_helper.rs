@@ -548,6 +548,14 @@ fn shell_parameters(command: &Command) -> Vec<u16> {
 }
 
 fn run_shell_installer(command: &Command, show: i32) -> Result<i32, String> {
+    run_shell_installer_with_verb(command, show, false)
+}
+
+fn run_shell_installer_with_verb(
+    command: &Command,
+    show: i32,
+    force_runas: bool,
+) -> Result<i32, String> {
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
@@ -586,13 +594,17 @@ fn run_shell_installer(command: &Command, show: i32) -> Result<i32, String> {
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = open.as_ptr();
+    info.lpVerb = if force_runas {
+        runas.as_ptr()
+    } else {
+        open.as_ptr()
+    };
     info.lpFile = program.as_ptr();
     info.lpParameters = parameters.as_ptr();
     info.lpDirectory = directory.as_ptr();
     info.nShow = show;
     let mut launched = unsafe { ShellExecuteExW(&mut info) } != 0;
-    if !launched && std::io::Error::last_os_error().raw_os_error() == Some(740) {
+    if !launched && !force_runas && std::io::Error::last_os_error().raw_os_error() == Some(740) {
         // Request consent through Windows; cancellation remains a real failure.
         info.lpVerb = runas.as_ptr();
         launched = unsafe { ShellExecuteExW(&mut info) } != 0;
@@ -621,6 +633,10 @@ fn run_shell_installer(command: &Command, show: i32) -> Result<i32, String> {
         ));
     }
     Ok(code as i32)
+}
+
+fn should_retry_msi_with_elevation(code: Option<i32>) -> bool {
+    matches!(code, Some(1603 | 1625))
 }
 
 fn execute_job(job_path: &Path, job: &UpdateJob) -> Result<UpdateResult, String> {
@@ -671,10 +687,22 @@ fn execute_job(job_path: &Path, job: &UpdateJob) -> Result<UpdateResult, String>
         );
     }
     let command = installer_command(job, directory)?;
-    let code = Some(run_shell_installer(
+    let mut code = Some(run_shell_installer(
         &command,
         windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
     )?);
+    // msiexec.exe declares asInvoker, so ShellExecuteExW("open") never returns 740.
+    // If a Windows policy blocks passive self-elevation with 1603/1625 (not 1602 user cancel),
+    // retry once with explicit `runas` elevation.
+    if msi && should_retry_msi_with_elevation(code) {
+        if let Ok(elevated_code) = run_shell_installer_with_verb(
+            &command,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            true,
+        ) {
+            code = Some(elevated_code);
+        }
+    }
     drop(installer_lock);
     if let Ok(mut log) = OpenOptions::new()
         .append(true)
@@ -990,5 +1018,15 @@ mod tests {
             string,
             r#"/i "C:\Program Files\installer.msi" /passive /norestart /L*V C:\Users\log.txt """#
         );
+    }
+
+    #[test]
+    fn msi_elevation_retry_targets_policy_or_privilege_failures_not_user_cancel() {
+        assert!(should_retry_msi_with_elevation(Some(1603)));
+        assert!(should_retry_msi_with_elevation(Some(1625)));
+        assert!(!should_retry_msi_with_elevation(Some(1602)));
+        assert!(!should_retry_msi_with_elevation(Some(0)));
+        assert!(!should_retry_msi_with_elevation(Some(3010)));
+        assert!(!should_retry_msi_with_elevation(None));
     }
 }

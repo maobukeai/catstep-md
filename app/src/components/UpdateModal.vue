@@ -153,7 +153,9 @@ async function handleInstall() {
   try {
     if (await installUpdateAndRestart(undefined, true)) toasts.info(t('settings.updateInstalling'));
   } catch (e) {
-    toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(e) }));
+    if (!props.modelValue) {
+      toasts.error(t('settings.installUpdateFailed', { error: formatUpdateError(e) }));
+    }
   }
 }
 

@@ -4,7 +4,7 @@ import { useSettingsStore } from './settings';
 import { useTilesStore } from './tiles';
 import { useWritingSessionStore } from './writingSession';
 import { AUX_LABEL_PREFIX } from './windows';
-import { readPersistedSettings } from '../lib/settings-storage';
+import { readPersistedSettings, shouldRestoreSessionOnBoot } from '../lib/settings-storage';
 import { normalizeNoteContent, notePathKey } from '../lib/note-document';
 import { flushNoteEditors, waitForNoteEditors } from '../lib/editor-flush';
 import { evictTabEditorState } from '../lib/editor-state-cache';
@@ -81,9 +81,7 @@ export interface TabsState extends PersistedState {
  *  hydrates and never disagrees with what the store loaded (the inline read
  *  here used to hit the renamed legacy key and miss changed toggles). */
 function restoreSessionEnabled(): boolean {
-  const s = readPersistedSettings();
-  if (s && typeof s.restoreSession === 'boolean') return s.restoreSession;
-  return true;
+  return shouldRestoreSessionOnBoot();
 }
 
 /** Per-workspace tab scoping. Default ON. Read through the shared

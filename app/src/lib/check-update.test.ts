@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as vue from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
 import {
   compareSemver,
   formatUpdateError,
@@ -14,6 +15,13 @@ import {
   type UpdateResult,
   type UpdateProgressPayload,
 } from './check-update.ts';
+import {
+  SETTINGS_LS_KEY,
+  UPDATE_RESTORE_LS_KEY,
+  resetBootUpdateRestoreForTests,
+  shouldRestoreSessionOnBoot,
+} from './settings-storage.ts';
+import { useToastsStore } from '../stores/toasts.ts';
 
 test('compareSemver accurately compares semver strings', () => {
   assert.equal(compareSemver('v1.0.0', '1.0.0'), 0);
@@ -353,7 +361,7 @@ function persistMethod(file: string) {
 const tabsPersist = persistMethod('../stores/tabs.ts');
 const tilesPersist = persistMethod('../stores/tiles.ts');
 const editorFlushSource = compile(readFileSync(new URL('./editor-flush.ts', import.meta.url), 'utf8'));
-function appPreparation(h: ReturnType<typeof harness>, options: { dirty?: boolean; composing?: boolean; failKey?: string; errorName?: string; restoreSession?: boolean } = {}) {
+function appPreparation(h: ReturnType<typeof harness>, options: { dirty?: boolean; composing?: boolean; failKey?: string; errorName?: string; restoreSession?: boolean; autoSaveOnBlur?: boolean; lastInputAgeMs?: number } = {}) {
   const window = new EventTarget();
   const saved = new Map<string, string>();
   const tab = { content: options.dirty ? 'unsaved' : 'saved', savedContent: 'saved' };
@@ -361,6 +369,7 @@ function appPreparation(h: ReturnType<typeof harness>, options: { dirty?: boolea
   const tiles = { root: {}, focusedPaneId: 'qa', persist: (_strict?: boolean) => {} };
   const surface = { inert: false };
   let focused = 'editor';
+  let autoSaveCalls = 0;
   const previous = { isConnected: true, focus: () => { focused = 'editor'; } };
   let composing = !!options.composing;
   window.addEventListener('solomd:flush-content-sync', (event) => {
@@ -369,6 +378,7 @@ function appPreparation(h: ReturnType<typeof harness>, options: { dirty?: boolea
   const exports: Record<string, unknown> = {};
   const code = `${editorFlushSource}
     let persistTimer = null;
+    let lastUpdateEditorInputAt = initialLastInputAt;
     const updateInteractionLocked = ref(false), appContentRef = ref(surface), updateInstallOverlay = ref({focus() { focusOverlay(); }});
     let updatePreviousFocus = null, updatePreviousInert = false;
     tabs.persist = ({${tabsPersist}}).persist;
@@ -376,23 +386,34 @@ function appPreparation(h: ReturnType<typeof harness>, options: { dirty?: boolea
     ${preparationSource}\n${lockBindings}
     exports.prepare = prepareUpdateInstall;
     exports.locked = updateInteractionLocked;
+    exports.setLastInputAt = (ts) => { lastUpdateEditorInputAt = ts; };
   `;
   runInNewContext(compile(code), {
-    exports, window, CustomEvent, document: { activeElement: previous }, surface,
+    exports, window, CustomEvent, Date, document: { activeElement: previous }, surface,
+    initialLastInputAt: options.lastInputAgeMs !== undefined ? Date.now() - options.lastInputAgeMs : 0,
     focusOverlay: () => { focused = 'overlay'; },
     ref: vue.ref, watch: vue.watch, nextTick: vue.nextTick, sharedUpdaterState: h.module.sharedUpdaterState,
-    tabs, tiles, settings: { restoreSession: options.restoreSession ?? true },
+    tabs, tiles, settings: { restoreSession: options.restoreSession ?? true, autoSaveOnBlur: options.autoSaveOnBlur ?? false },
+    files: { autoSaveDirtyTabs: async () => { autoSaveCalls += 1; } },
     bucketKey: () => 'qa.tabs', currentWorkspaceFolder: () => '/qa', LS_KEY: 'qa.tiles',
     clearTimeout: h.clock.clearTimeout, t: (key: string) => key,
-    localStorage: { setItem(key: string, value: string) {
-      if (key === options.failKey) { const error = new Error('storage unavailable'); error.name = options.errorName || 'SecurityError'; throw error; }
-      saved.set(key, value);
-    } },
+    localStorage: {
+      setItem(key: string, value: string) {
+        if (key === options.failKey) { const error = new Error('storage unavailable'); error.name = options.errorName || 'SecurityError'; throw error; }
+        saved.set(key, value);
+      },
+      removeItem(key: string) {
+        saved.delete(key);
+      },
+    },
   });
   const prepare = exports.prepare as Parameters<UpdaterModule['registerUpdateInstallPreparation']>[0];
+  const setLastInputAt = exports.setLastInputAt as (ts: number) => void;
   h.module.registerUpdateInstallPreparation(prepare);
   return { prepare, tab, window, surface, saved, tabs, tiles, get focused() { return focused; },
+    get autoSaveCalls() { return autoSaveCalls; },
     get locked() { return (exports.locked as vue.Ref<boolean>).value; },
+    setLastInputAge(ms: number | null) { setLastInputAt(ms === null ? 0 : Date.now() - ms); },
     finishComposition(content = tab.content) {
       composing = false; tab.content = content;
       window.dispatchEvent(new CustomEvent('solomd:composition-finished', { detail: { tabId: 'qa' } }));
@@ -518,28 +539,39 @@ test('repeat actual modal install clicks coalesce during preparation and native 
   assert.equal(h.calls.filter((call) => call.command === 'updater_install_and_restart').length, 1);
 });
 
-test('actual App postpones automatic installation for dirty content or composition without saving any note', async () => {
-  for (const options of [{ dirty: true }, { composing: true }]) {
-    const h = harness(); const prep = appPreparation(h, options);
+test('actual App postpones automatic installation during active composition or live typing, then preserves dirty drafts', async () => {
+  for (const mode of ['composing', 'typing'] as const) {
+    const h = harness();
+    const prep = appPreparation(h, mode === 'composing'
+      ? { dirty: true, composing: true, restoreSession: false }
+      : { dirty: true, lastInputAgeMs: 1000, restoreSession: false });
     h.module.configureAutoInstall({ enabled: () => true }); await downloaded(h); await h.clock.advance(3000);
     assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
     assert.equal(prep.saved.size, 0); assert.equal(prep.locked, false); assert.equal(h.module.sharedUpdaterState.autoInstallDeferred, true);
-    prep.finishComposition('saved'); await h.clock.advance(5000);
+    if (mode === 'composing') prep.finishComposition('unsaved draft');
+    else prep.setLastInputAge(10000);
+    await h.clock.advance(5000);
     assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 1);
     assert.equal(prep.locked, true);
+    assert.equal(JSON.parse(prep.saved.get('qa.tabs')!).tabs[0].content, mode === 'composing' ? 'unsaved draft' : 'unsaved');
+    assert.equal(prep.saved.get(UPDATE_RESTORE_LS_KEY), '1');
+    assert.equal(prep.autoSaveCalls, 0);
     assert.equal(h.calls.some((c) => c.command === 'write_file'), false);
   }
 });
 
-test('manual installation waits for real composition completion; dirty commit with restoreSession disabled refuses exit', async () => {
-  const h = harness(); const prep = appPreparation(h, { composing: true, restoreSession: false }); await downloaded(h);
-  const installing = h.module.installUpdateAndRestart(); const rejected = assert.rejects(installing, /updateSaveBeforeInstall/);
+test('manual installation waits for IME commit and preserves dirty drafts even with restoreSession disabled', async () => {
+  const h = harness(); const prep = appPreparation(h, { composing: true, restoreSession: false, autoSaveOnBlur: true }); await downloaded(h);
+  const installing = h.module.installUpdateAndRestart();
   await settle(); assert.equal(prep.locked, false); assert.equal(prep.saved.size, 0);
   assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
-  prep.finishComposition('committed IME draft'); await rejected;
-  assert.equal(prep.tab.content, 'committed IME draft'); assert.equal(prep.locked, false);
-  assert.equal(h.module.sharedUpdaterState.status, 'completed');
-  assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 0);
+  prep.finishComposition('committed IME draft'); await installing;
+  assert.equal(prep.tab.content, 'committed IME draft');
+  assert.equal(JSON.parse(prep.saved.get('qa.tabs')!).tabs[0].content, 'committed IME draft');
+  assert.equal(prep.saved.get(UPDATE_RESTORE_LS_KEY), '1');
+  assert.equal(prep.autoSaveCalls, 1);
+  assert.equal(prep.locked, true);
+  assert.equal(h.calls.filter((c) => c.command === 'updater_install_and_restart').length, 1);
 });
 
 test('manual clean composition cancellation may install only after completion and strict session persistence', async () => {
@@ -547,7 +579,8 @@ test('manual clean composition cancellation may install only after completion an
   const installing = h.module.installUpdateAndRestart(); await settle();
   assert.equal(prep.locked, false); prep.finishComposition(); await installing;
   assert.equal(JSON.parse(prep.saved.get('qa.tabs')!).tabs[0].content, 'saved');
-  assert.equal(prep.saved.has('qa.tiles'), true); assert.equal(prep.locked, true); assert.equal(prep.focused, 'overlay');
+  assert.equal(prep.saved.has('qa.tiles'), true); assert.equal(prep.saved.get(UPDATE_RESTORE_LS_KEY), '1');
+  assert.equal(prep.locked, true); assert.equal(prep.focused, 'overlay');
 });
 
 test('actual tabs and tiles strict persistence reject SecurityError and quota failures before any install or interaction lock', async () => {
@@ -560,18 +593,20 @@ test('actual tabs and tiles strict persistence reject SecurityError and quota fa
   }
 });
 
-test('prepared editor cannot accept later typing during native staging; IPC failure unlocks and restores focus', async () => {
+test('prepared editor cannot accept later typing during native staging; IPC failure unlocks, clears restore flag, and restores focus', async () => {
   const native = deferred<void>();
   const h = harness({ invoke: (command) => command === 'updater_install_and_restart' ? native.promise : 'C:/QA/update.msi' });
   const prep = appPreparation(h); await downloaded(h);
   prep.window.addEventListener('beforeinput', () => { prep.tab.content += ' late input'; });
   const installing = h.module.installUpdateAndRestart(); const rejected = assert.rejects(installing, /stage failed/); await settle();
   assert.equal(prep.surface.inert, true); assert.equal(prep.focused, 'overlay');
+  assert.equal(prep.saved.get(UPDATE_RESTORE_LS_KEY), '1');
   const event = new Event('beforeinput', { cancelable: true });
   assert.equal(prep.window.dispatchEvent(event), false); assert.equal(prep.tab.content, 'saved');
   const key = new Event('keydown', { cancelable: true }); assert.equal(prep.window.dispatchEvent(key), false);
   native.reject(new Error('stage failed')); await rejected;
   assert.equal(prep.surface.inert, false); assert.equal(prep.locked, false); assert.equal(prep.focused, 'editor');
+  assert.equal(prep.saved.has(UPDATE_RESTORE_LS_KEY), false);
   prep.window.dispatchEvent(new Event('beforeinput', { cancelable: true })); assert.equal(prep.tab.content, 'saved late input');
 });
 
@@ -591,16 +626,58 @@ test('cancel or disable while automatic preparation awaits prevents install and 
   }
 });
 
-test('formatUpdateError strips redundant Error prefix and installUpdateAndRestart stores clean installError', async () => {
+test('formatUpdateError strips nested Error prefixes and installUpdateAndRestart stores clean installError', async () => {
   assert.equal(formatUpdateError(new Error('please save')), 'please save');
   assert.equal(formatUpdateError('Error: something'), 'something');
+  assert.equal(formatUpdateError('Error: Error: boom'), 'boom');
   assert.equal(formatUpdateError('plain message'), 'plain message');
   assert.equal(formatUpdateError(''), 'Unknown error');
 
-  const h = harness();
-  appPreparation(h, { dirty: true });
+  const h = harness({ invoke: (command) => command === 'updater_install_and_restart' ? Promise.reject(new Error('Error: native handoff failed')) : 'C:/QA/update.msi' });
+  appPreparation(h);
   await downloaded(h);
-  await assert.rejects(h.module.installUpdateAndRestart(), /updateSaveBeforeInstall/);
-  assert.equal(h.module.sharedUpdaterState.installError, 'settings.updateSaveBeforeInstall');
+  await assert.rejects(h.module.installUpdateAndRestart(), /native handoff failed/);
+  assert.equal(h.module.sharedUpdaterState.installError, 'native handoff failed');
+});
+
+test('shouldRestoreSessionOnBoot honors one-shot update restore flag even when restoreSession is off', () => {
+  const prevStorage = globalThis.localStorage;
+  const store = new Map<string, string>([
+    [SETTINGS_LS_KEY, JSON.stringify({ restoreSession: false })],
+    [UPDATE_RESTORE_LS_KEY, '1'],
+  ]);
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+  };
+  try {
+    resetBootUpdateRestoreForTests();
+    // Both tabs.ts and tiles.ts call shouldRestoreSessionOnBoot during the same boot.
+    assert.equal(shouldRestoreSessionOnBoot(), true);
+    assert.equal(store.has(UPDATE_RESTORE_LS_KEY), false);
+    assert.equal(shouldRestoreSessionOnBoot(), true);
+    // Next normal boot honors restoreSession: false again.
+    resetBootUpdateRestoreForTests();
+    assert.equal(shouldRestoreSessionOnBoot(), false);
+  } finally {
+    resetBootUpdateRestoreForTests();
+    (globalThis as any).localStorage = prevStorage;
+  }
+});
+
+test('useToastsStore deduplicates identical active error toasts instead of stacking them', () => {
+  setActivePinia(createPinia());
+  const toasts = useToastsStore();
+  const duplicateMsg = 'Update install failed: sample error';
+  const distinctMsg = 'Update install failed: different error';
+  for (let i = 0; i < 8; i++) {
+    toasts.error(duplicateMsg, 0);
+  }
+  assert.equal(toasts.items.length, 1);
+  toasts.error(distinctMsg, 0);
+  assert.equal(toasts.items.length, 2);
+  toasts.info(duplicateMsg, 0);
+  assert.equal(toasts.items.length, 3);
 });
 

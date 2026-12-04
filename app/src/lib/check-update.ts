@@ -385,7 +385,7 @@ interface GitHubReleaseJson {
 /** Fetch latest release info from GitHub official Releases API */
 async function fetchFromGitHubApi(): Promise<UpdateResult | null> {
   try {
-    const current = await getVersion().catch(() => '1.0.17');
+    const current = await getVersion().catch(() => '1.0.18');
     const res = await fetch(GITHUB_API_URL, {
       cache: 'no-store',
       signal: AbortSignal.timeout(3500),
@@ -431,7 +431,7 @@ async function fetchFromGitHubApi(): Promise<UpdateResult | null> {
 /** Fetch latest release by following GitHub's web release redirect (fallback) */
 async function fetchFromGitHubWebRedirect(): Promise<UpdateResult | null> {
   try {
-    const current = await getVersion().catch(() => '1.0.17');
+    const current = await getVersion().catch(() => '1.0.18');
     const res = await fetch(LATEST_RELEASE_PAGE, {
       cache: 'no-store',
       redirect: 'follow',
@@ -465,7 +465,7 @@ async function fetchFromGitHubWebRedirect(): Promise<UpdateResult | null> {
 }
 
 export async function checkForUpdate(): Promise<UpdateResult> {
-  const current = await getVersion().catch(() => '1.0.17');
+  const current = await getVersion().catch(() => '1.0.18');
   if (MAS_BUILD) {
     return { current, latest: null, hasUpdate: false, url: '', error: false };
   }
@@ -587,8 +587,11 @@ export function configureAutoInstall(policy: AutoInstallPolicy): () => void {
 
 /** Strip redundant `Error: ` wrapper from thrown Error/IPC strings for UI display. */
 export function formatUpdateError(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error ?? '');
-  return raw.replace(/^Error:\s*/i, '').trim() || 'Unknown error';
+  let raw = error instanceof Error ? error.message : String(error ?? '');
+  while (/^Error:\s*/i.test(raw)) {
+    raw = raw.replace(/^Error:\s*/i, '').trim();
+  }
+  return raw || 'Unknown error';
 }
 
 /** Start one download, coalescing all modal/background requests until it settles. */

@@ -21,6 +21,15 @@ export interface Toast {
 }
 
 let nextId = 1;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearToastTimer(id: number) {
+  const timer = toastTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    toastTimers.delete(id);
+  }
+}
 
 export const useToastsStore = defineStore('toasts', {
   state: () => ({
@@ -34,6 +43,21 @@ export const useToastsStore = defineStore('toasts', {
       onClick?: () => void,
       extra?: { actionLabel?: string; onExpire?: () => void },
     ) {
+      if (!extra?.actionLabel && !extra?.onExpire) {
+        const existing = this.items.find((t) => t.kind === kind && t.message === message);
+        if (existing) {
+          existing.onClick = onClick ?? existing.onClick;
+          existing.timeout = timeout;
+          clearToastTimer(existing.id);
+          if (timeout > 0) {
+            toastTimers.set(
+              existing.id,
+              setTimeout(() => this.dismiss(existing.id), timeout),
+            );
+          }
+          return existing.id;
+        }
+      }
       const id = nextId++;
       this.items.push({
         id,
@@ -45,7 +69,10 @@ export const useToastsStore = defineStore('toasts', {
         onExpire: extra?.onExpire,
       });
       if (timeout > 0) {
-        setTimeout(() => this.dismiss(id), timeout);
+        toastTimers.set(
+          id,
+          setTimeout(() => this.dismiss(id), timeout),
+        );
       }
       return id;
     },
@@ -62,12 +89,14 @@ export const useToastsStore = defineStore('toasts', {
       return this.push(message, 'warning', timeout, onClick);
     },
     dismiss(id: number) {
+      clearToastTimer(id);
       const gone = this.items.find((t) => t.id === id);
       this.items = this.items.filter((t) => t.id !== id);
       gone?.onExpire?.();
     },
     /** Dismiss without running `onExpire` — the action was taken instead. */
     resolve(id: number) {
+      clearToastTimer(id);
       this.items = this.items.filter((t) => t.id !== id);
     },
   },
